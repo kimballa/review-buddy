@@ -5,6 +5,7 @@ import { hunkRanges } from "../shared/codeRefs";
 import type { PrFileIndex } from "../shared/codeRefs";
 import { MIN_LIST_WIDTH } from "../shared/layout";
 import type { UserTagCheck } from "../shared/userTags";
+import type { Rect } from "../shared/windowBounds";
 import { parseDirectives } from "../shared/directives";
 import type { ParsedDirectives } from "../shared/directives";
 import { parsePrInput, prKey } from "../shared/prInput";
@@ -122,7 +123,7 @@ export class ReviewService {
       config: {
         defaultRepo: this.config.defaultRepo,
         theme: this.config.theme,
-        listWidth: this.config.listWidth,
+        listWidth: this.config.window.listWidth,
         pollIntervalSeconds: this.config.pollIntervalSeconds,
         personalCodePaths: this.config.personalCodePaths,
         agentKind: this.config.agent.kind,
@@ -295,9 +296,29 @@ export class ReviewService {
    */
   setListWidth(listWidth: number): SaveResult {
     const width: number = Math.max(MIN_LIST_WIDTH, Math.round(listWidth));
-    const result: SaveResult = this.updateConfig((fresh: AppConfig) => ({ ...fresh, listWidth: width }));
+    const result: SaveResult = this.updateConfig((fresh: AppConfig) => ({
+      ...fresh,
+      window: { ...fresh.window, listWidth: width },
+    }));
     this.deps.onChange();
     return result;
+  }
+
+  /**
+   * Persists the window's normal bounds and maximized state, keeping the saved queue width.
+   *
+   * Failures (such as an invalid config file) are logged rather than reported: the window keeps
+   * working and the next save tries again.
+   *
+   * @param bounds Normal (unmaximized) window bounds in screen pixels.
+   * @param maximized True when the window is maximized.
+   */
+  saveWindowState(bounds: Rect, maximized: boolean): void {
+    const result: SaveResult = this.updateConfig((fresh: AppConfig) => ({
+      ...fresh,
+      window: { ...fresh.window, ...bounds, maximized },
+    }));
+    if (!result.ok) console.error(`ReviewBuddy: could not save the window size: ${result.error}`);
   }
 
   private updateConfig(change: (fresh: AppConfig) => AppConfig): SaveResult {

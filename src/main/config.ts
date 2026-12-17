@@ -28,20 +28,36 @@ export interface AgentConfig {
   githubToken: string;
 }
 
+/** Window layout from the `[window]` table, kept together because the queue width is relative to the window. */
+export interface WindowConfig {
+  /** Saved queue column width in CSS pixels; the window clamps it further when drawn. */
+  listWidth: number;
+  /** Normal (unmaximized) window width in pixels; undefined until the window is first saved. */
+  width?: number;
+  /** Normal window height in pixels; undefined until saved. */
+  height?: number;
+  /** Normal window left edge in screen pixels; undefined until saved. */
+  x?: number;
+  /** Normal window top edge in screen pixels; undefined until saved. */
+  y?: number;
+  /** True when the window was last left maximized. */
+  maximized: boolean;
+}
+
 /** Parsed preferences with defaults applied. */
 export interface AppConfig {
   /** `owner/name` used when a bare PR number is added; empty when unset. */
   defaultRepo: string;
   /** Theme preference. */
   theme: ThemePreference;
-  /** Saved queue column width in CSS pixels; the window clamps it further when drawn. */
-  listWidth: number;
   /** Seconds between polls of each active PR; at least 15. */
   pollIntervalSeconds: number;
   /** Paths the reviewer owns or cares about, given to the triage prompt as context. */
   personalCodePaths: string[];
   /** GitHub login whose review threads are tracked; empty means "whoever `gh` is signed in as". */
   reviewerLogin: string;
+  /** Window size, position, and queue column width. */
+  window: WindowConfig;
   /** Agent settings. */
   agent: AgentConfig;
 }
@@ -57,10 +73,10 @@ export function defaultConfig(): AppConfig {
   return {
     defaultRepo: "",
     theme: "system",
-    listWidth: DEFAULT_LIST_WIDTH,
     pollIntervalSeconds: DEFAULT_POLL_SECONDS,
     personalCodePaths: [],
     reviewerLogin: "",
+    window: { listWidth: DEFAULT_LIST_WIDTH, maximized: false },
     agent: {
       kind: "codex",
       model: "",
@@ -75,6 +91,10 @@ export function defaultConfig(): AppConfig {
 
 function str(value: unknown, fallback: string): string {
   return typeof value === "string" ? value : fallback;
+}
+
+function wholeNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : undefined;
 }
 
 function table(value: unknown): Record<string, unknown> {
@@ -97,14 +117,11 @@ export function parseConfig(text: string): AppConfig {
   const poll: unknown = data.poll_interval_seconds;
   const paths: unknown = data.personal_code_paths;
   const sandbox: unknown = agent.sandbox_mode;
-  const listWidth: unknown = data.list_width;
+  const window: Record<string, unknown> = table(data.window);
+  const listWidth: number | undefined = wholeNumber(window.list_width);
   return {
     defaultRepo: str(data.default_repo, defaults.defaultRepo),
     theme: toThemePreference(data.theme),
-    listWidth:
-      typeof listWidth === "number" && Number.isFinite(listWidth)
-        ? Math.max(MIN_LIST_WIDTH, Math.round(listWidth))
-        : DEFAULT_LIST_WIDTH,
     pollIntervalSeconds:
       typeof poll === "number" && Number.isFinite(poll)
         ? Math.max(15, Math.round(poll))
@@ -113,6 +130,14 @@ export function parseConfig(text: string): AppConfig {
       ? paths.filter((item: unknown): item is string => typeof item === "string")
       : [],
     reviewerLogin: str(data.reviewer_login, defaults.reviewerLogin),
+    window: {
+      listWidth: listWidth === undefined ? DEFAULT_LIST_WIDTH : Math.max(MIN_LIST_WIDTH, listWidth),
+      width: wholeNumber(window.width),
+      height: wholeNumber(window.height),
+      x: wholeNumber(window.x),
+      y: wholeNumber(window.y),
+      maximized: window.maximized === true,
+    },
     agent: {
       kind: agent.kind === "fake" ? "fake" : "codex",
       model: str(agent.model, ""),
@@ -129,6 +154,14 @@ function tomlValue(value: string | number | string[]): string {
   return stringify({ v: value }).replace(/^v = /, "").trim();
 }
 
+function windowBoundsToml(window: WindowConfig): string {
+  const keys = ["width", "height", "x", "y"] as const;
+  return keys
+    .filter((key) => window[key] !== undefined)
+    .map((key) => `${key} = ${window[key]}\n`)
+    .join("");
+}
+
 /**
  * Renders a configuration as a commented TOML document.
  *
@@ -140,16 +173,13 @@ function tomlValue(value: string | number | string[]): string {
  */
 export function renderConfig(config: AppConfig): string {
   return `# ReviewBuddy preferences. Hand-editable; ReviewBuddy rewrites this file when you change
-# the theme or queue width in the app or approve an agent config proposal.
+# the theme, window size, or queue width in the app or approve an agent config proposal.
 
 # Repository used when you add a bare PR number, e.g. "kimballa/review-buddy".
 default_repo = ${tomlValue(config.defaultRepo)}
 
 # "system" follows the OS appearance; "light" or "dark" force a theme.
 theme = ${tomlValue(config.theme)}
-
-# Queue column width in pixels (minimum 220; at most 40% of the window). Drag the divider to change it.
-list_width = ${config.listWidth}
 
 # Seconds between GitHub polls of each PR in an active section (minimum 15).
 poll_interval_seconds = ${config.pollIntervalSeconds}
@@ -159,6 +189,13 @@ personal_code_paths = ${tomlValue(config.personalCodePaths)}
 
 # GitHub login whose review threads are counted; empty uses the account gh is signed in as.
 reviewer_login = ${tomlValue(config.reviewerLogin)}
+
+[window]
+# Queue column width in pixels (minimum 220; at most 40% of the window). Drag the divider to change it.
+list_width = ${config.window.listWidth}
+# Normal window size and screen position in pixels, saved as you resize or move the window.
+# Delete them to reset; they are ignored when too small or mostly off the connected displays.
+${windowBoundsToml(config.window)}maximized = ${config.window.maximized}
 
 [agent]
 # "codex" (Codex SDK, uses your ~/.codex login) or "fake" (canned replies, no credentials).

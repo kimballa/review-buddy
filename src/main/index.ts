@@ -3,12 +3,20 @@
 import { mkdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { BrowserWindow, app, ipcMain, nativeTheme, shell } from "electron";
+import { BrowserWindow, app, ipcMain, nativeTheme, screen, shell } from "electron";
 import { IPC } from "../shared/api";
 import type { ChangeEvent } from "../shared/api";
 import { isGithubHttpsUrl } from "../shared/prInput";
 import { toSectionId } from "../shared/sections";
 import { toThemePreference } from "../shared/theme";
+import {
+  DEFAULT_WINDOW_HEIGHT,
+  DEFAULT_WINDOW_WIDTH,
+  MIN_WINDOW_HEIGHT,
+  MIN_WINDOW_WIDTH,
+  restorableBounds,
+} from "../shared/windowBounds";
+import type { Rect } from "../shared/windowBounds";
 import type { ReviewAgent } from "./agents/agent";
 import { CodexAgent } from "./agents/codexAgent";
 import { FakeAgent } from "./agents/fakeAgent";
@@ -24,6 +32,12 @@ import { ReviewService } from "./reviewService";
 import { Store } from "./store";
 
 const DEMO: boolean = process.argv.includes("--demo") || process.env.REVIEWBUDDY_DEMO === "1";
+
+/** Demo and screenshot runs use a fixed window size and never read or write the saved one. */
+const REMEMBER_WINDOW: boolean = !DEMO && !process.env.REVIEWBUDDY_CAPTURE_DIR;
+
+/** Quiet period after the last resize or move before the window bounds are saved. */
+const WINDOW_SAVE_DELAY_MS: number = 500;
 
 let mainWindow: BrowserWindow | undefined;
 
@@ -121,12 +135,40 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.refreshPr, (_event, key: unknown) => service.pollPr(String(key)));
 }
 
-function createWindow(): BrowserWindow {
+function savedBounds(service: ReviewService): Rect | undefined {
+  const workAreas: Rect[] = screen.getAllDisplays().map((display) => display.workArea);
+  return restorableBounds(service.currentConfig.window, workAreas);
+}
+
+function rememberWindowState(window: BrowserWindow, service: ReviewService): void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const save = (): void => {
+    clearTimeout(timer);
+    timer = undefined;
+    // Normal bounds, so un-maximizing after a restart returns to the size the user last chose.
+    service.saveWindowState(window.getNormalBounds(), window.isMaximized());
+  };
+  // Resizes and moves arrive for every pixel of a drag; save once the window settles.
+  const saveSoon = (): void => {
+    clearTimeout(timer);
+    timer = setTimeout(save, WINDOW_SAVE_DELAY_MS);
+  };
+  window.on("resize", saveSoon);
+  window.on("move", saveSoon);
+  window.on("maximize", save);
+  window.on("unmaximize", save);
+  window.on("close", save);
+}
+
+function createWindow(service: ReviewService): BrowserWindow {
+  const bounds: Rect | undefined = REMEMBER_WINDOW ? savedBounds(service) : undefined;
+  const maximize: boolean = REMEMBER_WINDOW && service.currentConfig.window.maximized;
   const window: BrowserWindow = new BrowserWindow({
-    width: 1320,
-    height: 860,
-    minWidth: 900,
-    minHeight: 560,
+    width: DEFAULT_WINDOW_WIDTH,
+    height: DEFAULT_WINDOW_HEIGHT,
+    ...bounds,
+    minWidth: MIN_WINDOW_WIDTH,
+    minHeight: MIN_WINDOW_HEIGHT,
     title: "ReviewBuddy",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#07060f" : "#f3f1fa",
@@ -139,7 +181,11 @@ function createWindow(): BrowserWindow {
     },
   });
   window.once("ready-to-show", () => {
-    if (!process.env.REVIEWBUDDY_CAPTURE_DIR) window.show();
+    if (process.env.REVIEWBUDDY_CAPTURE_DIR) return;
+    if (maximize) window.maximize();
+    window.show();
+    // Registered only after the saved state is applied, so restoring it cannot overwrite it.
+    if (REMEMBER_WINDOW) rememberWindowState(window, service);
   });
   // Links never navigate the app window; GitHub links open in the default browser.
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -163,7 +209,7 @@ function createWindow(): BrowserWindow {
 void app.whenReady().then(async () => {
   const service: ReviewService = await createService();
   registerIpc(service);
-  mainWindow = createWindow();
+  mainWindow = createWindow(service);
   service.startPolling();
   const captureDir: string | undefined = process.env.REVIEWBUDDY_CAPTURE_DIR;
   if (captureDir) {
@@ -172,7 +218,7 @@ void app.whenReady().then(async () => {
     });
   }
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow();
+    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow(service);
   });
   app.on("before-quit", () => service.stopPolling());
 });

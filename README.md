@@ -36,7 +36,10 @@ temporary directory, so it never touches your real state.
   characters, no duplicates of its other tags in any case). Your tags show in magenta beside the
   agent's tag; hover or focus one to reveal × and remove it. Tags are stored in the state database.
 - Drag the divider between the panes (or focus it and use the arrow keys) to resize the queue,
-  from 220px up to 40% of the window. Double-click it to reset. The width is saved as `list_width`.
+  from 220px up to 40% of the window. Double-click it to reset. The width is saved as `[window] list_width`.
+- The window's size, position, and maximized state are saved in `[window]` as you change them and
+  restored at launch. Saved bounds that are too small or mostly off the connected displays are
+  ignored, and the window opens at the default size. Demo mode always uses the default size.
 - Each row has a CI dot.
   - The dot **breathes** only while CI is running. The animation stops under reduced motion.
   - Its **color** shows how the last completed run did: green passed, red failed, yellow when no
@@ -80,7 +83,7 @@ ReviewBuddy follows XDG on every platform, so a future CLI can share the same fi
 | State (SQLite, via `node:sqlite`) | `$XDG_DATA_HOME/ReviewBuddy/state.sqlite` (default `~/.local/share/ReviewBuddy/state.sqlite`) |
 
 The config file is created with comments on first launch. ReviewBuddy rewrites it when you change
-the theme or queue width, or approve a proposal. It first re-reads the file, so values you edited while the app was
+the theme, window size, or queue width, or approve a proposal. It first re-reads the file, so values you edited while the app was
 running are kept and only the changed key differs, but comments you added by hand are dropped. If
 the file is not valid TOML, ReviewBuddy runs on defaults and shows a warning. Until you fix the file,
 it refuses to save changes rather than overwrite it.
@@ -89,10 +92,13 @@ it refuses to save changes rather than overwrite it.
 | --- | --- | --- |
 | `default_repo` | `""` | `owner/name` used for bare PR numbers |
 | `theme` | `"system"` | `system`, `light`, or `dark` (also set from the top bar) |
-| `list_width` | `288` | Queue column width in pixels (minimum 220; drawn at most 40% of the window) |
 | `poll_interval_seconds` | `90` | Seconds between polls of each PR in an active section (minimum 15) |
 | `personal_code_paths` | `[]` | Paths you own or care about; given to the triage prompt |
 | `reviewer_login` | `""` | Login whose review threads are counted; empty uses the `gh` account |
+| `[window] list_width` | `288` | Queue column width in pixels (minimum 220; drawn at most 40% of the window) |
+| `[window] width`, `height` | unset | Normal window size in pixels (minimum 900 x 600), saved when you resize |
+| `[window] x`, `y` | unset | Normal window screen position in pixels, saved when you move the window |
+| `[window] maximized` | `false` | Whether the window was last left maximized |
 | `[agent] kind` | `"codex"` | `codex` or `fake` |
 | `[agent] model` | `""` | Codex model override (empty uses your Codex default) |
 | `[agent] reasoning_effort` | `""` | Codex reasoning effort override |

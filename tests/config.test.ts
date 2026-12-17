@@ -1,6 +1,7 @@
 // Config and paths: XDG roots resolve with the ReviewBuddy folder (ignoring relative overrides),
-// TOML parsing applies defaults and validation, rendered config round-trips, and saving re-reads
-// the file (keeping hand edits) but refuses to overwrite a file that is not valid TOML.
+// TOML parsing applies defaults and validation, rendered config (including saved window bounds)
+// round-trips, and saving re-reads the file (keeping hand edits) but refuses to overwrite a file
+// that is not valid TOML.
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,7 +43,12 @@ describe("config TOML", () => {
 
   it("round-trips through renderConfig", () => {
     const config: AppConfig = applyConfigChange(
-      { ...defaultConfig(), defaultRepo: "o/r", theme: "dark" },
+      {
+        ...defaultConfig(),
+        defaultRepo: "o/r",
+        theme: "dark",
+        window: { listWidth: 300, width: 1400, height: 900, x: -20, y: 40, maximized: true },
+      },
       "personal_code_paths",
       ["src/backend/", 'quote"d'],
     );
