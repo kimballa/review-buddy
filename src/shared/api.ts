@@ -27,6 +27,7 @@ export const IPC = {
   openExternal: "rb:openExternal",
   openConfigFile: "rb:openConfigFile",
   refreshPr: "rb:refreshPr",
+  recheckGhAuth: "rb:recheckGhAuth",
   changed: "rb:changed",
   themeOverride: "rb:themeOverride",
 } as const;
@@ -67,6 +68,8 @@ export interface ReviewBuddyApi {
   openConfigFile(): Promise<void>;
   /** Polls one PR immediately. */
   refreshPr(key: string): Promise<void>;
+  /** Reruns `gh auth status`; when gh is healthy the auth banner clears and active PRs are polled. */
+  recheckGhAuth(): Promise<void>;
   /** Subscribes to state changes; returns an unsubscribe function. */
   onChanged(listener: (event: ChangeEvent) => void): () => void;
   /** Subscribes to forced theme overrides used by screenshot capture; returns an unsubscribe function. */

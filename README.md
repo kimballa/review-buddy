@@ -71,8 +71,9 @@ effect once they are merged to `main`.
   characters, no duplicates of its other tags in any case). Your tags show in magenta beside the
   agent's tag; hover or focus one to reveal × and remove it. Tags are stored in the state database.
 - If `gh` is missing or not signed in, a banner under the top bar says so. Run `gh auth login` in
-  a terminal, then press **Sync**; the banner goes away on the next successful GitHub call. × hides
-  it, but it comes back the next time a Sync or an added PR fails the same way.
+  a terminal, then click **Check again** on the banner; it goes away once `gh` works, and the next
+  poll rechecks on its own too. × hides it, but it comes back the next time a Sync or an added PR
+  fails the same way.
 - Hovering or keyboard-focusing a control shows its tooltip after a short delay.
 - Drag the divider between the panes (or focus it and use the arrow keys) to resize the queue,
   from 220px up to 40% of the window. Double-click it to reset. The width is saved as `[window] list_width`.

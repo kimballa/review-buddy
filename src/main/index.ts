@@ -196,6 +196,7 @@ function registerIpc(service: ReviewService): void {
     await shell.openPath(service.snapshot().config.configPath);
   });
   ipcMain.handle(IPC.refreshPr, (_event, key: unknown) => service.syncPr(String(key)));
+  ipcMain.handle(IPC.recheckGhAuth, () => service.recheckGhAuth());
 }
 
 function savedBounds(service: ReviewService): Rect | undefined {

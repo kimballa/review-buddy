@@ -6,8 +6,8 @@
 // back to the whole-PR patch with a note; duplicate detection ignores repository case; polls
 // record the last completed CI result and keep it while a new run is in progress, including a run
 // that finished on the previous head before a push; a signed-out gh raises the auth banner once
-// per episode (background polls keep a dismissed banner hidden, a Sync shows it again) and a
-// successful call clears it.
+// per episode (background polls keep a dismissed banner hidden, a Sync shows it again), a
+// successful call clears it, and Check again clears it and polls once gh is signed in.
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -382,5 +382,16 @@ describe("ReviewService", () => {
     signedOut = false;
     await service.syncPr("o/r#7");
     expect(service.snapshot().ghAuth).toMatchObject({ problem: "none", episode: 2 });
+
+    // Check again keeps the banner while still signed out; once signed in it clears and polls.
+    signedOut = true;
+    await service.pollPr("o/r#7");
+    await service.recheckGhAuth();
+    expect(service.snapshot().ghAuth).toMatchObject({ problem: "unauthenticated", episode: 3 });
+    signedOut = false;
+    calls = [];
+    await service.recheckGhAuth();
+    expect(service.snapshot().ghAuth).toMatchObject({ problem: "none", episode: 3 });
+    expect(calls.some((args: string[]) => args[1] === "graphql")).toBe(true);
   });
 });

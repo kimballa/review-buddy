@@ -1,6 +1,6 @@
 // Banner under the top bar explaining that the GitHub CLI must be installed and signed in.
 
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import type { GhAuthView } from "../../../shared/ghAuth";
 import { Tooltip } from "./Tooltip";
 
@@ -12,15 +12,29 @@ export interface GhAuthBannerProps {
   onDismiss: () => void;
   /** Opens config.toml in the default editor. */
   onOpenConfig: () => void;
+  /** Reruns the gh auth check; resolves when the check (and any resulting poll) finishes. */
+  onCheckAgain: () => Promise<void>;
 }
 
+const RECHECK_HINT: string = "then click Check again (ReviewBuddy also rechecks on the next poll).";
+
 /**
- * Renders the sign-in or install instructions for `gh` with a dismiss button.
+ * Renders the sign-in or install instructions for `gh` with Check again and dismiss buttons.
  *
  * @param props Auth state and handlers.
  * @returns The banner.
  */
-export function GhAuthBanner({ auth, onDismiss, onOpenConfig }: GhAuthBannerProps): ReactElement {
+export function GhAuthBanner({
+  auth,
+  onDismiss,
+  onOpenConfig,
+  onCheckAgain,
+}: GhAuthBannerProps): ReactElement {
+  const [checking, setChecking] = useState<boolean>(false);
+  const checkAgain = (): void => {
+    setChecking(true);
+    void onCheckAgain().finally(() => setChecking(false));
+  };
   return (
     <div className="gh-banner" role="alert">
       <span className="gh-banner-icon" aria-hidden="true">
@@ -30,9 +44,9 @@ export function GhAuthBanner({ auth, onDismiss, onOpenConfig }: GhAuthBannerProp
         {auth.problem === "missing" ? (
           <>
             <strong>GitHub CLI not found.</strong> ReviewBuddy reads pull requests with <code>gh</code>.
-            Install it (<code>brew install gh</code>), run <code>gh auth login</code>, then press Sync. If gh
-            is installed somewhere ReviewBuddy cannot find, set <code>gh_path</code> under{" "}
-            <code>[tools]</code> in{" "}
+            Install it (<code>brew install gh</code>), run <code>gh auth login</code>, {RECHECK_HINT} If gh is
+            installed somewhere ReviewBuddy cannot find, set <code>gh_path</code> under <code>[tools]</code>{" "}
+            in{" "}
             <button className="link-button" onClick={onOpenConfig}>
               config.toml
             </button>{" "}
@@ -41,11 +55,14 @@ export function GhAuthBanner({ auth, onDismiss, onOpenConfig }: GhAuthBannerProp
         ) : (
           <>
             <strong>GitHub is not signed in.</strong> ReviewBuddy reads pull requests with <code>gh</code>.
-            Run <code>gh auth login</code> in a terminal, then press Sync.
+            Run <code>gh auth login</code> in a terminal, {RECHECK_HINT}
           </>
         )}
         {auth.detail && <div className="gh-banner-detail">gh: {auth.detail}</div>}
       </div>
+      <button className="btn gh-banner-action" onClick={checkAgain} disabled={checking}>
+        {checking ? "Checking…" : "Check again"}
+      </button>
       <Tooltip content="Dismiss">
         <button className="gh-banner-close" aria-label="Dismiss GitHub notice" onClick={onDismiss}>
           ×

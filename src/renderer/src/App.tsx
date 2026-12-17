@@ -227,6 +227,7 @@ export function App(): ReactElement {
             auth={snapshot.ghAuth}
             onDismiss={() => setDismissedAuthEpisode(snapshot.ghAuth.episode)}
             onOpenConfig={() => void window.reviewBuddy.openConfigFile()}
+            onCheckAgain={() => window.reviewBuddy.recheckGhAuth()}
           />
         )}
       </div>

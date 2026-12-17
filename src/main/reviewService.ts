@@ -199,6 +199,18 @@ export class ReviewService {
     if (userAction && this.ghAuth.episode === episode) this.raiseGhAuthBanner();
   }
 
+  /**
+   * Rechecks `gh auth status` at the user's request (the banner's Check again button). When gh is
+   * healthy again the banner clears and every active PR is polled.
+   *
+   * @returns Promise resolved when the check, and any resulting poll, finishes.
+   */
+  async recheckGhAuth(): Promise<void> {
+    log.info("gh", "auth recheck requested");
+    await this.checkGhAuth();
+    if (this.ghAuth.problem === "none") await this.pollAll();
+  }
+
   /** Clears the auth problem once a GitHub call succeeds. */
   private noteGhSuccess(): void {
     if (this.ghAuth.problem !== "none") this.setGhAuth({ problem: "none", detail: "" });

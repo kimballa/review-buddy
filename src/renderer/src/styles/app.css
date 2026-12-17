@@ -1229,6 +1229,13 @@ body.resizing {
   cursor: pointer;
 }
 
+.gh-banner-action {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
 .gh-banner-close {
   flex: none;
   width: 24px;

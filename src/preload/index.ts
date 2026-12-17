@@ -21,6 +21,7 @@ const api: ReviewBuddyApi = {
   openExternal: (url) => ipcRenderer.invoke(IPC.openExternal, url),
   openConfigFile: () => ipcRenderer.invoke(IPC.openConfigFile),
   refreshPr: (key) => ipcRenderer.invoke(IPC.refreshPr, key),
+  recheckGhAuth: () => ipcRenderer.invoke(IPC.recheckGhAuth),
   onChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, change: ChangeEvent): void => listener(change);
     ipcRenderer.on(IPC.changed, handler);
