@@ -1,17 +1,16 @@
-# CI: typecheck, lint, and unit tests for pull requests to main and pushes to main.
+# CI: typecheck, lint, and unit tests for pull requests to main, pushes to main, and manual runs.
 #
-# Pull requests use `pull_request_target`, so the workflow definition always comes from main and a
-# PR cannot change what CI runs. That trigger runs with the base repository's context, so the job
-# is locked down: read-only token, no secrets, no persisted git credentials, and no PR-controlled
-# strings interpolated into shell commands.
+# Pull requests use `pull_request`, so CI checks out GitHub's temporary merge of the PR into main.
+# The job runs with a read-only token and no persisted git credentials.
 name: CI
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,17 +24,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          # For PRs, test the PR's head commit; for pushes these are empty and the pushed commit is used.
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
       # Version comes from package.json `packageManager`.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
