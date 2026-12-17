@@ -94,6 +94,7 @@ export function ConversationPane({
   const filesKey: string = `${pr.key}@${pr.headSha}`;
   const fileIndex: PrFileIndex | null = files.key === filesKey ? files.index : null;
   const threadRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const lastId: number = messages?.at(-1)?.id ?? 0;
 
   // Newest message already present when this PR's conversation loaded; only later ones animate in,
@@ -120,7 +121,15 @@ export function ConversationPane({
     };
     frame = requestAnimationFrame(follow);
     return () => cancelAnimationFrame(frame);
-  }, [lastId, pr.key, animatingAppend]);
+  }, [lastId, pr.key, animatingAppend, activity?.running]);
+
+  // Size the composer to its content; CSS caps it at 8 lines.
+  useLayoutEffect(() => {
+    const box: HTMLTextAreaElement | null = composerRef.current;
+    if (!box) return;
+    box.style.height = "auto";
+    box.style.height = `${box.scrollHeight}px`;
+  }, [draft]);
 
   useEffect(() => {
     let live: boolean = true;
@@ -230,9 +239,15 @@ export function ConversationPane({
             </div>
           );
         })}
+        {status && (
+          <div className="status">
+            <span className="thinking">{status}</span>
+          </div>
+        )}
       </div>
       <div className="composer">
         <textarea
+          ref={composerRef}
           value={draft}
           placeholder={`Ask ${agentName} about this PR… (↵ to send, ${NEWLINE_HINT} for a new line)`}
           aria-label="Message the agent"
@@ -261,7 +276,6 @@ export function ConversationPane({
         <button className="btn primary" onClick={send} disabled={!draft.trim()}>
           Send
         </button>
-        <div className="status">{status && <span className="thinking">{status}</span>}</div>
       </div>
     </section>
   );
