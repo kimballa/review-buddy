@@ -6,6 +6,7 @@ import { rollUpCi } from "../shared/ciStatus";
 import type { CheckContext, CiRollup } from "../shared/ciStatus";
 import { classifyGhError, ghErrorDetail } from "../shared/ghAuth";
 import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
+import { elapsed, log } from "./log";
 import type { PrRef, PrState } from "../shared/types";
 
 /** Longest PR description, in characters, kept from GitHub. */
@@ -181,6 +182,33 @@ const PR_QUERY: string = `query($owner: String!, $name: String!, $number: Int!, 
   }
 }`;
 
+/** Flags whose next argument is a value; only `-f`/`-F` fields named in `SHOWN_FIELDS` are logged. */
+const VALUE_FLAGS: ReadonlySet<string> = new Set(["-f", "-F", "-H", "--jq", "--repo", "-q", "--hostname"]);
+const SHOWN_FIELDS: ReadonlySet<string> = new Set(["owner", "name", "number"]);
+
+/**
+ * Summarizes `gh` arguments for the log without queries, headers, or other long values.
+ *
+ * @param args Arguments passed to `gh`.
+ * @returns Positional arguments plus `--repo` and the owner/name/number query fields, e.g.
+ *   `api graphql owner=o name=r number=7`.
+ */
+export function summarizeGhArgs(args: readonly string[]): string {
+  const parts: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg: string = args[index];
+    if (VALUE_FLAGS.has(arg)) {
+      const value: string = args[index + 1] ?? "";
+      index += 1;
+      if (arg === "--repo") parts.push(`--repo ${value}`);
+      else if ((arg === "-f" || arg === "-F") && SHOWN_FIELDS.has(value.split("=")[0])) parts.push(value);
+    } else if (!arg.startsWith("-")) {
+      parts.push(arg);
+    }
+  }
+  return parts.join(" ");
+}
+
 /**
  * Creates a runner that executes a `gh` binary.
  *
@@ -190,9 +218,17 @@ const PR_QUERY: string = `query($owner: String!, $name: String!, $number: Int!, 
 export function ghRunner(executable: string = "gh"): GhRunner {
   return (args: string[]): Promise<string> =>
     new Promise((resolve, reject) => {
+      const started: number = Date.now();
+      const summary: string = summarizeGhArgs(args);
       execFile(executable, args, { maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
-        if (error) reject(new Error(`gh ${args[0]} failed: ${stderr || error.message}`));
-        else resolve(stdout);
+        if (error) {
+          const failure: Error = new Error(`gh ${args[0]} failed: ${stderr || error.message}`);
+          log.warn("gh", `gh ${summary} failed after ${elapsed(started)}: ${failure.message}`);
+          reject(failure);
+        } else {
+          log.info("gh", `gh ${summary} (${elapsed(started)})`);
+          resolve(stdout);
+        }
       });
     });
 }

@@ -100,6 +100,9 @@ rsvg-convert -w 1024 -h 1024 build/icon.svg -o build/icon.png   # brew install l
 - Nothing is ever posted to GitHub; the agent defaults to a read-only sandbox with no network.
 - Call `gh` only through `execFile` with an argument array, never a shell string.
 - The renderer is sandboxed with context isolation; validate every IPC argument in the main process.
+- In the main process, log through `log.info/warn/error` from `src/main/log.ts` (tagged,
+  timestamped, secrets redacted), not bare `console` calls. Log what the app does, never prompts,
+  diffs, PR bodies, replies, or tokens, and nothing per timer tick or UI event.
 - Use the `Tooltip` component, not `title` attributes, for hover text.
 - `data-reduced-motion="true"` on `<html>` turns off every animation and transition; the UI must
   still show its final state without them.

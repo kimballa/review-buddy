@@ -32,6 +32,7 @@ import { applyConfigChange } from "./config";
 import type { AppConfig, ConfigFile } from "./config";
 import { diffAnchor } from "./github";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
+import { elapsed, log } from "./log";
 import { chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
 import type { PrDetails, PromptContext } from "./skills";
 import type { Store } from "./store";
@@ -88,6 +89,8 @@ export class ReviewService {
   private ghAuth: GhAuthView = { problem: "none", detail: "", episode: 0 };
   /** In-flight `gh auth status` check, shared by concurrent failures. */
   private authCheck: Promise<void> | undefined;
+  /** PRs with changes found during the current `pollAll` cycle, for its summary line. */
+  private pollChanges: number = 0;
 
   /**
    * Creates the service; call `startPolling` to begin watching GitHub.
@@ -153,7 +156,11 @@ export class ReviewService {
     if (!this.authCheck) {
       this.authCheck = this.deps.github
         .authStatus()
-        .then((status: GhAuthStatus) => this.setGhAuth(status))
+        .then((status: GhAuthStatus) => {
+          if (status.problem === "none" && this.ghAuth.problem === "none")
+            log.info("gh", "gh auth status: signed in");
+          this.setGhAuth(status);
+        })
         .finally(() => {
           this.authCheck = undefined;
         });
@@ -166,12 +173,16 @@ export class ReviewService {
     if (status.problem === current.problem && status.detail === current.detail) return;
     const appeared: boolean = status.problem !== "none" && current.problem === "none";
     this.ghAuth = { ...status, episode: current.episode + (appeared ? 1 : 0) };
+    if (status.problem === "none") log.info("gh", "gh is signed in again; auth banner cleared");
+    else if (status.problem === "missing") log.warn("gh", `gh cannot be run: ${status.detail}`);
+    else log.warn("gh", `gh is not signed in: ${status.detail}`);
     this.deps.onChange();
   }
 
   /** Shows a dismissed auth banner again; called when a user action runs into the same problem. */
   private raiseGhAuthBanner(): void {
     if (this.ghAuth.problem === "none") return;
+    log.info("gh", "showing the auth banner again after a failed action");
     this.ghAuth = { ...this.ghAuth, episode: this.ghAuth.episode + 1 };
     this.deps.onChange();
   }
@@ -219,12 +230,17 @@ export class ReviewService {
       });
     } catch (error: unknown) {
       if (this.isTracked(key)) return duplicate;
+      log.warn("app", `could not add ${key}: ${error instanceof Error ? error.message : String(error)}`);
       await this.noteGhFailure(error, true);
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     } finally {
       this.adding.delete(key);
     }
     this.applySnapshot(key, snap);
+    log.info(
+      "app",
+      `added ${key} "${snap.title}" (${snap.changedFiles} files, +${snap.additions} -${snap.deletions})`,
+    );
     this.deps.store.addMessage(
       key,
       "activity",
@@ -249,6 +265,7 @@ export class ReviewService {
    */
   movePr(key: string, toSection: SectionId, toIndex: number): void {
     this.deps.store.movePr(key, toSection, toIndex);
+    log.info("app", `you moved ${key} to ${SECTION_TITLES[toSection]} (position ${toIndex + 1})`);
     this.deps.onChange();
   }
 
@@ -261,7 +278,10 @@ export class ReviewService {
    */
   addUserTag(key: string, tag: string): UserTagCheck {
     const result: UserTagCheck = this.deps.store.addUserTag(key, tag);
-    if (result.ok) this.deps.onChange(key);
+    if (result.ok) {
+      log.info("app", `${key} tagged "${tag.trim()}"`);
+      this.deps.onChange(key);
+    }
     return result;
   }
 
@@ -273,6 +293,7 @@ export class ReviewService {
    */
   removeUserTag(key: string, tag: string): void {
     this.deps.store.removeUserTag(key, tag);
+    log.info("app", `${key} untagged "${tag}"`);
     this.deps.onChange(key);
   }
 
@@ -294,7 +315,7 @@ export class ReviewService {
       return await cached.index;
     } catch (error: unknown) {
       if (this.fileIndexes.get(key) === cached) this.fileIndexes.delete(key);
-      console.error(`ReviewBuddy: listing files failed for ${key}:`, error);
+      log.error("gh", `listing changed files failed for ${key}`, error);
       await this.noteGhFailure(error, false);
       return null;
     }
@@ -334,6 +355,7 @@ export class ReviewService {
   sendMessage(key: string, text: string): void {
     const body: string = text.trim();
     if (!body || !this.deps.store.getPr(key)) return;
+    log.info("agent", `${key} you sent a message (${body.length} chars)`);
     this.deps.store.addMessage(key, "user", body);
     this.deps.onChange(key);
     this.queue.submitMessage(key, body);
@@ -345,7 +367,10 @@ export class ReviewService {
    * @param theme Preference to save.
    */
   setTheme(theme: ThemePreference): SaveResult {
-    const result: SaveResult = this.updateConfig((fresh: AppConfig) => ({ ...fresh, theme }));
+    const result: SaveResult = this.updateConfig(
+      (fresh: AppConfig) => ({ ...fresh, theme }),
+      `theme = ${theme}`,
+    );
     this.deps.onChange();
     return result;
   }
@@ -357,10 +382,10 @@ export class ReviewService {
    */
   setListWidth(listWidth: number): SaveResult {
     const width: number = Math.max(MIN_LIST_WIDTH, Math.round(listWidth));
-    const result: SaveResult = this.updateConfig((fresh: AppConfig) => ({
-      ...fresh,
-      window: { ...fresh.window, listWidth: width },
-    }));
+    const result: SaveResult = this.updateConfig(
+      (fresh: AppConfig) => ({ ...fresh, window: { ...fresh.window, listWidth: width } }),
+      `[window] list_width = ${width}`,
+    );
     this.deps.onChange();
     return result;
   }
@@ -375,18 +400,27 @@ export class ReviewService {
    * @param maximized True when the window is maximized.
    */
   saveWindowState(bounds: Rect, maximized: boolean): void {
-    const result: SaveResult = this.updateConfig((fresh: AppConfig) => ({
-      ...fresh,
-      window: { ...fresh.window, ...bounds, maximized },
-    }));
-    if (!result.ok) console.error(`ReviewBuddy: could not save the window size: ${result.error}`);
+    const state: string = `${bounds.width}x${bounds.height} at ${bounds.x},${bounds.y}${maximized ? ", maximized" : ""}`;
+    const result: SaveResult = this.updateConfig(
+      (fresh: AppConfig) => ({ ...fresh, window: { ...fresh.window, ...bounds, maximized } }),
+      `[window] ${state}`,
+    );
+    if (!result.ok) log.warn("window", `could not save the window size: ${result.error}`);
   }
 
-  private updateConfig(change: (fresh: AppConfig) => AppConfig): SaveResult {
+  /**
+   * Applies a change to the config file and logs it.
+   *
+   * @param change Returns the updated configuration given the freshly read one.
+   * @param what Short description of the change for the log, e.g. `theme = dark`.
+   */
+  private updateConfig(change: (fresh: AppConfig) => AppConfig, what: string): SaveResult {
     try {
       this.config = this.deps.configFile.update(change);
+      log.info("config", `saved ${what}`);
       return { ok: true };
     } catch (error: unknown) {
+      log.error("config", `could not save ${what}`, error);
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
@@ -403,8 +437,9 @@ export class ReviewService {
     if (!proposal || proposal.status !== "pending") return { ok: true };
     if (approve) {
       const before: number = this.config.pollIntervalSeconds;
-      const result: SaveResult = this.updateConfig((fresh: AppConfig) =>
-        applyConfigChange(fresh, proposal.key, proposal.value),
+      const result: SaveResult = this.updateConfig(
+        (fresh: AppConfig) => applyConfigChange(fresh, proposal.key, proposal.value),
+        `${proposal.key} from approved proposal #${id}`,
       );
       if (!result.ok) {
         this.deps.onChange();
@@ -412,6 +447,7 @@ export class ReviewService {
       }
       if (this.config.pollIntervalSeconds !== before && this.pollTimer) this.startPolling();
     }
+    if (!approve) log.info("config", `rejected proposal #${id} (${proposal.key})`);
     this.deps.store.setProposalStatus(id, approve ? "approved" : "rejected");
     this.deps.onChange();
     return { ok: true };
@@ -438,6 +474,7 @@ export class ReviewService {
    * @returns Promise resolved when the poll finishes.
    */
   async syncPr(key: string): Promise<void> {
+    log.info("poll", `sync requested for ${key}`);
     await this.pollPr(key);
     this.raiseGhAuthBanner();
   }
@@ -446,13 +483,21 @@ export class ReviewService {
   async pollAll(): Promise<void> {
     if (this.polling) return;
     this.polling = true;
+    const started: number = Date.now();
+    this.pollChanges = 0;
+    let polled: number = 0;
     try {
       for (const pr of this.deps.store.listPrs()) {
-        if (isPolledSection(pr.section)) await this.pollPr(pr.key);
+        if (!isPolledSection(pr.section)) continue;
+        polled += 1;
+        await this.pollPr(pr.key);
       }
     } finally {
       this.polling = false;
     }
+    if (polled === 0) return;
+    const changes: string = this.pollChanges === 0 ? "no changes" : `${this.pollChanges} with changes`;
+    log.info("poll", `polled ${polled} PR${polled === 1 ? "" : "s"} in ${elapsed(started)}: ${changes}`);
   }
 
   /**
@@ -484,7 +529,7 @@ export class ReviewService {
         pr.ciStatus === "pending" && pr.headSha ? pr.headSha : undefined;
       snap = await this.deps.github.fetchPr(refOf(pr), await this.reviewerLogin(), runningHead);
     } catch (error: unknown) {
-      console.error(`ReviewBuddy: poll failed for ${key}:`, error);
+      log.warn("poll", `${key} poll failed: ${error instanceof Error ? error.message : String(error)}`);
       await this.noteGhFailure(error, false);
       return;
     }
@@ -502,6 +547,13 @@ export class ReviewService {
       notes.push(`${resolved} of your threads resolved`);
     }
     const ciChanged: boolean = snap.ci.status !== pr.ciStatus;
+    const events: string[] = [...notes];
+    if (ciChanged) events.push(`CI ${pr.ciStatus} → ${snap.ci.status}`);
+    if (snap.state !== pr.state) events.push(`PR ${pr.state} → ${snap.state}`);
+    if (events.length > 0) {
+      this.pollChanges += 1;
+      log.info("poll", `${key}: ${events.join("; ")}`);
+    }
     this.applySnapshot(key, snap);
     if (ciChanged && snap.ci.status !== "pending") {
       this.deps.store.addMessage(key, "activity", `CI ${snap.ci.status}: ${snap.ci.detail}`);
@@ -509,6 +561,7 @@ export class ReviewService {
     const target: SectionId = sectionForState(pr.section, snap.state);
     if (target !== pr.section) {
       this.deps.store.movePr(key, target, 0);
+      log.info("poll", `${key} ${snap.state}; moved to ${SECTION_TITLES[target]} and no longer polled`);
       this.deps.store.addMessage(
         key,
         "activity",
@@ -534,6 +587,7 @@ export class ReviewService {
     const lastReviewed: string = this.deps.store.getPr(key)?.lastReviewedSha ?? "";
     if (lastReviewed === headSha) return;
     this.catchUpRequested.set(key, headSha);
+    log.info("agent", `${key} head ${short(headSha)} has not been reviewed; requesting a catch-up turn`);
     if (!lastReviewed) {
       this.queue.requestFirstLook(key);
     } else {
@@ -646,9 +700,18 @@ export class ReviewService {
       } else {
         prompt = chatPrompt(job.messages, threadId ? undefined : context);
       }
+      const started: number = Date.now();
+      log.info(
+        "agent",
+        `${key} sending ${prompt.length} chars to ${this.deps.agent.name}${threadId ? " (resuming thread)" : " (new thread)"}`,
+      );
       const reply = await this.deps.agent.runTurn(
         { prKey: key, threadId, history: this.deps.store.listMessages(key) },
         prompt,
+      );
+      log.info(
+        "agent",
+        `${key} ${this.deps.agent.name} replied in ${elapsed(started)} (${reply.text.length} chars)`,
       );
       if (reply.threadId && reply.threadId !== threadId)
         this.deps.store.setAgentThreadId(key, reply.threadId);
@@ -657,6 +720,7 @@ export class ReviewService {
       this.applyDirectives(key, parseDirectives(reply.text));
     } catch (error: unknown) {
       const message: string = error instanceof Error ? error.message : String(error);
+      log.error("agent", `${key} ${this.deps.agent.name} turn failed`, error);
       this.deps.store.addMessage(key, "system", `${this.deps.agent.name} could not run: ${message}`);
       await this.noteGhFailure(error, false);
     }
@@ -672,6 +736,9 @@ export class ReviewService {
     const pr: TrackedPr | undefined = this.deps.store.getPr(key);
     if (!pr) return;
     const classification = directives.classification;
+    if (directives.rejected > 0) {
+      log.warn("agent", `${key} ignored ${directives.rejected} malformed reviewbuddy directive block(s)`);
+    }
     if (classification) {
       this.deps.store.updatePr(key, {
         triageTag: classification.tag || pr.triageTag,
@@ -685,6 +752,10 @@ export class ReviewService {
       ) {
         const targetCount: number = this.deps.store.readOrder()[classification.section].length;
         this.deps.store.movePr(key, classification.section, targetCount);
+        log.info(
+          "agent",
+          `${key} reclassified ${SECTION_TITLES[pr.section]} → ${SECTION_TITLES[classification.section]}: ${classification.reason}`,
+        );
         const time: string = this.now().toLocaleString();
         this.deps.store.addMessage(
           key,
@@ -694,7 +765,19 @@ export class ReviewService {
         );
       }
     }
+    if (classification && classification.section === pr.section) {
+      log.info(
+        "agent",
+        `${key} classification kept it in ${SECTION_TITLES[pr.section]} (tag "${classification.tag}")`,
+      );
+    } else if (classification && (pr.section === "done" || classification.section === "done")) {
+      log.info(
+        "agent",
+        `${key} classification to ${SECTION_TITLES[classification.section]} not applied (only you move PRs to or from Done)`,
+      );
+    }
     for (const proposal of directives.proposals) {
+      log.info("agent", `${key} proposed a config change to ${proposal.key}; queued for your approval`);
       this.deps.store.addProposal(key, proposal.key, proposal.value, proposal.reason);
     }
   }

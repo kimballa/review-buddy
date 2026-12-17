@@ -3,6 +3,7 @@
 
 import { execFile } from "node:child_process";
 import { userInfo } from "node:os";
+import { elapsed, log } from "./log";
 
 /** Runs a program with arguments and resolves with stdout; rejects on failure or timeout. */
 export type ShellRunner = (file: string, args: string[], timeoutMs: number) => Promise<string>;
@@ -81,6 +82,13 @@ export async function loginShellPath(
 export async function applyLoginShellPath(): Promise<void> {
   if (process.platform === "win32") return;
   const shell: string = process.env.SHELL || userInfo().shell || "/bin/sh";
+  const started: number = Date.now();
   const path: string | undefined = await loginShellPath(shell);
-  if (path) process.env.PATH = mergePaths(path, process.env.PATH ?? "");
+  if (!path) {
+    log.warn("app", `could not read PATH from login shell ${shell}; keeping the launch PATH`);
+    return;
+  }
+  process.env.PATH = mergePaths(path, process.env.PATH ?? "");
+  const count: number = process.env.PATH.split(":").length;
+  log.info("app", `loaded PATH from login shell ${shell} in ${elapsed(started)} (${count} directories)`);
 }

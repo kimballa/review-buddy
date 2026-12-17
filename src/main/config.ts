@@ -6,6 +6,7 @@ import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { toThemePreference } from "../shared/theme";
 import type { ProposableConfigKey, ThemePreference } from "../shared/types";
+import { log } from "./log";
 
 /** Codex sandbox modes accepted in `[agent] sandbox_mode`. */
 export type AgentSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
@@ -299,12 +300,15 @@ export class ConfigFile {
     if (!existsSync(this.path)) {
       const config: AppConfig = defaultConfig();
       this.save(config);
+      log.info("config", `created default config ${this.path}`);
       return config;
     }
     try {
-      return this.read();
+      const config: AppConfig = this.read();
+      log.info("config", `loaded ${this.path}`);
+      return config;
     } catch (error: unknown) {
-      console.error(`ReviewBuddy: ignoring invalid config ${this.path}:`, error);
+      log.error("config", `ignoring invalid config ${this.path}; using defaults and refusing to save`, error);
       return defaultConfig();
     }
   }

@@ -6,5 +6,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/**/*.test.ts"],
+    // The main process logs activity to the terminal; show it only for failing tests.
+    silent: "passed-only",
   },
 });

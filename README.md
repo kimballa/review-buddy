@@ -43,6 +43,12 @@ To update, pull the latest source, quit ReviewBuddy, rerun `pnpm package`, and c
 over the old one (`rm -rf /Applications/ReviewBuddy.app` first). Your config and state live
 outside the app, so they are kept.
 
+ReviewBuddy logs what it is doing (GitHub calls, polls, agent turns, config saves) to the terminal
+that launched it: activity on stdout, warnings and errors on stderr. Prompts, diffs, and replies
+are never logged, only their sizes, and tokens are redacted. An app opened from Finder has no
+visible log; to see it, run the binary from a terminal:
+`/Applications/ReviewBuddy.app/Contents/MacOS/ReviewBuddy`.
+
 The app reads your login shell's `PATH` at startup, so `gh` and other tools you installed (for
 example with Homebrew) are found even when you launch it from Finder or the Dock.
 

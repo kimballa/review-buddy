@@ -2,7 +2,7 @@
 
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 
 /** Outcome of checking a configured tool path. */
 export type ToolPathCheck =
@@ -38,4 +38,28 @@ export function checkToolPath(configured: string, key: string, home: string = ho
     return { ok: false, error: `${problem} is not an executable file.` };
   }
   return { ok: true, path };
+}
+
+function isExecutableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Finds the executable a bare command name would run.
+ *
+ * @param name Command name, e.g. `gh`.
+ * @param pathEnv PATH value to search.
+ * @returns The first executable file named `name` in a PATH directory, or undefined.
+ */
+export function findOnPath(name: string, pathEnv: string = process.env.PATH ?? ""): string | undefined {
+  return pathEnv
+    .split(delimiter)
+    .filter((dir: string) => dir !== "")
+    .map((dir: string) => join(dir, name))
+    .find(isExecutableFile);
 }

@@ -29,10 +29,11 @@ import { GhCliClient, ghRunner } from "./github";
 import type { GhRunner, GitHubClient } from "./github";
 import { resolveAppPaths } from "./paths";
 import type { AppPaths } from "./paths";
+import { addLogSecret, log } from "./log";
 import { ReviewService } from "./reviewService";
 import { applyLoginShellPath } from "./shellPath";
 import { Store } from "./store";
-import { checkToolPath } from "./toolPaths";
+import { checkToolPath, findOnPath } from "./toolPaths";
 import type { ToolPathCheck } from "./toolPaths";
 
 const DEMO: boolean = process.argv.includes("--demo") || process.env.REVIEWBUDDY_DEMO === "1";
@@ -48,7 +49,7 @@ const DEV_ICON: string = join(app.getAppPath(), "build", "icon.png");
 
 // Started now so the shell runs while the window loads; awaited before anything spawns gh or codex.
 const loginPathReady: Promise<void> = applyLoginShellPath().catch((error: unknown) => {
-  console.error("ReviewBuddy: could not load the login shell PATH:", error);
+  log.error("app", "could not load the login shell PATH", error);
 });
 
 let mainWindow: BrowserWindow | undefined;
@@ -84,15 +85,50 @@ function demoAuthFailure(): GhAuthProblem | undefined {
 function createGitHub(config: AppConfig): GitHubClient {
   if (DEMO) return new DemoGitHub(demoAuthFailure());
   const gh: ToolPathCheck = checkToolPath(config.tools.ghPath, "gh_path");
+  if (!gh.ok) log.warn("app", gh.error);
   // A bad gh_path fails every call with an error naming the key; the auth banner reports it.
   const run: GhRunner = gh.ok ? ghRunner(gh.path ?? "gh") : () => Promise.reject(new Error(gh.error));
   return new GhCliClient(run);
 }
 
+/** Logs which gh and codex binaries will run; called once the login-shell PATH is in place. */
+function logToolPaths(config: AppConfig): void {
+  if (DEMO) {
+    log.info("app", "demo mode: fake GitHub and fake agent; gh and codex are not used");
+    return;
+  }
+  const gh: ToolPathCheck = checkToolPath(config.tools.ghPath, "gh_path");
+  if (gh.ok) {
+    const resolved: string = gh.path ?? findOnPath("gh") ?? "not found on PATH";
+    log.info("app", `gh: ${resolved}${gh.path ? " (from [tools] gh_path)" : ""}`);
+  }
+  if (config.agent.kind === "fake") {
+    log.info("app", "agent: fake (canned replies)");
+    return;
+  }
+  const codex: ToolPathCheck = checkToolPath(config.tools.codexPath, "codex_path");
+  if (codex.ok)
+    log.info(
+      "app",
+      `codex: ${codex.path ? `${codex.path} (from [tools] codex_path)` : "CLI bundled with the Codex SDK"}`,
+    );
+  else log.warn("app", codex.error);
+}
+
 async function createService(): Promise<ReviewService> {
   const paths: AppPaths = DEMO ? demoPaths() : resolveAppPaths(process.env, homedir());
+  const mode: string = DEMO
+    ? "demo"
+    : app.isPackaged
+      ? "packaged app"
+      : process.env.ELECTRON_RENDERER_URL
+        ? "dev"
+        : "production build";
+  log.info("app", `ReviewBuddy ${app.getVersion()} starting (${mode})`);
+  log.info("app", `config ${paths.configFile}; state ${paths.databaseFile}`);
   const configFile: ConfigFile = new ConfigFile(paths.configFile);
   let config: AppConfig = configFile.load();
+  addLogSecret(config.agent.githubToken);
   if (DEMO) {
     config = {
       ...config,
@@ -240,6 +276,7 @@ void app.whenReady().then(async () => {
   registerIpc(service);
   mainWindow = createWindow(service);
   await loginPathReady;
+  logToolPaths(service.currentConfig);
   void service.checkGhAuth();
   service.startPolling();
   const captureDir: string | undefined = process.env.REVIEWBUDDY_CAPTURE_DIR;

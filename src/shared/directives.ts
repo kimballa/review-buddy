@@ -36,6 +36,8 @@ export interface ParsedDirectives {
   classification?: ClassificationDirective;
   /** Every valid config proposal in the reply. */
   proposals: ProposalDirective[];
+  /** Number of `reviewbuddy-*` blocks that were malformed or of an unknown kind, and so ignored. */
+  rejected: number;
 }
 
 const FENCE_PATTERN: RegExp = /```(reviewbuddy-[a-z-]+)[^\n]*\n([\s\S]*?)```/g;
@@ -104,15 +106,19 @@ export function parseProposal(body: string): ProposalDirective | undefined {
  * @returns The classification (last one wins) and all proposals.
  */
 export function parseDirectives(markdown: string): ParsedDirectives {
-  const result: ParsedDirectives = { proposals: [] };
+  const result: ParsedDirectives = { proposals: [], rejected: 0 };
   for (const match of markdown.matchAll(FENCE_PATTERN)) {
     const [, lang, body] = match;
     if (lang === CLASSIFICATION_LANG) {
       const classification: ClassificationDirective | undefined = parseClassification(body);
       if (classification) result.classification = classification;
+      else result.rejected += 1;
     } else if (lang === PROPOSAL_LANG) {
       const proposal: ProposalDirective | undefined = parseProposal(body);
       if (proposal) result.proposals.push(proposal);
+      else result.rejected += 1;
+    } else {
+      result.rejected += 1;
     }
   }
   return result;

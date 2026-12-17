@@ -1,12 +1,20 @@
 // Per-PR agent turn scheduling: one turn at a time, queued user messages, collapsed follow-ups.
 
 import type { AgentActivity } from "../shared/types";
+import { log } from "./log";
 
 /** Work for one agent turn. */
 export type TurnJob =
   { kind: "firstLook" } | { kind: "chat"; messages: string[] } | { kind: "followUp"; activity: string[] };
 
 /** Executes one turn; rejections are logged and do not stop the queue. */
+/** Short name of a job kind for the log. */
+const JOB_NAMES: Readonly<Record<TurnJob["kind"], string>> = {
+  firstLook: "first look",
+  chat: "chat",
+  followUp: "follow-up",
+};
+
 export type TurnRunner = (prKey: string, job: TurnJob) => Promise<void>;
 
 interface PrQueueState {
@@ -65,6 +73,7 @@ export class TurnQueue {
    */
   requestFirstLook(prKey: string): void {
     this.state(prKey).firstLookPending = true;
+    log.info("agent", `${prKey} first look requested`);
     this.pump(prKey);
   }
 
@@ -78,8 +87,15 @@ export class TurnQueue {
    */
   requestFollowUp(prKey: string, note: string): void {
     const state: PrQueueState = this.state(prKey);
+    const collapsed: boolean = state.followUpPending;
     state.followUpPending = true;
     state.activity.push(note);
+    log.info(
+      "agent",
+      collapsed
+        ? `${prKey} follow-up already pending; merged new activity (${state.activity.length} notes): ${note}`
+        : `${prKey} follow-up requested: ${note}`,
+    );
     this.pump(prKey);
   }
 
@@ -90,7 +106,11 @@ export class TurnQueue {
    * @param text Message text.
    */
   submitMessage(prKey: string, text: string): void {
-    this.state(prKey).messages.push(text);
+    const state: PrQueueState = this.state(prKey);
+    state.messages.push(text);
+    if (state.running) {
+      log.info("agent", `${prKey} message queued behind the running turn (${state.messages.length} queued)`);
+    }
     this.pump(prKey);
   }
 
@@ -177,8 +197,11 @@ export class TurnQueue {
     }
     state.running = true;
     this.onChange(prKey);
+    const detail: string =
+      job.kind === "chat" && job.messages.length > 1 ? ` (${job.messages.length} messages)` : "";
+    log.info("agent", `${prKey} ${JOB_NAMES[job.kind]} turn started${detail}`);
     void this.run(prKey, job)
-      .catch((error: unknown) => console.error(`ReviewBuddy: turn failed for ${prKey}:`, error))
+      .catch((error: unknown) => log.error("agent", `${prKey} turn crashed`, error))
       .finally(() => {
         state.running = false;
         this.pump(prKey);

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { BrowserWindow } from "electron";
 import { IPC } from "../shared/api";
 import type { ThemePreference } from "../shared/types";
+import { log } from "./log";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -40,8 +41,9 @@ export async function captureAuthBanner(window: BrowserWindow, directory: string
   await window.webContents.executeJavaScript(`document.querySelector(".btn.sync").click()`);
   await sleep(2500);
   const afterSync: boolean = await bannerShown();
-  console.log(
-    `ReviewBuddy capture: gh banner at start=${atStart} after dismiss=${afterDismiss} after sync=${afterSync}`,
+  log.info(
+    "app",
+    `capture: gh banner at start=${atStart} after dismiss=${afterDismiss} after sync=${afterSync}`,
   );
 }
 
@@ -121,21 +123,21 @@ export async function captureScreenshots(window: BrowserWindow, directory: strin
   const saved: number = await window.webContents.executeJavaScript(
     `Math.round(document.querySelector(".pane-divider").getBoundingClientRect().left + 4)`,
   );
-  console.log(`ReviewBuddy capture: divider moved from ${x} to ${saved}`);
+  log.info("app", `capture: divider moved from ${x} to ${saved}`);
   // Sync in progress: the icon spins until the (demo-delayed) poll settles.
   await window.webContents.executeJavaScript(`document.querySelector(".btn.sync").click()`);
   await sleep(400);
   const syncState: string = await window.webContents.executeJavaScript(
     `(() => { const b = document.querySelector(".btn.sync"); return b.className + " disabled=" + b.disabled + " busy=" + b.getAttribute("aria-busy") + " anim=" + getComputedStyle(b.querySelector(".sync-icon")).animationName; })()`,
   );
-  console.log(`ReviewBuddy capture: syncing ${syncState}`);
+  log.info("app", `capture: syncing ${syncState}`);
   const syncShot = await window.webContents.capturePage();
   writeFileSync(join(directory, "review-buddy-syncing.png"), syncShot.toPNG());
   await sleep(1800);
   const syncAfter: string = await window.webContents.executeJavaScript(
     `document.querySelector(".btn.sync").className + " disabled=" + document.querySelector(".btn.sync").disabled`,
   );
-  console.log(`ReviewBuddy capture: after sync ${syncAfter}`);
+  log.info("app", `capture: after sync ${syncAfter}`);
   // Add a user tag through the header's "+ TAG" dialog.
   await window.webContents.executeJavaScript(`document.querySelector(".pr-header .add-tag").click()`);
   await sleep(300);
@@ -150,7 +152,7 @@ export async function captureScreenshots(window: BrowserWindow, directory: strin
   const tags: string = await window.webContents.executeJavaScript(
     `[...document.querySelectorAll(".pr-header .user-tag")].map((chip) => chip.firstChild.textContent).join(",")`,
   );
-  console.log(`ReviewBuddy capture: header user tags [${tags}]`);
+  log.info("app", `capture: header user tags [${tags}]`);
   // Tooltip: real mouse hover over the selected row's CI dot, past the show delay.
   const dot: { x: number; y: number } = await window.webContents.executeJavaScript(
     `(() => { const r = document.querySelector(".row.selected .ci-dot").getBoundingClientRect();
@@ -163,7 +165,7 @@ export async function captureScreenshots(window: BrowserWindow, directory: strin
   const tip: string = await window.webContents.executeJavaScript(
     `document.querySelector(".tooltip")?.textContent ?? "(none)"`,
   );
-  console.log(`ReviewBuddy capture: tooltip at 100ms=${early}, at 350ms "${tip}"`);
+  log.info("app", `capture: tooltip at 100ms=${early}, at 350ms "${tip}"`);
   await shoot(window, directory, "review-buddy-tooltip.png");
   window.webContents.sendInputEvent({ type: "mouseMove", x: dot.x + 300, y: dot.y + 200 });
   await sleep(300);
@@ -183,7 +185,7 @@ export async function captureScreenshots(window: BrowserWindow, directory: strin
     );
     if (step === 1) await shoot(window, directory, "review-buddy-message-enter.png");
   }
-  console.log(`ReviewBuddy capture: newest message heights every 60ms ${heights.join(",")}`);
+  log.info("app", `capture: newest message heights every 60ms ${heights.join(",")}`);
   // Two-pane layout at a small and a large window size (the saved width clamps to 40% when small).
   window.webContents.send(IPC.themeOverride, "dark");
   for (const [width, height] of [
@@ -195,7 +197,7 @@ export async function captureScreenshots(window: BrowserWindow, directory: strin
     const layout: string = await window.webContents.executeJavaScript(
       `getComputedStyle(document.querySelector(".main")).gridTemplateColumns`,
     );
-    console.log(`ReviewBuddy capture: ${width}x${height} grid columns ${layout}`);
+    log.info("app", `capture: ${width}x${height} grid columns ${layout}`);
     const image = await window.webContents.capturePage();
     writeFileSync(join(directory, `review-buddy-size-${width}.png`), image.toPNG());
   }
