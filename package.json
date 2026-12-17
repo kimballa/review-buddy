@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "eslint .",
     "format": "prettier --write src tests scripts",
+    "format:check": "prettier --check src tests scripts",
     "test": "vitest run",
     "screenshots": "electron-vite build && node scripts/captureScreenshots.mjs"
   },

@@ -22,6 +22,7 @@ Run these before committing; all must pass.
 ```sh
 pnpm typecheck   # tsc for the main/preload/shared and the renderer projects
 pnpm lint        # eslint
+pnpm format:check # prettier --check (CI runs this; `pnpm format` fixes)
 pnpm test        # vitest (unit tests in tests/)
 pnpm build       # electron-vite production build into out/
 pnpm format      # prettier --write on src, tests, scripts
