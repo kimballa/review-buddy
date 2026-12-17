@@ -6,3 +6,5 @@ dist/
 .DS_Store
 .agents/
 .claude/worktrees/
+release/
+build/icon-preview.png

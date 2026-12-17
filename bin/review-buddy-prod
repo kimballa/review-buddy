@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Builds ReviewBuddy from source and runs the production build (no live reload).
+# Extra arguments go to the app via electron-vite preview (e.g. -- --demo).
+set -euo pipefail
+
+cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
+pnpm install
+pnpm build
+exec pnpm start "$@"

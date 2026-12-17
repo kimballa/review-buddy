@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Runs ReviewBuddy from source with live reload: renderer edits hot-reload in place, and main or
+# preload edits rebuild and restart the app. Extra arguments go to electron-vite (e.g. -- --demo).
+set -euo pipefail
+
+cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
+pnpm install
+exec pnpm dev "$@"

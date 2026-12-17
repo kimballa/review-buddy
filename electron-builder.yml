@@ -1,0 +1,24 @@
+# electron-builder packaging for `pnpm package`: an unsigned macOS ReviewBuddy.app (plus dmg and
+# zip) for the host architecture, written to release/.
+appId: com.kimballa.reviewbuddy
+productName: ReviewBuddy
+directories:
+  output: release
+  buildResources: build
+# The renderer is fully bundled by electron-vite; only the main-process runtime dependencies
+# (smol-toml and the Codex SDK with its CLI binary) ship in node_modules.
+files:
+  - out/**
+  - package.json
+# No asar archive: the Codex SDK spawns its bundled `codex` binary from node_modules, which cannot
+# run from inside an asar archive.
+asar: false
+# Package the Electron already installed for development instead of downloading another copy.
+electronDist: node_modules/electron/dist
+mac:
+  icon: build/icon.png
+  category: public.app-category.developer-tools
+  identity: null
+  target:
+    - dmg
+    - zip
