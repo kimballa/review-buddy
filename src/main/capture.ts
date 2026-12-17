@@ -10,6 +10,41 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function shoot(window: BrowserWindow, directory: string, name: string): Promise<void> {
+  const image = await window.webContents.capturePage();
+  writeFileSync(join(directory, name), image.toPNG());
+}
+
+/**
+ * Captures the GitHub auth banner (demo with `REVIEWBUDDY_DEMO_GH_AUTH` set): shown at startup,
+ * hidden after dismissal, and shown again after a Sync fails the same way.
+ *
+ * @param window Loaded app window.
+ * @param directory Output directory; created when missing.
+ * @returns Promise resolved after every PNG is written.
+ */
+export async function captureAuthBanner(window: BrowserWindow, directory: string): Promise<void> {
+  mkdirSync(directory, { recursive: true });
+  const bannerShown = (): Promise<boolean> =>
+    window.webContents.executeJavaScript(`document.querySelector(".gh-banner") !== null`);
+  await sleep(3500);
+  for (const theme of ["dark", "light"] as const) {
+    window.webContents.send(IPC.themeOverride, theme);
+    await sleep(700);
+    await shoot(window, directory, `review-buddy-gh-auth-${theme}.png`);
+  }
+  const atStart: boolean = await bannerShown();
+  await window.webContents.executeJavaScript(`document.querySelector(".gh-banner-close").click()`);
+  await sleep(300);
+  const afterDismiss: boolean = await bannerShown();
+  await window.webContents.executeJavaScript(`document.querySelector(".btn.sync").click()`);
+  await sleep(2500);
+  const afterSync: boolean = await bannerShown();
+  console.log(
+    `ReviewBuddy capture: gh banner at start=${atStart} after dismiss=${afterDismiss} after sync=${afterSync}`,
+  );
+}
+
 /**
  * Captures the window in dark and light themes (two dark frames to show the CI breathing animation),
  * then mid-drag frames in both themes to show the insertion line, a light frame mid-resize of the
@@ -116,6 +151,39 @@ export async function captureScreenshots(window: BrowserWindow, directory: strin
     `[...document.querySelectorAll(".pr-header .user-tag")].map((chip) => chip.firstChild.textContent).join(",")`,
   );
   console.log(`ReviewBuddy capture: header user tags [${tags}]`);
+  // Tooltip: real mouse hover over the selected row's CI dot, past the show delay.
+  const dot: { x: number; y: number } = await window.webContents.executeJavaScript(
+    `(() => { const r = document.querySelector(".row.selected .ci-dot").getBoundingClientRect();
+       return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`,
+  );
+  window.webContents.sendInputEvent({ type: "mouseMove", x: dot.x, y: dot.y });
+  await sleep(100);
+  const early: boolean = await window.webContents.executeJavaScript(`!!document.querySelector(".tooltip")`);
+  await sleep(250);
+  const tip: string = await window.webContents.executeJavaScript(
+    `document.querySelector(".tooltip")?.textContent ?? "(none)"`,
+  );
+  console.log(`ReviewBuddy capture: tooltip at 100ms=${early}, at 350ms "${tip}"`);
+  await shoot(window, directory, "review-buddy-tooltip.png");
+  window.webContents.sendInputEvent({ type: "mouseMove", x: dot.x + 300, y: dot.y + 200 });
+  await sleep(300);
+  // A sent message grows in from zero height while the view stays pinned to the bottom.
+  await window.webContents.executeJavaScript(`document.querySelector(".composer textarea").focus()`);
+  await window.webContents.insertText("Is the migration reversible?");
+  window.webContents.sendInputEvent({ type: "keyDown", keyCode: "Return" });
+  window.webContents.sendInputEvent({ type: "char", keyCode: "\r" });
+  window.webContents.sendInputEvent({ type: "keyUp", keyCode: "Return" });
+  const heights: number[] = [];
+  for (let step = 0; step < 6; step += 1) {
+    await sleep(60);
+    heights.push(
+      await window.webContents.executeJavaScript(
+        `Math.round([...document.querySelectorAll(".msg-slot")].at(-1).getBoundingClientRect().height)`,
+      ),
+    );
+    if (step === 1) await shoot(window, directory, "review-buddy-message-enter.png");
+  }
+  console.log(`ReviewBuddy capture: newest message heights every 60ms ${heights.join(",")}`);
   // Two-pane layout at a small and a large window size (the saved width clamps to 40% when small).
   window.webContents.send(IPC.themeOverride, "dark");
   for (const [width, height] of [

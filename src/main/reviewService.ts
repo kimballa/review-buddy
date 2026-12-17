@@ -2,6 +2,8 @@
 
 import { nextLastCiResult } from "../shared/ciStatus";
 import { hunkRanges } from "../shared/codeRefs";
+import { classifyGhError } from "../shared/ghAuth";
+import type { GhAuthStatus, GhAuthView } from "../shared/ghAuth";
 import type { PrFileIndex } from "../shared/codeRefs";
 import { MIN_LIST_WIDTH } from "../shared/layout";
 import type { UserTagCheck } from "../shared/userTags";
@@ -82,6 +84,10 @@ export class ReviewService {
   private readonly catchUpRequested: Map<string, string> = new Map();
   /** Changed-file lists per PR key, refetched when the stored head moves. */
   private readonly fileIndexes: Map<string, { headSha: string; index: Promise<PrFileIndex> }> = new Map();
+  /** Last observed `gh` auth state, shown as a banner while there is a problem. */
+  private ghAuth: GhAuthView = { problem: "none", detail: "", episode: 0 };
+  /** In-flight `gh auth status` check, shared by concurrent failures. */
+  private authCheck: Promise<void> | undefined;
 
   /**
    * Creates the service; call `startPolling` to begin watching GitHub.
@@ -130,9 +136,61 @@ export class ReviewService {
         configPath: this.deps.configFile.path,
         databasePath: this.deps.databasePath,
         configError: this.deps.configFile.loadError,
+        prefersReducedMotion: this.config.prefersReducedMotion ?? null,
       },
       demo: this.deps.demo,
+      ghAuth: this.ghAuth,
     };
+  }
+
+  /**
+   * Runs `gh auth status` and updates the auth state shown to the renderer; concurrent calls share
+   * one check. A newly found problem starts a new banner episode.
+   *
+   * @returns Promise resolved when the state is updated.
+   */
+  checkGhAuth(): Promise<void> {
+    if (!this.authCheck) {
+      this.authCheck = this.deps.github
+        .authStatus()
+        .then((status: GhAuthStatus) => this.setGhAuth(status))
+        .finally(() => {
+          this.authCheck = undefined;
+        });
+    }
+    return this.authCheck;
+  }
+
+  private setGhAuth(status: GhAuthStatus): void {
+    const current: GhAuthView = this.ghAuth;
+    if (status.problem === current.problem && status.detail === current.detail) return;
+    const appeared: boolean = status.problem !== "none" && current.problem === "none";
+    this.ghAuth = { ...status, episode: current.episode + (appeared ? 1 : 0) };
+    this.deps.onChange();
+  }
+
+  /** Shows a dismissed auth banner again; called when a user action runs into the same problem. */
+  private raiseGhAuthBanner(): void {
+    if (this.ghAuth.problem === "none") return;
+    this.ghAuth = { ...this.ghAuth, episode: this.ghAuth.episode + 1 };
+    this.deps.onChange();
+  }
+
+  /**
+   * Checks gh auth after a failed GitHub call that looks like an auth or missing-binary problem;
+   * `gh auth status` confirms it, so unrelated errors that happen to match never show the banner.
+   */
+  private async noteGhFailure(error: unknown, userAction: boolean): Promise<void> {
+    const message: string = error instanceof Error ? error.message : String(error);
+    if (!classifyGhError(message)) return;
+    const episode: number = this.ghAuth.episode;
+    await this.checkGhAuth();
+    if (userAction && this.ghAuth.episode === episode) this.raiseGhAuthBanner();
+  }
+
+  /** Clears the auth problem once a GitHub call succeeds. */
+  private noteGhSuccess(): void {
+    if (this.ghAuth.problem !== "none") this.setGhAuth({ problem: "none", detail: "" });
   }
 
   /**
@@ -151,6 +209,7 @@ export class ReviewService {
     let snap: PrSnapshot;
     try {
       snap = await this.deps.github.fetchPr(parsed.ref, await this.reviewerLogin());
+      this.noteGhSuccess();
       this.deps.store.insertPr({
         ...parsed.ref,
         title: snap.title,
@@ -160,6 +219,7 @@ export class ReviewService {
       });
     } catch (error: unknown) {
       if (this.isTracked(key)) return duplicate;
+      await this.noteGhFailure(error, true);
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     } finally {
       this.adding.delete(key);
@@ -235,6 +295,7 @@ export class ReviewService {
     } catch (error: unknown) {
       if (this.fileIndexes.get(key) === cached) this.fileIndexes.delete(key);
       console.error(`ReviewBuddy: listing files failed for ${key}:`, error);
+      await this.noteGhFailure(error, false);
       return null;
     }
   }
@@ -369,6 +430,18 @@ export class ReviewService {
     this.pollTimer = undefined;
   }
 
+  /**
+   * Polls one PR at the user's request (Sync). If GitHub is still unusable because `gh` is signed
+   * out or missing, the auth banner is shown again even if it was dismissed.
+   *
+   * @param key PR key.
+   * @returns Promise resolved when the poll finishes.
+   */
+  async syncPr(key: string): Promise<void> {
+    await this.pollPr(key);
+    this.raiseGhAuthBanner();
+  }
+
   /** Polls every PR in an active section once, sequentially; overlapping calls are skipped. */
   async pollAll(): Promise<void> {
     if (this.polling) return;
@@ -412,8 +485,10 @@ export class ReviewService {
       snap = await this.deps.github.fetchPr(refOf(pr), await this.reviewerLogin(), runningHead);
     } catch (error: unknown) {
       console.error(`ReviewBuddy: poll failed for ${key}:`, error);
+      await this.noteGhFailure(error, false);
       return;
     }
+    this.noteGhSuccess();
     const notes: string[] = [];
     if (pr.headSha && snap.headSha !== pr.headSha) {
       notes.push(
@@ -583,6 +658,7 @@ export class ReviewService {
     } catch (error: unknown) {
       const message: string = error instanceof Error ? error.message : String(error);
       this.deps.store.addMessage(key, "system", `${this.deps.agent.name} could not run: ${message}`);
+      await this.noteGhFailure(error, false);
     }
     this.deps.onChange(key);
   }

@@ -16,6 +16,7 @@ import {
 import { SECTION_TITLES } from "../../../shared/types";
 import { highlight } from "../highlighter";
 import { CODE_REF_CLASS, remarkCodeRefs } from "../../../shared/remarkCodeRefs";
+import { Tooltip } from "./Tooltip";
 
 /** Props for a highlighted code block. */
 interface CodeBlockProps {
@@ -95,19 +96,20 @@ const components: Components = {
   img: ({ alt }) => <span className="mono">[image{alt ? `: ${alt}` : ""}]</span>,
   // Links open in the default browser (the main process accepts only https://github.com URLs).
   a: ({ href, children, className, title, "aria-label": label }) => (
-    <a
-      href={href}
-      className={className}
-      title={title}
-      aria-label={label}
-      onClick={(event) => {
-        event.preventDefault();
-        if (href) void window.reviewBuddy.openExternal(href);
-      }}
-    >
-      {children}
-      {className?.split(" ").includes(CODE_REF_CLASS) && <ExternalLinkIcon />}
-    </a>
+    <Tooltip content={title ?? ""}>
+      <a
+        href={href}
+        className={className}
+        aria-label={label}
+        onClick={(event) => {
+          event.preventDefault();
+          if (href) void window.reviewBuddy.openExternal(href);
+        }}
+      >
+        {children}
+        {className?.split(" ").includes(CODE_REF_CLASS) && <ExternalLinkIcon />}
+      </a>
+    </Tooltip>
   ),
 };
 

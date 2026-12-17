@@ -4,6 +4,8 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { rollUpCi } from "../shared/ciStatus";
 import type { CheckContext, CiRollup } from "../shared/ciStatus";
+import { classifyGhError, ghErrorDetail } from "../shared/ghAuth";
+import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
 import type { PrRef, PrState } from "../shared/types";
 
 /** Longest PR description, in characters, kept from GitHub. */
@@ -141,6 +143,8 @@ export interface GitHubClient {
   checkIncrement(ref: PrRef, baseSha: string, headSha: string): Promise<IncrementCheck>;
   /** Returns the login `gh` is authenticated as. */
   viewerLogin(): Promise<string>;
+  /** Checks whether `gh` is installed and signed in (`gh auth status`); never rejects. */
+  authStatus(): Promise<GhAuthStatus>;
 }
 
 /** Runs `gh` with arguments and resolves with stdout. */
@@ -177,14 +181,21 @@ const PR_QUERY: string = `query($owner: String!, $name: String!, $number: Int!, 
   }
 }`;
 
-/** Default runner that executes the `gh` binary on PATH. */
-export const execGh: GhRunner = (args: string[]): Promise<string> =>
-  new Promise((resolve, reject) => {
-    execFile("gh", args, { maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error) reject(new Error(`gh ${args[0]} failed: ${stderr || error.message}`));
-      else resolve(stdout);
+/**
+ * Creates a runner that executes a `gh` binary.
+ *
+ * @param executable Path to `gh`, or `gh` to find it on PATH.
+ * @returns A runner whose errors carry `gh`'s stderr, or the spawn error when `gh` cannot run.
+ */
+export function ghRunner(executable: string = "gh"): GhRunner {
+  return (args: string[]): Promise<string> =>
+    new Promise((resolve, reject) => {
+      execFile(executable, args, { maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+        if (error) reject(new Error(`gh ${args[0]} failed: ${stderr || error.message}`));
+        else resolve(stdout);
+      });
     });
-  });
+}
 
 type Json = Record<string, unknown>;
 
@@ -289,7 +300,7 @@ export class GhCliClient implements GitHubClient {
    *
    * @param run Command runner; tests inject a stub.
    */
-  constructor(run: GhRunner = execGh) {
+  constructor(run: GhRunner = ghRunner()) {
     this.run = run;
   }
 
@@ -383,5 +394,21 @@ export class GhCliClient implements GitHubClient {
       this.cachedLogin = (await this.run(["api", "user", "--jq", ".login"])).trim();
     }
     return this.cachedLogin;
+  }
+
+  /**
+   * Failures that do not look like a credentials or missing-binary problem (for example a network
+   * error while gh validates its token) report no problem, so a transient outage does not claim
+   * the user is signed out.
+   */
+  async authStatus(): Promise<GhAuthStatus> {
+    try {
+      await this.run(["auth", "status"]);
+      return { problem: "none", detail: "" };
+    } catch (error: unknown) {
+      const message: string = error instanceof Error ? error.message : String(error);
+      const problem: GhAuthProblem | undefined = classifyGhError(message);
+      return problem ? { problem, detail: ghErrorDetail(message) } : { problem: "none", detail: "" };
+    }
   }
 }

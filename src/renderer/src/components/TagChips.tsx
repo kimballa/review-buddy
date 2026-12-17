@@ -6,6 +6,7 @@ import type { FormEvent, ReactElement, SyntheticEvent } from "react";
 import type { TrackedPr } from "../../../shared/types";
 import { MAX_USER_TAG_LENGTH, checkUserTag } from "../../../shared/userTags";
 import type { UserTagCheck } from "../../../shared/userTags";
+import { Tooltip } from "./Tooltip";
 
 /** Props for the tag chips. */
 export interface TagChipsProps {
@@ -93,26 +94,28 @@ export function TagChips({ pr }: TagChipsProps): ReactElement {
   return (
     <>
       {pr.triageTag && (
-        <span className="chip" title="Agent tag">
-          {pr.triageTag}
-        </span>
+        <Tooltip content="Agent tag">
+          <span className="chip">{pr.triageTag}</span>
+        </Tooltip>
       )}
       {pr.userTags.map((tag: string) => (
-        <span key={tag} className="chip user-tag" title="Your tag">
-          {tag}
-          <button
-            className="chip-remove"
-            aria-label={`Remove tag ${tag}`}
-            draggable={false}
-            onClick={(event) => {
-              isolate(event);
-              void window.reviewBuddy.removeUserTag(pr.key, tag);
-            }}
-            onKeyDown={isolate}
-          >
-            ×
-          </button>
-        </span>
+        <Tooltip key={tag} content="Your tag">
+          <span className="chip user-tag">
+            {tag}
+            <button
+              className="chip-remove"
+              aria-label={`Remove tag ${tag}`}
+              draggable={false}
+              onClick={(event) => {
+                isolate(event);
+                void window.reviewBuddy.removeUserTag(pr.key, tag);
+              }}
+              onKeyDown={isolate}
+            >
+              ×
+            </button>
+          </span>
+        </Tooltip>
       ))}
       <button
         className="chip add-tag"

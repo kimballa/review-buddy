@@ -5,7 +5,9 @@
 // carry the PR description and the reviewer's thread text; a range containing a merge commit falls
 // back to the whole-PR patch with a note; duplicate detection ignores repository case; polls
 // record the last completed CI result and keep it while a new run is in progress, including a run
-// that finished on the previous head before a push.
+// that finished on the previous head before a push; a signed-out gh raises the auth banner once
+// per episode (background polls keep a dismissed banner hidden, a Sync shows it again) and a
+// successful call clears it.
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,6 +47,8 @@ let compareResult: { status: string; merges: number };
 let agent: RecordingAgent;
 /** Checks GitHub reports for the previous head when the poll asks for it; null means unknown commit. */
 let previousHeadChecks: FakePrState["checks"] | null;
+/** When true, gh behaves as if signed out. */
+let signedOut: boolean;
 
 function graphql(args: string[]): string {
   const previous: object | null | undefined = args.includes("hasPrevious=true")
@@ -104,6 +108,10 @@ function graphql(args: string[]): string {
 
 async function stubGh(args: string[]): Promise<string> {
   calls.push(args);
+  if (signedOut) {
+    throw new Error(`gh ${args[0]} failed: To get started with GitHub CLI, please run:  gh auth login`);
+  }
+  if (args[0] === "auth") return "Logged in to github.com account reviewer\n";
   if (args[0] === "api" && args[1] === "graphql") {
     if (graphqlDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, graphqlDelayMs));
     return graphql(args);
@@ -129,6 +137,7 @@ function makeService(store: Store): ReviewService {
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "rb-service-"));
   previousHeadChecks = null;
+  signedOut = false;
   pr = {
     state: "OPEN",
     head: "aaaaaaa1",
@@ -350,5 +359,28 @@ describe("ReviewService", () => {
     await service.turns.whenIdle("o/r#7");
     expect(calls[0]).toContain("previousOid=eeeeeee5");
     expect(store.getPr("o/r#7")).toMatchObject({ ciStatus: "pending", lastCiResult: "passing" });
+  });
+
+  it("shows the gh auth banner per failure episode and clears it after a successful call", async () => {
+    const store: Store = new Store(":memory:");
+    const service: ReviewService = makeService(store);
+    await service.addPr("7");
+    await service.turns.whenIdle("o/r#7");
+    expect(service.snapshot().ghAuth).toEqual({ problem: "none", detail: "", episode: 0 });
+
+    signedOut = true;
+    await service.pollPr("o/r#7");
+    expect(service.snapshot().ghAuth).toMatchObject({ problem: "unauthenticated", episode: 1 });
+    expect(service.snapshot().ghAuth.detail).toContain("gh auth login");
+
+    // Background polls do not re-show a banner the user dismissed; a Sync does.
+    await service.pollPr("o/r#7");
+    expect(service.snapshot().ghAuth.episode).toBe(1);
+    await service.syncPr("o/r#7");
+    expect(service.snapshot().ghAuth.episode).toBe(2);
+
+    signedOut = false;
+    await service.syncPr("o/r#7");
+    expect(service.snapshot().ghAuth).toMatchObject({ problem: "none", episode: 2 });
   });
 });

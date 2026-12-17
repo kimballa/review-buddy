@@ -1,6 +1,6 @@
 // Right-pane view of one PR: header with summary, the agent conversation and activity feed, and a composer.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { SECTION_TITLES } from "../../../shared/types";
 import type { AgentActivity, ConversationMessage, TrackedPr } from "../../../shared/types";
@@ -12,6 +12,10 @@ import { CiIndicator } from "./CiIndicator";
 import { Markdown } from "./Markdown";
 import { PrLink } from "./PrLink";
 import { TagChips } from "./TagChips";
+import { Tooltip } from "./Tooltip";
+
+/** Length of the `msg-enter` animation in app.css, plus a frame of slack for keeping the view pinned. */
+const ENTER_FOLLOW_MS: number = 240;
 
 /** Composer hint for the platform's newline chord. */
 const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "Ctrl+↵";
@@ -20,12 +24,14 @@ const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "C
 export interface ConversationPaneProps {
   /** Selected PR. */
   pr: TrackedPr;
-  /** Its conversation, oldest first. */
-  messages: ConversationMessage[];
+  /** Its conversation, oldest first; undefined while it loads. */
+  messages: ConversationMessage[] | undefined;
   /** Agent activity for the PR, if any. */
   activity: AgentActivity | undefined;
   /** Agent display name. */
   agentName: string;
+  /** When true, new messages appear without animating in. */
+  reducedMotion: boolean;
 }
 
 function timeOf(iso: string): string {
@@ -75,18 +81,46 @@ function MessageView({
  * @param props Selected PR, messages, and agent state.
  * @returns The content pane.
  */
-export function ConversationPane({ pr, messages, activity, agentName }: ConversationPaneProps): ReactElement {
+export function ConversationPane({
+  pr,
+  messages,
+  activity,
+  agentName,
+  reducedMotion,
+}: ConversationPaneProps): ReactElement {
   const [draft, setDraft] = useState<string>("");
   // Changed files for code-reference links, tagged with the PR and head they describe.
   const [files, setFiles] = useState<{ key: string; index: PrFileIndex | null }>({ key: "", index: null });
   const filesKey: string = `${pr.key}@${pr.headSha}`;
   const fileIndex: PrFileIndex | null = files.key === filesKey ? files.index : null;
   const threadRef = useRef<HTMLDivElement>(null);
+  const lastId: number = messages?.at(-1)?.id ?? 0;
 
-  useEffect(() => {
+  // Newest message already present when this PR's conversation loaded; only later ones animate in,
+  // so the first render and switching PRs never animate. Set during render (not in an effect) so
+  // the loaded messages never render once as "new".
+  const [baseline, setBaseline] = useState<{ key: string; lastId: number } | undefined>(undefined);
+  if (messages && baseline?.key !== pr.key) setBaseline({ key: pr.key, lastId });
+  const appendedAfter: number = baseline?.key === pr.key && !reducedMotion ? baseline.lastId : Infinity;
+  // Messages whose enter animation has finished; their slots drop the clipping it needs.
+  const [settled, setSettled] = useState<ReadonlySet<number>>(new Set());
+  const animatingAppend: boolean = lastId > appendedAfter;
+
+  useLayoutEffect(() => {
     const thread: HTMLDivElement | null = threadRef.current;
-    if (thread) thread.scrollTop = thread.scrollHeight;
-  }, [messages.length, pr.key]);
+    if (!thread) return;
+    thread.scrollTop = thread.scrollHeight;
+    if (!animatingAppend) return;
+    // Keep the bottom pinned while the new message grows, so earlier ones slide up with it.
+    const end: number = performance.now() + ENTER_FOLLOW_MS;
+    let frame: number = 0;
+    const follow = (): void => {
+      thread.scrollTop = thread.scrollHeight;
+      if (performance.now() < end) frame = requestAnimationFrame(follow);
+    };
+    frame = requestAnimationFrame(follow);
+    return () => cancelAnimationFrame(frame);
+  }, [lastId, pr.key, animatingAppend]);
 
   useEffect(() => {
     let live: boolean = true;
@@ -144,25 +178,26 @@ export function ConversationPane({ pr, messages, activity, agentName }: Conversa
           )}
           <TagChips pr={pr} />
           <span className="actions">
-            <button
-              className={`btn sync${syncing ? " busy" : ""}`}
-              onClick={sync}
-              disabled={syncing}
-              aria-busy={syncing}
-              title="Poll GitHub now"
-            >
-              <svg className="sync-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-                <path
-                  d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9M18.5 3v4.2h-4.2M5.5 21v-4.2h4.2"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-              Sync
-            </button>
+            <Tooltip content="Poll GitHub now">
+              <button
+                className={`btn sync${syncing ? " busy" : ""}`}
+                onClick={sync}
+                disabled={syncing}
+                aria-busy={syncing}
+              >
+                <svg className="sync-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                  <path
+                    d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9M18.5 3v4.2h-4.2M5.5 21v-4.2h4.2"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                Sync
+              </button>
+            </Tooltip>
             <button className="btn" onClick={() => void window.reviewBuddy.openExternal(pr.url)}>
               GitHub ↗
             </button>
@@ -176,10 +211,25 @@ export function ConversationPane({ pr, messages, activity, agentName }: Conversa
         )}
       </header>
       <div className="thread" ref={threadRef} aria-live="polite">
-        {messages.length === 0 && <div className="msg activity">No activity yet.</div>}
-        {messages.map((message) => (
-          <MessageView key={message.id} message={message} agentName={agentName} fileIndex={fileIndex} />
-        ))}
+        {messages?.length === 0 && <div className="msg activity">No activity yet.</div>}
+        {messages?.map((message) => {
+          const entering: boolean = message.id > appendedAfter && !settled.has(message.id);
+          return (
+            <div
+              key={message.id}
+              className={`msg-slot${entering ? " enter" : ""}`}
+              onAnimationEnd={(event) => {
+                if (event.target === event.currentTarget) {
+                  setSettled((ids) => new Set(ids).add(message.id));
+                }
+              }}
+            >
+              <div className="msg-clip">
+                <MessageView message={message} agentName={agentName} fileIndex={fileIndex} />
+              </div>
+            </div>
+          );
+        })}
       </div>
       <div className="composer">
         <textarea

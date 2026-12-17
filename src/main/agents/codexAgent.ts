@@ -1,6 +1,8 @@
 // Codex SDK agent: runs turns on the user's own Codex account, lazily loading the SDK.
 
 import type { AgentConfig } from "../config";
+import { checkToolPath } from "../toolPaths";
+import type { ToolPathCheck } from "../toolPaths";
 import type { AgentConversation, AgentReply, ReviewAgent } from "./agent";
 
 type CodexModule = typeof import("@openai/codex-sdk");
@@ -20,6 +22,7 @@ export class CodexAgent implements ReviewAgent {
   readonly name: string = "Codex";
   private readonly config: AgentConfig;
   private readonly fallbackWorkingDirectory: string;
+  private readonly codexPath: string;
   private codex: CodexInstance | undefined;
 
   /**
@@ -27,30 +30,41 @@ export class CodexAgent implements ReviewAgent {
    *
    * @param config Agent settings from the config file.
    * @param fallbackWorkingDirectory Directory used when `working_directory` is not configured.
+   * @param codexPath `[tools] codex_path` from the config: the Codex CLI to run, or empty for the
+   *   CLI bundled with the SDK. An invalid path makes each turn fail with an error naming the key.
    */
-  constructor(config: AgentConfig, fallbackWorkingDirectory: string) {
+  constructor(config: AgentConfig, fallbackWorkingDirectory: string, codexPath: string = "") {
     this.config = config;
     this.fallbackWorkingDirectory = fallbackWorkingDirectory;
+    this.codexPath = codexPath;
   }
 
   private async client(): Promise<CodexInstance> {
     if (!this.codex) {
+      const codexPath: ToolPathCheck = checkToolPath(this.codexPath, "codex_path");
+      if (!codexPath.ok) throw new Error(codexPath.error);
       // Lazy import keeps startup fast and lets the app run when Codex is missing or signed out.
       const sdk: CodexModule = await import("@openai/codex-sdk");
-      this.codex = new sdk.Codex(this.codexOptions());
+      this.codex = new sdk.Codex(this.codexOptions(codexPath.path));
     }
     return this.codex;
   }
 
-  private codexOptions(): ConstructorParameters<CodexModule["Codex"]>[0] {
-    if (!this.config.githubToken) return undefined;
-    // Supplying env replaces the inherited environment, so copy it and add the token.
-    const env: Record<string, string> = {};
-    for (const [name, value] of Object.entries(process.env)) {
-      if (value !== undefined) env[name] = value;
+  private codexOptions(
+    codexPathOverride: string | undefined,
+  ): ConstructorParameters<CodexModule["Codex"]>[0] {
+    const options: NonNullable<ConstructorParameters<CodexModule["Codex"]>[0]> = {};
+    if (codexPathOverride) options.codexPathOverride = codexPathOverride;
+    if (this.config.githubToken) {
+      // Supplying env replaces the inherited environment, so copy it and add the token.
+      const env: Record<string, string> = {};
+      for (const [name, value] of Object.entries(process.env)) {
+        if (value !== undefined) env[name] = value;
+      }
+      env.GH_TOKEN = this.config.githubToken;
+      options.env = env;
     }
-    env.GH_TOKEN = this.config.githubToken;
-    return { env };
+    return options;
   }
 
   private threadOptions(): ThreadOptions {

@@ -1,6 +1,7 @@
 // Config and paths: XDG roots resolve with the ReviewBuddy folder (ignoring relative overrides),
 // TOML parsing applies defaults and validation, rendered config (including saved window bounds)
-// round-trips, and saving re-reads the file (keeping hand edits) but refuses to overwrite a file
+// round-trips (including [tools] paths and the reduced-motion override, whose absence or empty
+// value means "follow the OS"), and saving re-reads the file (keeping hand edits) but refuses to overwrite a file
 // that is not valid TOML.
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -39,6 +40,9 @@ describe("config TOML", () => {
     expect(config.agent.kind).toBe("fake");
     expect(config.agent.sandboxMode).toBe("read-only");
     expect(config.agent.networkAccess).toBe(false);
+    expect(config.prefersReducedMotion).toBeUndefined();
+    expect(parseConfig('prefers_reduced_motion = ""\n').prefersReducedMotion).toBeUndefined();
+    expect(parseConfig("prefers_reduced_motion = false\n").prefersReducedMotion).toBe(false);
   });
 
   it("round-trips through renderConfig", () => {
@@ -47,12 +51,15 @@ describe("config TOML", () => {
         ...defaultConfig(),
         defaultRepo: "o/r",
         theme: "dark",
+        prefersReducedMotion: true,
         window: { listWidth: 300, width: 1400, height: 900, x: -20, y: 40, maximized: true },
+        tools: { ghPath: "/opt/homebrew/bin/gh", codexPath: "~/bin/codex" },
       },
       "personal_code_paths",
       ["src/backend/", 'quote"d'],
     );
     expect(parseConfig(renderConfig(config))).toEqual(config);
+    expect(parseConfig(renderConfig(defaultConfig()))).toEqual(defaultConfig());
   });
 });
 

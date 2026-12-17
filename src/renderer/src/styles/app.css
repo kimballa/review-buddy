@@ -142,7 +142,8 @@ a {
 
 .app {
   display: grid;
-  grid-template-rows: 52px 1fr;
+  /* Top bar, notices (empty unless a banner shows), then the panes. */
+  grid-template-rows: 52px auto minmax(0, 1fr);
   /* Keep a crowded top bar from widening the panes past the window. */
   grid-template-columns: minmax(0, 1fr);
   height: 100%;
@@ -661,22 +662,21 @@ body.resizing {
   }
 }
 
-@keyframes sync-pulse {
-  50% {
-    opacity: 0.35;
-  }
+/* ---------- Reduced motion ---------- */
+
+/* Set by useReducedMotion from the OS setting and the prefers_reduced_motion config override.
+   Everything still shows its final state: the CI dot keeps its color, tooltips appear at once. */
+:root[data-reduced-motion="true"] *,
+:root[data-reduced-motion="true"] *::before,
+:root[data-reduced-motion="true"] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .ci-dot[data-breathing="true"] {
-    animation: none;
-  }
-  .btn.sync.busy .sync-icon {
-    animation: sync-pulse 1.6s ease-in-out infinite;
-  }
-  .thinking::after {
-    animation: none;
-  }
+/* Without the spin, a dimmed icon marks a Sync in progress. */
+:root[data-reduced-motion="true"] .btn.sync.busy .sync-icon {
+  opacity: 0.4;
 }
 
 /* ---------- Content pane ---------- */
@@ -768,7 +768,42 @@ body.resizing {
   padding: 14px 18px 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+}
+
+/* Each message sits in a one-row grid so a new one can grow from 0fr to 1fr; the spacing lives
+   inside the clip so it grows with the message instead of appearing all at once. */
+.msg-slot {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.msg-clip {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.msg-slot + .msg-slot .msg-clip > .msg {
+  margin-top: 10px;
+}
+
+.msg-slot.enter {
+  animation: msg-enter 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.msg-slot.enter > .msg-clip {
+  overflow: hidden;
+}
+
+@keyframes msg-enter {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+  to {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
 }
 
 .msg {
@@ -1126,4 +1161,133 @@ body.resizing {
   font-family: var(--font-mono);
   font-size: 12px;
   box-shadow: 0 0 14px color-mix(in srgb, var(--danger) 35%, transparent);
+}
+
+/* ---------- GitHub auth banner ---------- */
+
+.notices {
+  min-width: 0;
+}
+
+.gh-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 12px 9px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent-3) 55%, transparent);
+  border-left: 3px solid var(--accent-2);
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--accent-2) 16%, var(--panel-strong)),
+    color-mix(in srgb, var(--accent-3) 9%, var(--panel-strong)) 70%
+  );
+  font-size: 13px;
+  animation: banner-in 180ms ease-out both;
+}
+
+.gh-banner-icon {
+  color: var(--accent-3);
+  font-size: 15px;
+  line-height: 1.3;
+}
+
+.gh-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.gh-banner-text strong {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-3);
+}
+
+.gh-banner-text code {
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--code-bg);
+  font-size: 12px;
+}
+
+.gh-banner-detail {
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.gh-banner-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 1px solid transparent;
+  background: none;
+  color: var(--text-dim);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.gh-banner-close:hover {
+  border-color: var(--accent-2);
+  color: var(--accent-2);
+  box-shadow: var(--glow-2);
+}
+
+@keyframes banner-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* ---------- Tooltips ---------- */
+
+.tooltip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 200;
+  max-width: min(420px, calc(100vw - 12px));
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--panel-strong);
+  box-shadow: var(--glow);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 6px 100%, 0 calc(100% - 6px));
+  animation: tooltip-in 100ms ease-out both;
+}
+
+.tooltip.leaving {
+  animation: tooltip-out 100ms ease-in both;
+}
+
+@keyframes tooltip-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes tooltip-out {
+  to {
+    opacity: 0;
+  }
 }

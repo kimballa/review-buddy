@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import { ciIndicator } from "../../../shared/ciStatus";
 import type { CiIndicatorState } from "../../../shared/ciStatus";
 import type { CiResult, CiStatus } from "../../../shared/types";
+import { Tooltip } from "./Tooltip";
 
 /** Props for the CI indicator. */
 export interface CiIndicatorProps {
@@ -24,13 +25,14 @@ export interface CiIndicatorProps {
 export function CiIndicator({ status, lastResult, detail }: CiIndicatorProps): ReactElement {
   const state: CiIndicatorState = ciIndicator(status, lastResult, detail);
   return (
-    <span
-      className="ci-dot"
-      data-color={state.color}
-      data-breathing={state.breathing}
-      role="img"
-      aria-label={state.label}
-      title={state.label}
-    />
+    <Tooltip content={state.label}>
+      <span
+        className="ci-dot"
+        data-color={state.color}
+        data-breathing={state.breathing}
+        role="img"
+        aria-label={state.label}
+      />
+    </Tooltip>
   );
 }

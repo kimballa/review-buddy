@@ -1,11 +1,12 @@
 // Electron main-process entry: wires config, state, GitHub, the agent, IPC, and the app window.
 
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { BrowserWindow, app, ipcMain, nativeTheme, screen, shell } from "electron";
 import { IPC } from "../shared/api";
 import type { ChangeEvent } from "../shared/api";
+import type { GhAuthProblem } from "../shared/ghAuth";
 import { isGithubHttpsUrl } from "../shared/prInput";
 import { toSectionId } from "../shared/sections";
 import { toThemePreference } from "../shared/theme";
@@ -20,16 +21,19 @@ import type { Rect } from "../shared/windowBounds";
 import type { ReviewAgent } from "./agents/agent";
 import { CodexAgent } from "./agents/codexAgent";
 import { FakeAgent } from "./agents/fakeAgent";
-import { captureScreenshots } from "./capture";
+import { captureAuthBanner, captureScreenshots } from "./capture";
 import { ConfigFile } from "./config";
 import type { AppConfig } from "./config";
 import { DemoGitHub, seedDemo } from "./demo";
-import { GhCliClient } from "./github";
-import type { GitHubClient } from "./github";
+import { GhCliClient, ghRunner } from "./github";
+import type { GhRunner, GitHubClient } from "./github";
 import { resolveAppPaths } from "./paths";
 import type { AppPaths } from "./paths";
 import { ReviewService } from "./reviewService";
+import { applyLoginShellPath } from "./shellPath";
 import { Store } from "./store";
+import { checkToolPath } from "./toolPaths";
+import type { ToolPathCheck } from "./toolPaths";
 
 const DEMO: boolean = process.argv.includes("--demo") || process.env.REVIEWBUDDY_DEMO === "1";
 
@@ -38,6 +42,14 @@ const REMEMBER_WINDOW: boolean = !DEMO && !process.env.REVIEWBUDDY_CAPTURE_DIR;
 
 /** Quiet period after the last resize or move before the window bounds are saved. */
 const WINDOW_SAVE_DELAY_MS: number = 500;
+
+/** Dev-only window and Dock icon; packaged builds use the icon in the app bundle. */
+const DEV_ICON: string = join(app.getAppPath(), "build", "icon.png");
+
+// Started now so the shell runs while the window loads; awaited before anything spawns gh or codex.
+const loginPathReady: Promise<void> = applyLoginShellPath().catch((error: unknown) => {
+  console.error("ReviewBuddy: could not load the login shell PATH:", error);
+});
 
 let mainWindow: BrowserWindow | undefined;
 
@@ -59,7 +71,22 @@ function createAgent(config: AppConfig, paths: AppPaths): ReviewAgent {
   if (config.agent.kind === "fake") return new FakeAgent();
   const scratch: string = join(paths.dataDir, "agent-workdir");
   mkdirSync(scratch, { recursive: true });
-  return new CodexAgent(config.agent, scratch);
+  return new CodexAgent(config.agent, scratch, config.tools.codexPath);
+}
+
+/** Simulated gh problem for the demo from `REVIEWBUDDY_DEMO_GH_AUTH` (`fail` or `missing`). */
+function demoAuthFailure(): GhAuthProblem | undefined {
+  const value: string | undefined = process.env.REVIEWBUDDY_DEMO_GH_AUTH;
+  if (value === "missing") return "missing";
+  return value === "fail" ? "unauthenticated" : undefined;
+}
+
+function createGitHub(config: AppConfig): GitHubClient {
+  if (DEMO) return new DemoGitHub(demoAuthFailure());
+  const gh: ToolPathCheck = checkToolPath(config.tools.ghPath, "gh_path");
+  // A bad gh_path fails every call with an error naming the key; the auth banner reports it.
+  const run: GhRunner = gh.ok ? ghRunner(gh.path ?? "gh") : () => Promise.reject(new Error(gh.error));
+  return new GhCliClient(run);
 }
 
 async function createService(): Promise<ReviewService> {
@@ -77,7 +104,7 @@ async function createService(): Promise<ReviewService> {
     configFile.save(config);
   }
   const store: Store = new Store(paths.databaseFile);
-  const github: GitHubClient = DEMO ? new DemoGitHub() : new GhCliClient();
+  const github: GitHubClient = createGitHub(config);
   if (DEMO && store.listPrs().length === 0) await seedDemo(store);
   nativeTheme.themeSource = config.theme;
   return new ReviewService({
@@ -132,7 +159,7 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.openConfigFile, async () => {
     await shell.openPath(service.snapshot().config.configPath);
   });
-  ipcMain.handle(IPC.refreshPr, (_event, key: unknown) => service.pollPr(String(key)));
+  ipcMain.handle(IPC.refreshPr, (_event, key: unknown) => service.syncPr(String(key)));
 }
 
 function savedBounds(service: ReviewService): Rect | undefined {
@@ -170,6 +197,7 @@ function createWindow(service: ReviewService): BrowserWindow {
     minWidth: MIN_WINDOW_WIDTH,
     minHeight: MIN_WINDOW_HEIGHT,
     title: "ReviewBuddy",
+    ...(!app.isPackaged && existsSync(DEV_ICON) ? { icon: DEV_ICON } : {}),
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#07060f" : "#f3f1fa",
     show: false,
@@ -207,14 +235,18 @@ function createWindow(service: ReviewService): BrowserWindow {
 }
 
 void app.whenReady().then(async () => {
+  if (process.platform === "darwin" && !app.isPackaged && existsSync(DEV_ICON)) app.dock?.setIcon(DEV_ICON);
   const service: ReviewService = await createService();
   registerIpc(service);
   mainWindow = createWindow(service);
+  await loginPathReady;
+  void service.checkGhAuth();
   service.startPolling();
   const captureDir: string | undefined = process.env.REVIEWBUDDY_CAPTURE_DIR;
   if (captureDir) {
     mainWindow.webContents.once("did-finish-load", () => {
-      void captureScreenshots(mainWindow as BrowserWindow, captureDir).finally(() => app.quit());
+      const capture = process.env.REVIEWBUDDY_DEMO_GH_AUTH ? captureAuthBanner : captureScreenshots;
+      void capture(mainWindow as BrowserWindow, captureDir).finally(() => app.quit());
     });
   }
   app.on("activate", () => {

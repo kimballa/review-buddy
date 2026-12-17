@@ -1,5 +1,7 @@
 // Domain types shared by the Electron main process, preload bridge, and React renderer.
 
+import type { GhAuthView } from "./ghAuth";
+
 /** Identifier of one of the five fixed queue sections, in display order. */
 export type SectionId = "untriaged" | "needsReview" | "quickGlance" | "waitingOnAuthor" | "done";
 
@@ -163,6 +165,8 @@ export interface ConfigView {
   databasePath: string;
   /** Why the config file is unreadable (changes cannot be saved), or empty when it is fine. */
   configError: string;
+  /** `prefers_reduced_motion` from the config: true or false override the OS; null follows it. */
+  prefersReducedMotion: boolean | null;
 }
 
 /** Everything the renderer needs to draw the queue. */
@@ -177,6 +181,8 @@ export interface AppSnapshot {
   config: ConfigView;
   /** True when running with seeded demo data and fake integrations. */
   demo: boolean;
+  /** Whether `gh` is installed and signed in, as last observed. */
+  ghAuth: GhAuthView;
 }
 
 /** Result of a request that writes the config file. */

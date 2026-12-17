@@ -5,6 +5,7 @@ import type { AgentActivity, TrackedPr } from "../../../shared/types";
 import { CiIndicator } from "./CiIndicator";
 import { PrLink } from "./PrLink";
 import { TagChips } from "./TagChips";
+import { Tooltip } from "./Tooltip";
 
 /** Where a dragged row would land relative to this row. */
 export type DropSide = "before" | "after";
@@ -74,32 +75,32 @@ export function PrRow(props: PrRowProps): ReactElement {
       <span className="ci">
         <CiIndicator status={pr.ciStatus} lastResult={pr.lastCiResult} detail={pr.ciDetail} />
       </span>
-      <span className="row-title" title={pr.title}>
-        {pr.title}
-      </span>
-      <button
-        className="row-link"
-        title="Open on GitHub"
-        aria-label={`Open ${pr.key} on GitHub`}
-        onClick={(event) => {
-          event.stopPropagation();
-          void window.reviewBuddy.openExternal(pr.url);
-        }}
-      >
-        ↗
-      </button>
+      <Tooltip content={pr.title}>
+        <span className="row-title">{pr.title}</span>
+      </Tooltip>
+      <Tooltip content="Open on GitHub">
+        <button
+          className="row-link"
+          aria-label={`Open ${pr.key} on GitHub`}
+          onClick={(event) => {
+            event.stopPropagation();
+            void window.reviewBuddy.openExternal(pr.url);
+          }}
+        >
+          ↗
+        </button>
+      </Tooltip>
       <span className="row-meta">
         <PrLink url={pr.url} prKey={pr.key} text={`${pr.repo.split("/")[1]}#${pr.number}`} />
         <span>@{pr.author}</span>
       </span>
       <span className="row-meta">
         {pr.threadsTotal > 0 && (
-          <span
-            className={`chip${pr.threadsUnresolved > 0 ? " threads-open" : ""}`}
-            title={`${pr.threadsUnresolved} of ${pr.threadsTotal} of your threads unresolved`}
-          >
-            {pr.threadsUnresolved}/{pr.threadsTotal} open
-          </span>
+          <Tooltip content={`${pr.threadsUnresolved} of ${pr.threadsTotal} of your threads unresolved`}>
+            <span className={`chip${pr.threadsUnresolved > 0 ? " threads-open" : ""}`}>
+              {pr.threadsUnresolved}/{pr.threadsTotal} open
+            </span>
+          </Tooltip>
         )}
         {pr.state !== "open" && <span className={`chip state-${pr.state}`}>{pr.state}</span>}
         <TagChips pr={pr} />

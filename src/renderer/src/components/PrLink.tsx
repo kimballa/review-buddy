@@ -1,6 +1,7 @@
 // Link text such as "owner/repo#N" that opens the PR on GitHub in the default browser.
 
 import type { ReactElement } from "react";
+import { Tooltip } from "./Tooltip";
 
 /** Props for a PR link. */
 export interface PrLinkProps {
@@ -20,20 +21,21 @@ export interface PrLinkProps {
  */
 export function PrLink({ url, prKey, text }: PrLinkProps): ReactElement {
   return (
-    <a
-      className="pr-link"
-      href={url}
-      title={url}
-      aria-label={`Open ${prKey} on GitHub`}
-      draggable={false}
-      onClick={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        void window.reviewBuddy.openExternal(url);
-      }}
-      onKeyDown={(event) => event.stopPropagation()}
-    >
-      {text}
-    </a>
+    <Tooltip content={url}>
+      <a
+        className="pr-link"
+        href={url}
+        aria-label={`Open ${prKey} on GitHub`}
+        draggable={false}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          void window.reviewBuddy.openExternal(url);
+        }}
+        onKeyDown={(event) => event.stopPropagation()}
+      >
+        {text}
+      </a>
+    </Tooltip>
   );
 }

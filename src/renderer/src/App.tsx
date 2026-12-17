@@ -15,10 +15,13 @@ import type {
 } from "../../shared/types";
 import { AddPrDialog } from "./components/AddPrDialog";
 import { ConversationPane } from "./components/ConversationPane";
+import { GhAuthBanner } from "./components/GhAuthBanner";
 import { PaneDivider } from "./components/PaneDivider";
 import { PrList } from "./components/PrList";
 import { ProposalsDialog } from "./components/ProposalsDialog";
+import { Tooltip } from "./components/Tooltip";
 import { useAppliedTheme } from "./useAppliedTheme";
+import { useReducedMotion } from "./useReducedMotion";
 
 type StateFilter = "all" | PrState;
 
@@ -55,12 +58,15 @@ export function App(): ReactElement {
   // Width shown while dragging or saving; the saved config value applies when undefined.
   const [pendingListWidth, setPendingListWidth] = useState<number | undefined>(undefined);
   const [windowWidth, setWindowWidth] = useState<number>(window.innerWidth);
+  // The gh auth failure episode the user dismissed; a later episode shows the banner again.
+  const [dismissedAuthEpisode, setDismissedAuthEpisode] = useState<number>(0);
   const showSaveResult = useCallback(
     (result: SaveResult): void => setSaveError(result.ok ? "" : result.error),
     [],
   );
 
   useAppliedTheme(themeOverride ?? snapshot?.config.theme ?? "system");
+  const reducedMotion: boolean = useReducedMotion(snapshot?.config.prefersReducedMotion ?? null);
 
   // The explicit selection, or the first active PR once data arrives.
   const effectiveKey: string | undefined =
@@ -117,7 +123,9 @@ export function App(): ReactElement {
 
   if (!snapshot) return <div className="app" />;
   const selected: TrackedPr | undefined = snapshot.prs.find((pr) => pr.key === effectiveKey);
-  const messages: ConversationMessage[] = conversation.key === effectiveKey ? conversation.messages : [];
+  // Undefined until the selected PR's conversation has loaded.
+  const messages: ConversationMessage[] | undefined =
+    conversation.key === effectiveKey ? conversation.messages : undefined;
   const agentName: string = snapshot.config.agentKind === "codex" ? "Codex" : "FakeAgent";
   const listWidth: number = clampListWidth(pendingListWidth ?? snapshot.config.listWidth, windowWidth);
 
@@ -137,14 +145,11 @@ export function App(): ReactElement {
           Review<span className="slash">{"//"}</span>Buddy
         </span>
         {snapshot.demo && <span className="demo-chip">DEMO</span>}
-        <button
-          className="btn primary icon"
-          title="Add a PR"
-          aria-label="Add a PR"
-          onClick={() => setAdding(true)}
-        >
-          +
-        </button>
+        <Tooltip content="Add a PR">
+          <button className="btn primary icon" aria-label="Add a PR" onClick={() => setAdding(true)}>
+            +
+          </button>
+        </Tooltip>
         <select
           className="select"
           aria-label="Filter by state"
@@ -175,27 +180,32 @@ export function App(): ReactElement {
           show done
         </label>
         <span className="spacer" />
-        <button className="btn" onClick={() => setShowProposals(true)} title="Agent config proposals">
-          ⚙ Proposals
-          {snapshot.proposals.length > 0 && <span className="badge-count">{snapshot.proposals.length}</span>}
-        </button>
-        <button
-          className="btn icon"
-          title={`Settings: open ${snapshot.config.configPath}`}
-          aria-label="Settings: open the config file"
-          onClick={() => void window.reviewBuddy.openConfigFile()}
-        >
-          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-            <path
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinejoin="round"
-              d="M10.3 2.5h3.4l.5 2.6 1.9.8 2.2-1.5 2.4 2.4-1.5 2.2.8 1.9 2.6.5v3.4l-2.6.5-.8 1.9 1.5 2.2-2.4 2.4-2.2-1.5-1.9.8-.5 2.6h-3.4l-.5-2.6-1.9-.8-2.2 1.5-2.4-2.4 1.5-2.2-.8-1.9-2.6-.5v-3.4l2.6-.5.8-1.9-1.5-2.2 2.4-2.4 2.2 1.5 1.9-.8z"
-            />
-            <circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" strokeWidth="1.8" />
-          </svg>
-        </button>
+        <Tooltip content="Agent config proposals">
+          <button className="btn" onClick={() => setShowProposals(true)}>
+            ⚙ Proposals
+            {snapshot.proposals.length > 0 && (
+              <span className="badge-count">{snapshot.proposals.length}</span>
+            )}
+          </button>
+        </Tooltip>
+        <Tooltip content={`Settings: open ${snapshot.config.configPath}`}>
+          <button
+            className="btn icon"
+            aria-label="Settings: open the config file"
+            onClick={() => void window.reviewBuddy.openConfigFile()}
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <path
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinejoin="round"
+                d="M10.3 2.5h3.4l.5 2.6 1.9.8 2.2-1.5 2.4 2.4-1.5 2.2.8 1.9 2.6.5v3.4l-2.6.5-.8 1.9 1.5 2.2-2.4 2.4-2.2-1.5-1.9.8-.5 2.6h-3.4l-.5-2.6-1.9-.8-2.2 1.5-2.4-2.4 1.5-2.2-.8-1.9-2.6-.5v-3.4l2.6-.5.8-1.9-1.5-2.2 2.4-2.4 2.2 1.5 1.9-.8z"
+              />
+              <circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" strokeWidth="1.8" />
+            </svg>
+          </button>
+        </Tooltip>
         <div className="segmented" role="group" aria-label="Theme">
           {THEME_OPTIONS.map((option) => (
             <button
@@ -211,6 +221,15 @@ export function App(): ReactElement {
           ))}
         </div>
       </header>
+      <div className="notices">
+        {snapshot.ghAuth.problem !== "none" && snapshot.ghAuth.episode !== dismissedAuthEpisode && (
+          <GhAuthBanner
+            auth={snapshot.ghAuth}
+            onDismiss={() => setDismissedAuthEpisode(snapshot.ghAuth.episode)}
+            onOpenConfig={() => void window.reviewBuddy.openConfigFile()}
+          />
+        )}
+      </div>
       {(saveError || snapshot.config.configError) && (
         <div className="banner" role="alert">
           <span>⚠ {saveError || snapshot.config.configError}</span>
@@ -245,6 +264,7 @@ export function App(): ReactElement {
             messages={messages}
             activity={snapshot.activity[selected.key]}
             agentName={agentName}
+            reducedMotion={reducedMotion}
           />
         ) : (
           <div className="empty-state">

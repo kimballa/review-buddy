@@ -2,6 +2,7 @@
 
 import { rollUpCi } from "../shared/ciStatus";
 import type { CheckContext } from "../shared/ciStatus";
+import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
 import type { CiResult, PrRef, PrState, SectionId } from "../shared/types";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
 import type { Store } from "./store";
@@ -215,14 +216,34 @@ const DEMO_FILES: ChangedFile[] = [
 
 const DEMO_LATENCY_MS: number = 1500;
 
+/** What the demo's fake `gh` reports for each simulated auth problem. */
+const DEMO_AUTH_ERRORS: Readonly<Record<GhAuthProblem, string>> = {
+  unauthenticated:
+    "gh api failed: To get started with GitHub CLI, please run:  gh auth login\n" +
+    "Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.",
+  missing: "gh api failed: spawn gh ENOENT",
+};
+
 /** Fake GitHub serving the seeded demo PRs; running CI completes after a few polls. */
 export class DemoGitHub implements GitHubClient {
   private readonly polls: Map<string, number> = new Map();
+  private readonly authFailure: GhAuthProblem | undefined;
+
+  /**
+   * Creates the fake.
+   *
+   * @param authFailure Simulated `gh` problem (signed out or not installed) that makes every PR
+   *   fetch fail, so the GitHub auth banner can be shown in the demo; undefined behaves normally.
+   */
+  constructor(authFailure?: GhAuthProblem) {
+    this.authFailure = authFailure;
+  }
 
   /** @inheritdoc */
   async fetchPr(ref: PrRef): Promise<PrSnapshot> {
     // Network-like latency so Sync's in-progress state is visible in the demo.
     await new Promise((resolve) => setTimeout(resolve, DEMO_LATENCY_MS));
+    if (this.authFailure) throw new Error(DEMO_AUTH_ERRORS[this.authFailure]);
     const key: string = `${ref.repo}#${ref.number}`;
     const count: number = (this.polls.get(key) ?? 0) + 1;
     this.polls.set(key, count);
@@ -276,6 +297,16 @@ export class DemoGitHub implements GitHubClient {
   /** @inheritdoc */
   async viewerLogin(): Promise<string> {
     return "reviewer";
+  }
+
+  /** @inheritdoc */
+  async authStatus(): Promise<GhAuthStatus> {
+    if (!this.authFailure) return { problem: "none", detail: "" };
+    const detail: string =
+      this.authFailure === "missing"
+        ? "spawn gh ENOENT"
+        : "You are not logged into any GitHub hosts. To log in, run: gh auth login";
+    return { problem: this.authFailure, detail };
   }
 }
 

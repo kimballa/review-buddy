@@ -44,6 +44,14 @@ export interface WindowConfig {
   maximized: boolean;
 }
 
+/** Optional explicit paths to the command-line tools from the `[tools]` table. */
+export interface ToolsConfig {
+  /** Path to the `gh` binary; empty finds `gh` on PATH. Not yet validated. */
+  ghPath: string;
+  /** Path to the `codex` binary; empty uses the Codex CLI bundled with the SDK. Not yet validated. */
+  codexPath: string;
+}
+
 /** Parsed preferences with defaults applied. */
 export interface AppConfig {
   /** `owner/name` used when a bare PR number is added; empty when unset. */
@@ -56,10 +64,17 @@ export interface AppConfig {
   personalCodePaths: string[];
   /** GitHub login whose review threads are tracked; empty means "whoever `gh` is signed in as". */
   reviewerLogin: string;
+  /**
+   * Motion override: true turns animations off, false keeps them on even when the OS asks to
+   * reduce motion, and undefined follows the OS.
+   */
+  prefersReducedMotion: boolean | undefined;
   /** Window size, position, and queue column width. */
   window: WindowConfig;
   /** Agent settings. */
   agent: AgentConfig;
+  /** Explicit tool paths. */
+  tools: ToolsConfig;
 }
 
 const DEFAULT_POLL_SECONDS: number = 90;
@@ -76,6 +91,7 @@ export function defaultConfig(): AppConfig {
     pollIntervalSeconds: DEFAULT_POLL_SECONDS,
     personalCodePaths: [],
     reviewerLogin: "",
+    prefersReducedMotion: undefined,
     window: { listWidth: DEFAULT_LIST_WIDTH, maximized: false },
     agent: {
       kind: "codex",
@@ -86,6 +102,7 @@ export function defaultConfig(): AppConfig {
       networkAccess: false,
       githubToken: "",
     },
+    tools: { ghPath: "", codexPath: "" },
   };
 }
 
@@ -118,6 +135,8 @@ export function parseConfig(text: string): AppConfig {
   const paths: unknown = data.personal_code_paths;
   const sandbox: unknown = agent.sandbox_mode;
   const window: Record<string, unknown> = table(data.window);
+  const tools: Record<string, unknown> = table(data.tools);
+  const motion: unknown = data.prefers_reduced_motion;
   const listWidth: number | undefined = wholeNumber(window.list_width);
   return {
     defaultRepo: str(data.default_repo, defaults.defaultRepo),
@@ -130,6 +149,8 @@ export function parseConfig(text: string): AppConfig {
       ? paths.filter((item: unknown): item is string => typeof item === "string")
       : [],
     reviewerLogin: str(data.reviewer_login, defaults.reviewerLogin),
+    // Anything but a boolean (absent, or an empty string) follows the OS.
+    prefersReducedMotion: typeof motion === "boolean" ? motion : undefined,
     window: {
       listWidth: listWidth === undefined ? DEFAULT_LIST_WIDTH : Math.max(MIN_LIST_WIDTH, listWidth),
       width: wholeNumber(window.width),
@@ -146,6 +167,10 @@ export function parseConfig(text: string): AppConfig {
       sandboxMode: sandbox === "workspace-write" || sandbox === "danger-full-access" ? sandbox : "read-only",
       networkAccess: agent.network_access === true,
       githubToken: str(agent.github_token, ""),
+    },
+    tools: {
+      ghPath: str(tools.gh_path, ""),
+      codexPath: str(tools.codex_path, ""),
     },
   };
 }
@@ -190,6 +215,10 @@ personal_code_paths = ${tomlValue(config.personalCodePaths)}
 # GitHub login whose review threads are counted; empty uses the account gh is signed in as.
 reviewer_login = ${tomlValue(config.reviewerLogin)}
 
+# Animations: true turns them off, false keeps them on even when the OS asks to reduce motion.
+# Leave it commented out (or set it to "") to follow the OS setting.
+${config.prefersReducedMotion === undefined ? "# prefers_reduced_motion = true" : `prefers_reduced_motion = ${config.prefersReducedMotion}`}
+
 [window]
 # Queue column width in pixels (minimum 220; at most 40% of the window). Drag the divider to change it.
 list_width = ${config.window.listWidth}
@@ -213,6 +242,12 @@ sandbox_mode = ${tomlValue(config.agent.sandboxMode)}
 network_access = ${config.agent.networkAccess}
 # Optional GH_TOKEN for the agent instead of your own gh login. Use a read-only fine-grained token.
 github_token = ${tomlValue(config.agent.githubToken)}
+
+[tools]
+# Full paths to the gh and codex binaries. Empty finds gh on your login shell's PATH and uses the
+# Codex CLI bundled with ReviewBuddy. Example: gh_path = "/opt/homebrew/bin/gh". Restart to apply.
+gh_path = ${tomlValue(config.tools.ghPath)}
+codex_path = ${tomlValue(config.tools.codexPath)}
 `;
 }
 
