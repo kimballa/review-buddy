@@ -12,6 +12,9 @@ Requires Node 22.12+ and pnpm 11. The `gh` CLI must be signed in to run against 
 pnpm install
 ```
 
+`pnpm-workspace.yaml` `allowBuilds` lists which dependency install scripts may run; add new
+packages that need one there (or `false` to skip it), otherwise `pnpm install` fails.
+
 ## Build and test
 
 Run these before committing; all must pass.
@@ -19,18 +22,65 @@ Run these before committing; all must pass.
 ```sh
 pnpm typecheck   # tsc for the main/preload/shared and the renderer projects
 pnpm lint        # eslint
-pnpm test        # vitest (unit tests in tests/); use `pnpm vitest run tests/<file>` for one file
+pnpm test        # vitest (unit tests in tests/)
 pnpm build       # electron-vite production build into out/
 pnpm format      # prettier --write on src, tests, scripts
 ```
 
+- One test file: `pnpm vitest run tests/<file>.test.ts`; one case: add `-t "<name substring>"`.
+- Check formatting of specific files: `pnpm exec prettier --check <files>`.
+
 ## Running the app
 
-- `pnpm dev` launches against your real config, database, `gh` login, and agent.
-- `pnpm demo` launches with seeded fake PRs, a fake GitHub, and the fake agent in a temporary
-  directory. Use it to check UI changes without touching real state.
-- `pnpm screenshots` builds and captures demo screenshots (`out/screenshots/`) in light and dark;
-  look at them after UI changes.
+- `pnpm dev` (or `bin/review-buddy-dev`, which runs `pnpm install` first) launches against your
+  real config, database, `gh` login, and agent. It runs `electron-vite dev --watch`: renderer edits
+  hot-reload, and main or preload edits rebuild and restart Electron.
+- `pnpm demo` (or `bin/review-buddy-dev -- --demo`) launches with seeded fake PRs, a fake GitHub,
+  and the fake agent in a temporary directory. Use it to check UI changes without touching real state.
+- `bin/review-buddy-prod` installs, builds, and runs the production build (`pnpm start`).
+- `pnpm screenshots` builds and captures demo screenshots (`out/screenshots/`) in light and dark,
+  including a tooltip, a message animating in, and the GitHub auth banner; look at them after UI
+  changes. The capture steps are in `src/main/capture.ts`.
+
+Demo and debugging environment variables:
+
+| Variable | Effect |
+| --- | --- |
+| `REVIEWBUDDY_DEMO=1` | Same as `--demo` |
+| `REVIEWBUDDY_DEMO_GH_AUTH=fail` | Demo `gh` acts signed out: every fetch fails and the auth banner shows |
+| `REVIEWBUDDY_DEMO_GH_AUTH=missing` | Demo `gh` acts as if not installed |
+| `REVIEWBUDDY_THEME=light\|dark` | Demo theme |
+| `REVIEWBUDDY_CAPTURE_DIR=<dir>` | Capture screenshots into `<dir>` and quit (used by `pnpm screenshots`) |
+
+Real config lives in `$XDG_CONFIG_HOME/ReviewBuddy/config.toml` (default `~/.config/...`) and
+state in `$XDG_DATA_HOME/ReviewBuddy/state.sqlite` (default `~/.local/share/...`); dev runs use
+these too. Demo runs use `$TMPDIR/ReviewBuddy-demo-<pid>/`.
+
+## Packaging
+
+`pnpm package` runs the production build and electron-builder (config in `electron-builder.yml`).
+It writes an unsigned `release/mac-arm64/ReviewBuddy.app` (on Apple silicon), a `.dmg`, and a
+`.zip` to `release/` (gitignored). The app is packaged without asar so the Codex SDK can spawn its
+bundled `codex` binary. Only `dependencies` ship in the app, so renderer-only packages (bundled
+by Vite) belong in `devDependencies`.
+
+Smoke-test a package without installing it; this captures the demo screenshots and quits:
+
+```sh
+REVIEWBUDDY_DEMO=1 REVIEWBUDDY_CAPTURE_DIR=/tmp/rb-shots \
+  release/mac-arm64/ReviewBuddy.app/Contents/MacOS/ReviewBuddy --demo
+```
+
+Do not copy the app into `/Applications`; the README tells users how.
+
+## App icon
+
+`build/icon.svg` is the hand-edited source. After editing it, re-render the PNG used by
+electron-builder (which makes the `.icns` itself) and by the dev window and Dock:
+
+```sh
+rsvg-convert -w 1024 -h 1024 build/icon.svg -o build/icon.png   # brew install librsvg
+```
 
 ## Layout
 
@@ -39,6 +89,7 @@ pnpm format      # prettier --write on src, tests, scripts
 - `src/renderer/`: React UI and styles.
 - `src/shared/`: pure logic used by both sides (PR input parsing, sections, CI status, code refs).
 - `tests/`: unit tests; keep logic in pure functions under `src/shared/` where possible so it can be tested without Electron.
+- `bin/`: launcher scripts. `build/`: packaging resources (the icon).
 
 ## Conventions
 
@@ -46,4 +97,7 @@ pnpm format      # prettier --write on src, tests, scripts
 - Nothing is ever posted to GitHub; the agent defaults to a read-only sandbox with no network.
 - Call `gh` only through `execFile` with an argument array, never a shell string.
 - The renderer is sandboxed with context isolation; validate every IPC argument in the main process.
+- Use the `Tooltip` component, not `title` attributes, for hover text.
+- `data-reduced-motion="true"` on `<html>` turns off every animation and transition; the UI must
+  still show its final state without them.
 - Keep changes targeted, and do not add database migration shims: the schema is created fresh.

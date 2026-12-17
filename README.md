@@ -9,22 +9,42 @@ Requirements and scope: [docs/review-buddy-requirements.md](docs/review-buddy-re
 ## Getting started
 
 Prerequisites: Node 22.12+ (developed on Node 26), pnpm 11, the
-[GitHub CLI](https://cli.github.com/) signed in (`gh auth status`), and optionally the Codex CLI
-signed in (`codex login`) for the real agent.
+[GitHub CLI](https://cli.github.com/) signed in (`gh auth login`, check with `gh auth status`), and
+optionally Codex signed in (`codex login`) for the real agent.
+
+### Run from source
+
+```sh
+bin/review-buddy-dev     # pnpm install, then run with live reload
+bin/review-buddy-prod    # pnpm install, build, then run the production build
+```
+
+Both work from any directory. `review-buddy-dev` reloads the UI in place when you edit
+`src/renderer/`, and rebuilds and restarts the app when you edit `src/main/` or `src/preload/`.
+Add `-- --demo` to either one for demo mode: seeded fake PRs, a fake GitHub, and the fake agent,
+with config and database in a temporary directory, so your real state is never touched.
+`pnpm dev` and `pnpm demo` do the same without the install step. Checks, screenshots, and other
+development tasks are in [AGENTS.md](AGENTS.md).
+
+### Install as an app (macOS)
 
 ```sh
 pnpm install
-pnpm dev            # launch against your real config, state, gh, and agent
-pnpm demo           # launch with seeded fake PRs, a fake GitHub, and the fake agent
+pnpm package
+cp -R release/mac-arm64/ReviewBuddy.app /Applications/
 ```
 
-Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build`. `pnpm format` runs Prettier.
+`pnpm package` builds `release/mac-arm64/ReviewBuddy.app`, plus a `.dmg` and `.zip` of it, for
+your Mac's architecture (`release/mac/` on Intel Macs). The build is not signed, so the first time macOS may refuse to open it:
+right-click the app in Finder, choose **Open**, and confirm. If macOS says the app is damaged,
+run `xattr -dr com.apple.quarantine /Applications/ReviewBuddy.app`.
 
-`pnpm screenshots` builds the app and writes dark and light demo screenshots to
-`out/screenshots/` (pass another directory to `node scripts/captureScreenshots.mjs DIR`).
+To update, pull the latest source, quit ReviewBuddy, rerun `pnpm package`, and copy the new app
+over the old one (`rm -rf /Applications/ReviewBuddy.app` first). Your config and state live
+outside the app, so they are kept.
 
-Demo mode is also enabled by `REVIEWBUDDY_DEMO=1`. It keeps its config and database in a fresh
-temporary directory, so it never touches your real state.
+The app reads your login shell's `PATH` at startup, so `gh` and other tools you installed (for
+example with Homebrew) are found even when you launch it from Finder or the Dock.
 
 ## Using it
 
@@ -35,13 +55,18 @@ temporary directory, so it never touches your real state.
 - **+ TAG** next to a PR's tags (in its row or the conversation header) adds your own tag (up to 32
   characters, no duplicates of its other tags in any case). Your tags show in magenta beside the
   agent's tag; hover or focus one to reveal × and remove it. Tags are stored in the state database.
+- If `gh` is missing or not signed in, a banner under the top bar says so. Run `gh auth login` in
+  a terminal, then press **Sync**; the banner goes away on the next successful GitHub call. × hides
+  it, but it comes back the next time a Sync or an added PR fails the same way.
+- Hovering or keyboard-focusing a control shows its tooltip after a short delay.
 - Drag the divider between the panes (or focus it and use the arrow keys) to resize the queue,
   from 220px up to 40% of the window. Double-click it to reset. The width is saved as `[window] list_width`.
 - The window's size, position, and maximized state are saved in `[window]` as you change them and
   restored at launch. Saved bounds that are too small or mostly off the connected displays are
   ignored, and the window opens at the default size. Demo mode always uses the default size.
 - Each row has a CI dot.
-  - The dot **breathes** only while CI is running. The animation stops under reduced motion.
+  - The dot **breathes** only while CI is running. The animation stops when motion is reduced (see
+    `prefers_reduced_motion`).
   - Its **color** shows how the last completed run did: green passed, red failed, yellow when no
     run has completed yet. A running PR whose previous run failed breathes red.
   - Finished runs show steadily in their own color. Gray means no checks.
@@ -95,6 +120,7 @@ it refuses to save changes rather than overwrite it.
 | `poll_interval_seconds` | `90` | Seconds between polls of each PR in an active section (minimum 15) |
 | `personal_code_paths` | `[]` | Paths you own or care about; given to the triage prompt |
 | `reviewer_login` | `""` | Login whose review threads are counted; empty uses the `gh` account |
+| `prefers_reduced_motion` | unset | `true` turns animations off; `false` keeps them even if your OS asks to reduce motion; unset follows the OS |
 | `[window] list_width` | `288` | Queue column width in pixels (minimum 220; drawn at most 40% of the window) |
 | `[window] width`, `height` | unset | Normal window size in pixels (minimum 900 x 600), saved when you resize |
 | `[window] x`, `y` | unset | Normal window screen position in pixels, saved when you move the window |
@@ -106,10 +132,18 @@ it refuses to save changes rather than overwrite it.
 | `[agent] sandbox_mode` | `"read-only"` | Codex sandbox: `read-only`, `workspace-write`, or `danger-full-access` |
 | `[agent] network_access` | `false` | Opt-in network for agent commands such as `gh` (needs `workspace-write`) |
 | `[agent] github_token` | `""` | If set, passed to Codex as `GH_TOKEN`; use a read-only fine-grained token |
+| `[tools] gh_path` | `""` | Full path to `gh`, e.g. `/opt/homebrew/bin/gh`; empty finds it on your login shell's `PATH` |
+| `[tools] codex_path` | `""` | Full path to a `codex` CLI to use instead of the one bundled with ReviewBuddy |
+
+Set the `[tools]` paths only if ReviewBuddy cannot find `gh`, or you want a specific Codex CLI.
+`~/` is expanded. Run `which gh` or `which codex` in a terminal to find the path, and restart
+ReviewBuddy after changing them. An invalid path shows up in the GitHub banner (for `gh_path`) or
+as a failed agent turn (for `codex_path`).
 
 ## Enabling the Codex agent
 
-The Codex agent uses `@openai/codex-sdk`. The SDK drives the Codex CLI bundled with it and uses
+The Codex agent uses `@openai/codex-sdk`. The SDK drives the Codex CLI bundled with it (or
+`[tools] codex_path`) and uses
 your normal Codex home (`~/.codex`), so it shares your login, config, skills, and plugins. Its
 threads are saved in `~/.codex/sessions`. To enable it:
 
