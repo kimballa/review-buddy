@@ -1,0 +1,187 @@
+// Per-PR agent turn scheduling: one turn at a time, queued user messages, collapsed follow-ups.
+
+import type { AgentActivity } from "../shared/types";
+
+/** Work for one agent turn. */
+export type TurnJob =
+  { kind: "firstLook" } | { kind: "chat"; messages: string[] } | { kind: "followUp"; activity: string[] };
+
+/** Executes one turn; rejections are logged and do not stop the queue. */
+export type TurnRunner = (prKey: string, job: TurnJob) => Promise<void>;
+
+interface PrQueueState {
+  running: boolean;
+  firstLookPending: boolean;
+  followUpPending: boolean;
+  activity: string[];
+  messages: string[];
+  idleWaiters: Array<() => void>;
+}
+
+/**
+ * Schedules agent turns so each PR conversation runs at most one turn at a time.
+ *
+ * While a turn runs, new user messages queue and new GitHub activity is recorded as pending. When
+ * the turn ends, queued messages run first as a single chat turn, then any pending activity runs
+ * as a single follow-up turn covering everything since the last reviewed commit. A pending first
+ * look always runs before either.
+ */
+export class TurnQueue {
+  private readonly run: TurnRunner;
+  private readonly onChange: (prKey: string) => void;
+  private readonly states: Map<string, PrQueueState> = new Map();
+
+  /**
+   * Creates a queue.
+   *
+   * @param run Turn executor.
+   * @param onChange Called whenever a PR's activity state changes (for UI refresh).
+   */
+  constructor(run: TurnRunner, onChange: (prKey: string) => void = () => undefined) {
+    this.run = run;
+    this.onChange = onChange;
+  }
+
+  private state(prKey: string): PrQueueState {
+    let state: PrQueueState | undefined = this.states.get(prKey);
+    if (!state) {
+      state = {
+        running: false,
+        firstLookPending: false,
+        followUpPending: false,
+        activity: [],
+        messages: [],
+        idleWaiters: [],
+      };
+      this.states.set(prKey, state);
+    }
+    return state;
+  }
+
+  /**
+   * Requests the first-look turn for a newly added PR.
+   *
+   * @param prKey PR key.
+   */
+  requestFirstLook(prKey: string): void {
+    this.state(prKey).firstLookPending = true;
+    this.pump(prKey);
+  }
+
+  /**
+   * Records new GitHub activity; it runs now if idle, otherwise after the current turn.
+   *
+   * Repeated requests before the follow-up starts collapse into one turn whose job lists every note.
+   *
+   * @param prKey PR key.
+   * @param note Short description of the activity, e.g. "2 new commits".
+   */
+  requestFollowUp(prKey: string, note: string): void {
+    const state: PrQueueState = this.state(prKey);
+    state.followUpPending = true;
+    state.activity.push(note);
+    this.pump(prKey);
+  }
+
+  /**
+   * Submits a user message; it runs now if idle, otherwise queues behind the current turn.
+   *
+   * @param prKey PR key.
+   * @param text Message text.
+   */
+  submitMessage(prKey: string, text: string): void {
+    this.state(prKey).messages.push(text);
+    this.pump(prKey);
+  }
+
+  /**
+   * Reports a PR's agent activity.
+   *
+   * @param prKey PR key.
+   * @returns Running/pending/queued state; idle for unknown PRs.
+   */
+  activity(prKey: string): AgentActivity {
+    const state: PrQueueState | undefined = this.states.get(prKey);
+    return {
+      running: state?.running ?? false,
+      pendingFollowUp: state?.followUpPending ?? false,
+      queuedMessages: state?.messages.length ?? 0,
+    };
+  }
+
+  /**
+   * Reports whether a PR has a running turn or any scheduled work, including a pending first look.
+   *
+   * @param prKey PR key.
+   * @returns True when a turn is running or queued.
+   */
+  hasWork(prKey: string): boolean {
+    const state: PrQueueState | undefined = this.states.get(prKey);
+    return state !== undefined && (state.running || this.hasWorkPending(state));
+  }
+
+  /**
+   * Lists PR keys with any agent activity.
+   *
+   * @returns Keys whose state is running, pending, or queued.
+   */
+  activeKeys(): string[] {
+    return [...this.states.keys()].filter((key: string) => {
+      const activity: AgentActivity = this.activity(key);
+      return activity.running || activity.pendingFollowUp || activity.queuedMessages > 0;
+    });
+  }
+
+  /**
+   * Resolves once the PR has no running or pending work.
+   *
+   * @param prKey PR key.
+   * @returns Promise resolved when idle.
+   */
+  whenIdle(prKey: string): Promise<void> {
+    const state: PrQueueState = this.state(prKey);
+    if (!state.running && !this.hasWorkPending(state)) return Promise.resolve();
+    return new Promise((resolve) => state.idleWaiters.push(resolve));
+  }
+
+  private hasWorkPending(state: PrQueueState): boolean {
+    return state.firstLookPending || state.messages.length > 0 || state.followUpPending;
+  }
+
+  private takeJob(state: PrQueueState): TurnJob | undefined {
+    if (state.firstLookPending) {
+      state.firstLookPending = false;
+      return { kind: "firstLook" };
+    }
+    if (state.messages.length > 0) {
+      return { kind: "chat", messages: state.messages.splice(0) };
+    }
+    if (state.followUpPending) {
+      state.followUpPending = false;
+      return { kind: "followUp", activity: state.activity.splice(0) };
+    }
+    return undefined;
+  }
+
+  private pump(prKey: string): void {
+    const state: PrQueueState = this.state(prKey);
+    if (state.running) {
+      this.onChange(prKey);
+      return;
+    }
+    const job: TurnJob | undefined = this.takeJob(state);
+    if (!job) {
+      for (const resolve of state.idleWaiters.splice(0)) resolve();
+      this.onChange(prKey);
+      return;
+    }
+    state.running = true;
+    this.onChange(prKey);
+    void this.run(prKey, job)
+      .catch((error: unknown) => console.error(`ReviewBuddy: turn failed for ${prKey}:`, error))
+      .finally(() => {
+        state.running = false;
+        this.pump(prKey);
+      });
+  }
+}

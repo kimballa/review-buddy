@@ -1,0 +1,74 @@
+// IPC contract between the renderer and the main process, exposed on window.reviewBuddy.
+
+import type {
+  AddPrResult,
+  AppSnapshot,
+  ConversationMessage,
+  SaveResult,
+  SectionId,
+  ThemePreference,
+} from "./types";
+import type { PrFileIndex } from "./codeRefs";
+import type { UserTagCheck } from "./userTags";
+
+/** IPC channel names; the main process registers one handler per invoke channel. */
+export const IPC = {
+  getSnapshot: "rb:getSnapshot",
+  addPr: "rb:addPr",
+  movePr: "rb:movePr",
+  getMessages: "rb:getMessages",
+  getPrFiles: "rb:getPrFiles",
+  addUserTag: "rb:addUserTag",
+  removeUserTag: "rb:removeUserTag",
+  sendMessage: "rb:sendMessage",
+  setTheme: "rb:setTheme",
+  setListWidth: "rb:setListWidth",
+  decideProposal: "rb:decideProposal",
+  openExternal: "rb:openExternal",
+  openConfigFile: "rb:openConfigFile",
+  refreshPr: "rb:refreshPr",
+  changed: "rb:changed",
+  themeOverride: "rb:themeOverride",
+} as const;
+
+/** Notification that state changed; `prKey` is set when a single PR's conversation changed. */
+export interface ChangeEvent {
+  /** PR whose messages changed, or undefined for queue-wide changes. */
+  prKey?: string;
+}
+
+/** API the preload script exposes to the renderer. */
+export interface ReviewBuddyApi {
+  /** Returns the full queue state. */
+  getSnapshot(): Promise<AppSnapshot>;
+  /** Adds a PR from a bare number (default repo) or a GitHub PR URL. */
+  addPr(input: string): Promise<AddPrResult>;
+  /** Moves a PR to `toIndex` within `toSection`, shifting other items. */
+  movePr(key: string, toSection: SectionId, toIndex: number): Promise<void>;
+  /** Returns a PR's conversation in chronological order. */
+  getMessages(key: string): Promise<ConversationMessage[]>;
+  /** Returns the PR's changed files for linking code references, or null when unavailable. */
+  getPrFiles(key: string): Promise<PrFileIndex | null>;
+  /** Adds a tag to a PR; rejects empty, over-long, and duplicate tags. */
+  addUserTag(key: string, tag: string): Promise<UserTagCheck>;
+  /** Removes a user tag from a PR. */
+  removeUserTag(key: string, tag: string): Promise<void>;
+  /** Posts a user message; it is queued if the agent is mid-turn. */
+  sendMessage(key: string, text: string): Promise<void>;
+  /** Persists the theme preference to the config file; fails while the file is invalid. */
+  setTheme(theme: ThemePreference): Promise<SaveResult>;
+  /** Persists the queue column width to the config file; fails while the file is invalid. */
+  setListWidth(width: number): Promise<SaveResult>;
+  /** Approves (applies to config) or rejects a pending proposal; fails while the file is invalid. */
+  decideProposal(id: number, approve: boolean): Promise<SaveResult>;
+  /** Opens an https://github.com URL in the default browser; other URLs are ignored. */
+  openExternal(url: string): Promise<void>;
+  /** Opens the TOML config file in the OS default editor. */
+  openConfigFile(): Promise<void>;
+  /** Polls one PR immediately. */
+  refreshPr(key: string): Promise<void>;
+  /** Subscribes to state changes; returns an unsubscribe function. */
+  onChanged(listener: (event: ChangeEvent) => void): () => void;
+  /** Subscribes to forced theme overrides used by screenshot capture; returns an unsubscribe function. */
+  onThemeOverride(listener: (theme: ThemePreference) => void): () => void;
+}

@@ -1,0 +1,12 @@
+<!-- First-look skill: run when a PR is added to the queue. -->
+
+## Skill: first look
+
+Read the whole PR (description, patch, existing review threads). Then:
+
+1. Apply the triage-depth rules to tag the PR's shape and impact flags and decide a depth.
+2. Decide whether this is quick work or needs a fuller review.
+3. Write a summary scaled to depth: a "don't read" PR gets a couple of sentences; a "read closely"
+   PR gets an increment report and a pre-screen.
+4. End with exactly one `reviewbuddy-classification` block (see the output contract). Use the
+   `summary` field for a 1–3 sentence description of what the PR does.

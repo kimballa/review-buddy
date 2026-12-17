@@ -1,0 +1,604 @@
+// Core application service: queue operations, GitHub polling, agent turns, and config proposals.
+
+import { nextLastCiResult } from "../shared/ciStatus";
+import { hunkRanges } from "../shared/codeRefs";
+import type { PrFileIndex } from "../shared/codeRefs";
+import { MIN_LIST_WIDTH } from "../shared/layout";
+import type { UserTagCheck } from "../shared/userTags";
+import { parseDirectives } from "../shared/directives";
+import type { ParsedDirectives } from "../shared/directives";
+import { parsePrInput, prKey } from "../shared/prInput";
+import type { PrInputResult } from "../shared/prInput";
+import { isPolledSection, sectionForState } from "../shared/sections";
+import { SECTION_TITLES } from "../shared/types";
+import type {
+  AddPrResult,
+  AgentActivity,
+  AppSnapshot,
+  CiResult,
+  ConfigProposal,
+  ConversationMessage,
+  PrRef,
+  SaveResult,
+  SectionId,
+  ThemePreference,
+  TrackedPr,
+} from "../shared/types";
+import type { ReviewAgent } from "./agents/agent";
+import { applyConfigChange } from "./config";
+import type { AppConfig, ConfigFile } from "./config";
+import { diffAnchor } from "./github";
+import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
+import { chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
+import type { PrDetails, PromptContext } from "./skills";
+import type { Store } from "./store";
+import { TurnQueue } from "./turnQueue";
+import type { TurnJob } from "./turnQueue";
+
+/** Dependencies for the review service. */
+export interface ReviewServiceDeps {
+  /** Persistent state. */
+  store: Store;
+  /** GitHub access. */
+  github: GitHubClient;
+  /** Agent used for every turn. */
+  agent: ReviewAgent;
+  /** Config file used to persist preference changes. */
+  configFile: ConfigFile;
+  /** Configuration loaded at startup. */
+  config: AppConfig;
+  /** Database path shown in settings. */
+  databasePath: string;
+  /** True in demo mode. */
+  demo: boolean;
+  /** Called with a PR key when that PR's conversation changes, or with no key for queue-wide changes. */
+  onChange: (prKey?: string) => void;
+  /** Clock; injectable for tests. */
+  now?: () => Date;
+}
+
+function short(sha: string): string {
+  return sha.slice(0, 7);
+}
+
+function refOf(pr: TrackedPr): PrRef {
+  return { repo: pr.repo, number: pr.number };
+}
+
+/** Owns ReviewBuddy's behavior independent of Electron, so it can be driven by tests or a future CLI. */
+export class ReviewService {
+  private readonly deps: ReviewServiceDeps;
+  private config: AppConfig;
+  private readonly queue: TurnQueue;
+  private readonly now: () => Date;
+  private pollTimer: ReturnType<typeof setInterval> | undefined;
+  private polling: boolean = false;
+  /** PR keys whose add request is in flight, so concurrent adds of one PR report a duplicate. */
+  private readonly adding: Set<string> = new Set();
+  /** In-flight poll per PR key, shared by overlapping callers (timer and manual Sync). */
+  private readonly polls: Map<string, Promise<void>> = new Map();
+  /** Head SHA for which a catch-up turn was already requested in this process, keyed by PR. */
+  private readonly catchUpRequested: Map<string, string> = new Map();
+  /** Changed-file lists per PR key, refetched when the stored head moves. */
+  private readonly fileIndexes: Map<string, { headSha: string; index: Promise<PrFileIndex> }> = new Map();
+
+  /**
+   * Creates the service; call `startPolling` to begin watching GitHub.
+   *
+   * @param deps Collaborators and initial configuration.
+   */
+  constructor(deps: ReviewServiceDeps) {
+    this.deps = deps;
+    this.config = deps.config;
+    this.now = deps.now ?? (() => new Date());
+    this.queue = new TurnQueue(
+      (key: string, job: TurnJob) => this.runTurn(key, job),
+      () => deps.onChange(),
+    );
+  }
+
+  /** Current configuration. */
+  get currentConfig(): AppConfig {
+    return this.config;
+  }
+
+  /** Turn scheduler, exposed for tests that wait for idle. */
+  get turns(): TurnQueue {
+    return this.queue;
+  }
+
+  /**
+   * Builds the renderer snapshot.
+   *
+   * @returns Queue, proposals, agent activity, and config.
+   */
+  snapshot(): AppSnapshot {
+    const activity: Record<string, AgentActivity> = {};
+    for (const key of this.queue.activeKeys()) activity[key] = this.queue.activity(key);
+    return {
+      prs: this.deps.store.listPrs(),
+      proposals: this.deps.store.listPendingProposals(),
+      activity,
+      config: {
+        defaultRepo: this.config.defaultRepo,
+        theme: this.config.theme,
+        listWidth: this.config.listWidth,
+        pollIntervalSeconds: this.config.pollIntervalSeconds,
+        personalCodePaths: this.config.personalCodePaths,
+        agentKind: this.config.agent.kind,
+        configPath: this.deps.configFile.path,
+        databasePath: this.deps.databasePath,
+        configError: this.deps.configFile.loadError,
+      },
+      demo: this.deps.demo,
+    };
+  }
+
+  /**
+   * Adds a PR from dialog input, fetches it, and starts the first-look turn.
+   *
+   * @param input Bare number or GitHub PR URL.
+   * @returns The new key, or a user-facing error.
+   */
+  async addPr(input: string): Promise<AddPrResult> {
+    const parsed: PrInputResult = parsePrInput(input, this.config.defaultRepo);
+    if (!parsed.ok) return parsed;
+    const key: string = prKey(parsed.ref);
+    const duplicate: AddPrResult = { ok: false, error: `${key} is already in the queue.` };
+    if (this.adding.has(key) || this.isTracked(key)) return duplicate;
+    this.adding.add(key);
+    let snap: PrSnapshot;
+    try {
+      snap = await this.deps.github.fetchPr(parsed.ref, await this.reviewerLogin());
+      this.deps.store.insertPr({
+        ...parsed.ref,
+        title: snap.title,
+        url: snap.url,
+        author: snap.author,
+        state: snap.state,
+      });
+    } catch (error: unknown) {
+      if (this.isTracked(key)) return duplicate;
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      this.adding.delete(key);
+    }
+    this.applySnapshot(key, snap);
+    this.deps.store.addMessage(
+      key,
+      "activity",
+      `Added to the queue (${snap.changedFiles} files, +${snap.additions} −${snap.deletions}).`,
+    );
+    this.deps.onChange(key);
+    this.queue.requestFirstLook(key);
+    return { ok: true, key };
+  }
+
+  /** Case-insensitive lookup, so rows stored before keys were lowercased still count as duplicates. */
+  private isTracked(key: string): boolean {
+    return this.deps.store.listPrs().some((pr: TrackedPr) => pr.key.toLowerCase() === key);
+  }
+
+  /**
+   * Moves a PR (drag and drop); any section to any section.
+   *
+   * @param key PR key.
+   * @param toSection Destination section.
+   * @param toIndex Destination index.
+   */
+  movePr(key: string, toSection: SectionId, toIndex: number): void {
+    this.deps.store.movePr(key, toSection, toIndex);
+    this.deps.onChange();
+  }
+
+  /**
+   * Adds a user tag to a PR.
+   *
+   * @param key PR key.
+   * @param tag Tag as typed.
+   * @returns The stored tag, or why it was rejected.
+   */
+  addUserTag(key: string, tag: string): UserTagCheck {
+    const result: UserTagCheck = this.deps.store.addUserTag(key, tag);
+    if (result.ok) this.deps.onChange(key);
+    return result;
+  }
+
+  /**
+   * Removes a user tag from a PR (case-insensitive).
+   *
+   * @param key PR key.
+   * @param tag Tag to remove.
+   */
+  removeUserTag(key: string, tag: string): void {
+    this.deps.store.removeUserTag(key, tag);
+    this.deps.onChange(key);
+  }
+
+  /**
+   * Returns a PR's changed files for linking code references, cached per head commit.
+   *
+   * @param key PR key.
+   * @returns The file index, or null when the PR is unknown, has no head yet, or GitHub fails.
+   */
+  async prFiles(key: string): Promise<PrFileIndex | null> {
+    const pr: TrackedPr | undefined = this.deps.store.getPr(key);
+    if (!pr || !pr.headSha) return null;
+    let cached = this.fileIndexes.get(key);
+    if (!cached || cached.headSha !== pr.headSha) {
+      cached = { headSha: pr.headSha, index: this.loadFileIndex(pr) };
+      this.fileIndexes.set(key, cached);
+    }
+    try {
+      return await cached.index;
+    } catch (error: unknown) {
+      if (this.fileIndexes.get(key) === cached) this.fileIndexes.delete(key);
+      console.error(`ReviewBuddy: listing files failed for ${key}:`, error);
+      return null;
+    }
+  }
+
+  private async loadFileIndex(pr: TrackedPr): Promise<PrFileIndex> {
+    const files: ChangedFile[] = await this.deps.github.fetchChangedFiles(refOf(pr));
+    return {
+      repo: pr.repo,
+      number: pr.number,
+      headSha: pr.headSha,
+      files: files.map((file: ChangedFile) => ({
+        path: file.path,
+        anchor: diffAnchor(file.path),
+        removed: file.status === "removed",
+        hunks: hunkRanges(file.patch),
+      })),
+    };
+  }
+
+  /**
+   * Lists a PR's conversation.
+   *
+   * @param key PR key.
+   * @returns Messages oldest first.
+   */
+  messages(key: string): ConversationMessage[] {
+    return this.deps.store.listMessages(key);
+  }
+
+  /**
+   * Records a user message and schedules (or queues) the agent's reply.
+   *
+   * @param key PR key.
+   * @param text Message text; blank messages are ignored.
+   */
+  sendMessage(key: string, text: string): void {
+    const body: string = text.trim();
+    if (!body || !this.deps.store.getPr(key)) return;
+    this.deps.store.addMessage(key, "user", body);
+    this.deps.onChange(key);
+    this.queue.submitMessage(key, body);
+  }
+
+  /**
+   * Persists a new theme preference.
+   *
+   * @param theme Preference to save.
+   */
+  setTheme(theme: ThemePreference): SaveResult {
+    const result: SaveResult = this.updateConfig((fresh: AppConfig) => ({ ...fresh, theme }));
+    this.deps.onChange();
+    return result;
+  }
+
+  /**
+   * Persists the queue column width.
+   *
+   * @param listWidth Width in CSS pixels; values below the minimum are raised to it.
+   */
+  setListWidth(listWidth: number): SaveResult {
+    const width: number = Math.max(MIN_LIST_WIDTH, Math.round(listWidth));
+    const result: SaveResult = this.updateConfig((fresh: AppConfig) => ({ ...fresh, listWidth: width }));
+    this.deps.onChange();
+    return result;
+  }
+
+  private updateConfig(change: (fresh: AppConfig) => AppConfig): SaveResult {
+    try {
+      this.config = this.deps.configFile.update(change);
+      return { ok: true };
+    } catch (error: unknown) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * Approves (applying it to the config file) or rejects a pending proposal.
+   *
+   * @param id Proposal id; non-pending proposals are ignored.
+   * @param approve True to apply.
+   * @returns An error when the config file could not be updated; the proposal then stays pending.
+   */
+  decideProposal(id: number, approve: boolean): SaveResult {
+    const proposal: ConfigProposal | undefined = this.deps.store.getProposal(id);
+    if (!proposal || proposal.status !== "pending") return { ok: true };
+    if (approve) {
+      const before: number = this.config.pollIntervalSeconds;
+      const result: SaveResult = this.updateConfig((fresh: AppConfig) =>
+        applyConfigChange(fresh, proposal.key, proposal.value),
+      );
+      if (!result.ok) {
+        this.deps.onChange();
+        return result;
+      }
+      if (this.config.pollIntervalSeconds !== before && this.pollTimer) this.startPolling();
+    }
+    this.deps.store.setProposalStatus(id, approve ? "approved" : "rejected");
+    this.deps.onChange();
+    return { ok: true };
+  }
+
+  /** Starts (or restarts) the periodic poll of active PRs. */
+  startPolling(): void {
+    this.stopPolling();
+    this.pollTimer = setInterval(() => void this.pollAll(), this.config.pollIntervalSeconds * 1000);
+    void this.pollAll();
+  }
+
+  /** Stops the periodic poll. */
+  stopPolling(): void {
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    this.pollTimer = undefined;
+  }
+
+  /** Polls every PR in an active section once, sequentially; overlapping calls are skipped. */
+  async pollAll(): Promise<void> {
+    if (this.polling) return;
+    this.polling = true;
+    try {
+      for (const pr of this.deps.store.listPrs()) {
+        if (isPolledSection(pr.section)) await this.pollPr(pr.key);
+      }
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  /**
+   * Polls one PR and reacts to changes: closed/merged PRs move to Done; new commits, comments,
+   * and thread resolutions become activity entries and a (possibly collapsed) follow-up turn.
+   * When the agent has not reviewed the current head (for example after a restart or a failed
+   * turn) and nothing is scheduled, a catch-up first look or follow-up is requested once per head.
+   * Overlapping calls for the same PR share one poll.
+   *
+   * @param key PR key; Done and unknown PRs are ignored.
+   * @returns Promise resolved when the poll (or the already running poll) finishes.
+   */
+  pollPr(key: string): Promise<void> {
+    const existing: Promise<void> | undefined = this.polls.get(key);
+    if (existing) return existing;
+    const poll: Promise<void> = this.pollPrOnce(key).finally(() => this.polls.delete(key));
+    this.polls.set(key, poll);
+    return poll;
+  }
+
+  private async pollPrOnce(key: string): Promise<void> {
+    const pr: TrackedPr | undefined = this.deps.store.getPr(key);
+    if (!pr || !isPolledSection(pr.section)) return;
+    let snap: PrSnapshot;
+    try {
+      // While CI was last seen running, also read that head's rollup: if a push lands before the
+      // next poll, the finished run would otherwise never be recorded.
+      const runningHead: string | undefined =
+        pr.ciStatus === "pending" && pr.headSha ? pr.headSha : undefined;
+      snap = await this.deps.github.fetchPr(refOf(pr), await this.reviewerLogin(), runningHead);
+    } catch (error: unknown) {
+      console.error(`ReviewBuddy: poll failed for ${key}:`, error);
+      return;
+    }
+    const notes: string[] = [];
+    if (pr.headSha && snap.headSha !== pr.headSha) {
+      notes.push(
+        `New commits: ${short(pr.headSha)} → ${short(snap.headSha)} by ${snap.headAuthor || "unknown"}`,
+      );
+    }
+    const newComments: number = snap.commentCount - this.deps.store.getCommentCount(key);
+    if (newComments > 0) notes.push(`${newComments} new comment${newComments === 1 ? "" : "s"}`);
+    const resolved: number = pr.threadsUnresolved - snap.reviewerThreadsUnresolved;
+    if (resolved > 0 && snap.reviewerThreads >= pr.threadsTotal) {
+      notes.push(`${resolved} of your threads resolved`);
+    }
+    const ciChanged: boolean = snap.ci.status !== pr.ciStatus;
+    this.applySnapshot(key, snap);
+    if (ciChanged && snap.ci.status !== "pending") {
+      this.deps.store.addMessage(key, "activity", `CI ${snap.ci.status}: ${snap.ci.detail}`);
+    }
+    const target: SectionId = sectionForState(pr.section, snap.state);
+    if (target !== pr.section) {
+      this.deps.store.movePr(key, target, 0);
+      this.deps.store.addMessage(
+        key,
+        "activity",
+        `PR ${snap.state}; moved to ${SECTION_TITLES[target]}. No longer polled.`,
+      );
+      this.deps.onChange(key);
+      return;
+    }
+    if (snap.state !== pr.state) {
+      this.deps.store.addMessage(key, "activity", `PR is now ${snap.state}.`);
+    }
+    for (const note of notes) this.deps.store.addMessage(key, "activity", note);
+    this.deps.onChange(key);
+    if (notes.length > 0) {
+      this.queue.requestFollowUp(key, notes.join("; "));
+    } else {
+      this.requestCatchUp(key, snap.headSha);
+    }
+  }
+
+  private requestCatchUp(key: string, headSha: string): void {
+    if (this.queue.hasWork(key) || this.catchUpRequested.get(key) === headSha) return;
+    const lastReviewed: string = this.deps.store.getPr(key)?.lastReviewedSha ?? "";
+    if (lastReviewed === headSha) return;
+    this.catchUpRequested.set(key, headSha);
+    if (!lastReviewed) {
+      this.queue.requestFirstLook(key);
+    } else {
+      this.queue.requestFollowUp(key, `Unreviewed commits since ${short(lastReviewed)}`);
+    }
+  }
+
+  private applySnapshot(key: string, snap: PrSnapshot): void {
+    const stored: CiResult | null = this.deps.store.getPr(key)?.lastCiResult ?? null;
+    const previous: CiResult | null = nextLastCiResult(stored, snap.previousHeadCi?.status ?? "none");
+    this.deps.store.updatePr(key, {
+      lastCiResult: nextLastCiResult(previous, snap.ci.status),
+      title: snap.title,
+      url: snap.url,
+      author: snap.author,
+      state: snap.state,
+      headSha: snap.headSha,
+      headAuthor: snap.headAuthor,
+      ciStatus: snap.ci.status,
+      ciDetail: snap.ci.detail,
+      threadsTotal: snap.reviewerThreads,
+      threadsUnresolved: snap.reviewerThreadsUnresolved,
+      commentCount: snap.commentCount,
+    });
+  }
+
+  private loginCache: string = "";
+
+  private async reviewerLogin(): Promise<string> {
+    if (this.config.reviewerLogin) return this.config.reviewerLogin;
+    if (!this.loginCache) {
+      try {
+        this.loginCache = await this.deps.github.viewerLogin();
+      } catch {
+        return "";
+      }
+    }
+    return this.loginCache;
+  }
+
+  private async prDetails(pr: TrackedPr): Promise<PrDetails> {
+    const snap: PrSnapshot = await this.deps.github.fetchPr(refOf(pr), await this.reviewerLogin());
+    return { body: snap.body, threads: snap.reviewerThreadDetails };
+  }
+
+  private async promptContext(pr: TrackedPr): Promise<PromptContext> {
+    return {
+      reviewer: (await this.reviewerLogin()) || "the reviewer",
+      prKey: pr.key,
+      prUrl: pr.url,
+      title: pr.title,
+      personalCodePaths: this.config.personalCodePaths,
+      workingDirectory: this.config.agent.workingDirectory,
+      networkAccess: this.config.agent.networkAccess,
+    };
+  }
+
+  /**
+   * Executes one scheduled turn; failures become system messages in the conversation.
+   *
+   * @param key PR key.
+   * @param job Turn to run.
+   */
+  private async runTurn(key: string, job: TurnJob): Promise<void> {
+    const pr: TrackedPr | undefined = this.deps.store.getPr(key);
+    if (!pr) return;
+    try {
+      const context: PromptContext = await this.promptContext(pr);
+      const threadId: string = this.deps.store.getAgentThreadId(key);
+      let prompt: string;
+      let reviewedSha: string | undefined;
+      if (job.kind === "firstLook") {
+        const details: PrDetails = await this.prDetails(pr);
+        prompt = firstLookPrompt(context, await this.deps.github.fetchDiff(refOf(pr)), details);
+        reviewedSha = pr.headSha;
+        this.handOff(key, "first look");
+      } else if (job.kind === "followUp") {
+        const from: string = pr.lastReviewedSha;
+        const to: string = pr.headSha;
+        const details: PrDetails = await this.prDetails(pr);
+        let patch: string = "";
+        let patchNote: string = "";
+        let handOffText: string = "follow-up on new activity";
+        if (!from) {
+          // No reviewed commit yet (first look failed): the follow-up covers the whole PR.
+          patch = await this.deps.github.fetchDiff(refOf(pr));
+          handOffText = "follow-up covering the whole PR";
+        } else if (from !== to) {
+          const check: IncrementCheck = await this.deps.github.checkIncrement(refOf(pr), from, to);
+          if (check.linear) {
+            patch = await this.deps.github.fetchCompareDiff(refOf(pr), from, to);
+            handOffText = `follow-up for ${short(from)}..${short(to)}`;
+          } else {
+            // A compare patch across a merge or rebase would show base-branch changes as PR changes.
+            patch = await this.deps.github.fetchDiff(refOf(pr));
+            patchNote = `Base branch moved or history changed since the last review (${check.reason}); the patch shown is the whole PR, not an increment.`;
+            handOffText = `follow-up with the whole PR (${check.reason})`;
+          }
+        }
+        prompt = followUpPrompt(context, {
+          fromSha: from || "PR base",
+          toSha: to,
+          patch,
+          patchNote,
+          activity: job.activity,
+          details,
+        });
+        reviewedSha = to;
+        this.handOff(key, handOffText);
+      } else {
+        prompt = chatPrompt(job.messages, threadId ? undefined : context);
+      }
+      const reply = await this.deps.agent.runTurn(
+        { prKey: key, threadId, history: this.deps.store.listMessages(key) },
+        prompt,
+      );
+      if (reply.threadId && reply.threadId !== threadId)
+        this.deps.store.setAgentThreadId(key, reply.threadId);
+      this.deps.store.addMessage(key, "agent", reply.text);
+      if (reviewedSha) this.deps.store.updatePr(key, { lastReviewedSha: reviewedSha });
+      this.applyDirectives(key, parseDirectives(reply.text));
+    } catch (error: unknown) {
+      const message: string = error instanceof Error ? error.message : String(error);
+      this.deps.store.addMessage(key, "system", `${this.deps.agent.name} could not run: ${message}`);
+    }
+    this.deps.onChange(key);
+  }
+
+  private handOff(key: string, what: string): void {
+    this.deps.store.addMessage(key, "activity", `Handed to ${this.deps.agent.name}: ${what}.`);
+    this.deps.onChange(key);
+  }
+
+  private applyDirectives(key: string, directives: ParsedDirectives): void {
+    const pr: TrackedPr | undefined = this.deps.store.getPr(key);
+    if (!pr) return;
+    const classification = directives.classification;
+    if (classification) {
+      this.deps.store.updatePr(key, {
+        triageTag: classification.tag || pr.triageTag,
+        summary: classification.summary || pr.summary,
+      });
+      // Agents triage among the active sections; only the user or a closed/merged PR moves to Done.
+      if (
+        pr.section !== "done" &&
+        classification.section !== "done" &&
+        classification.section !== pr.section
+      ) {
+        const targetCount: number = this.deps.store.readOrder()[classification.section].length;
+        this.deps.store.movePr(key, classification.section, targetCount);
+        const time: string = this.now().toLocaleString();
+        this.deps.store.addMessage(
+          key,
+          "activity",
+          `Reclassified → **${SECTION_TITLES[classification.section]}** at ${time}; latest update by ` +
+            `${pr.headAuthor || pr.author || "unknown"}. ${classification.reason}`,
+        );
+      }
+    }
+    for (const proposal of directives.proposals) {
+      this.deps.store.addProposal(key, proposal.key, proposal.value, proposal.reason);
+    }
+  }
+}

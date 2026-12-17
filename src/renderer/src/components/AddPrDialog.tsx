@@ -1,0 +1,76 @@
+// Modal dialog for adding a PR by number (default repo) or GitHub URL.
+
+import { useState } from "react";
+import type { FormEvent, ReactElement } from "react";
+import type { AddPrResult } from "../../../shared/types";
+
+/** Props for the add-PR dialog. */
+export interface AddPrDialogProps {
+  /** Configured default repository, shown as a hint. */
+  defaultRepo: string;
+  /** Closes the dialog; receives the new PR key on success. */
+  onClose: (addedKey?: string) => void;
+}
+
+/**
+ * Renders the add-PR dialog and submits input to the main process.
+ *
+ * @param props Default repo and close handler.
+ * @returns The dialog overlay.
+ */
+export function AddPrDialog({ defaultRepo, onClose }: AddPrDialogProps): ReactElement {
+  const [input, setInput] = useState<string>("");
+  const [error, setError] = useState<string>("");
+  const [busy, setBusy] = useState<boolean>(false);
+
+  async function submit(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    setBusy(true);
+    const result: AddPrResult = await window.reviewBuddy.addPr(input);
+    setBusy(false);
+    if (result.ok) onClose(result.key);
+    else setError(result.error);
+  }
+
+  return (
+    <div className="overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <form
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-pr-title"
+        onSubmit={(event) => void submit(event)}
+        onKeyDown={(event) => event.key === "Escape" && onClose()}
+      >
+        <h2 id="add-pr-title">+ Track a pull request</h2>
+        <p>
+          Paste a GitHub PR URL, or type a number for{" "}
+          <span className="mono">{defaultRepo || "(no default_repo set)"}</span>.
+        </p>
+        <input
+          autoFocus
+          value={input}
+          placeholder="1412  or  https://github.com/owner/repo/pull/1412"
+          aria-label="PR number or URL"
+          onChange={(event) => {
+            setInput(event.target.value);
+            setError("");
+          }}
+        />
+        {error && (
+          <div className="error" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="buttons">
+          <button type="button" className="btn" onClick={() => onClose()}>
+            Cancel
+          </button>
+          <button type="submit" className="btn primary" disabled={busy || !input.trim()}>
+            {busy ? "Fetching…" : "Add"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

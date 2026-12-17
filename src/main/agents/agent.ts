@@ -1,0 +1,36 @@
+// Minimal internal agent interface so the app can run real (Codex) or fake agents interchangeably.
+
+import type { ConversationMessage } from "../../shared/types";
+
+/** Conversation context handed to an agent for one turn. */
+export interface AgentConversation {
+  /** PR key the conversation is about. */
+  prKey: string;
+  /** Agent-side thread id from a previous turn, or empty to start a new thread. */
+  threadId: string;
+  /** Full stored backscroll, oldest first, for agents that do not keep their own history. */
+  history: ConversationMessage[];
+}
+
+/** Result of one agent turn. */
+export interface AgentReply {
+  /** Markdown reply; may contain `reviewbuddy-*` directive blocks. */
+  text: string;
+  /** Agent-side thread id to reuse on the next turn; empty when the agent keeps no thread. */
+  threadId: string;
+}
+
+/** An agent that can take one conversational turn. */
+export interface ReviewAgent {
+  /** Short display name, e.g. "Codex". */
+  readonly name: string;
+  /**
+   * Runs one turn.
+   *
+   * @param conversation Conversation context.
+   * @param prompt Full prompt for this turn (skill instructions plus PR context or user text).
+   * @returns The agent's reply.
+   * @throws Error when the agent cannot run (e.g. missing credentials); callers report it.
+   */
+  runTurn(conversation: AgentConversation, prompt: string): Promise<AgentReply>;
+}

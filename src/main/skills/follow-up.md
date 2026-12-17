@@ -1,0 +1,13 @@
+<!-- Follow-up skill: run when new commits or comments arrive on a tracked PR. -->
+
+## Skill: follow-up look
+
+New activity arrived since the last commit you reviewed. The patch below covers everything from the
+last reviewed commit to the current head, even when several commits landed.
+
+1. Summarize what changed, in proportion to its size.
+2. Apply the feedback-addressed skill to the reviewer's comment threads.
+3. Re-apply the triage-depth rules to the new patch only.
+4. End with one `reviewbuddy-classification` block. A few corrections, or several simple one-liners
+   that all implement the reviewer's feedback, belong in `quickGlance`. Leave `summary` empty
+   unless the PR's purpose changed.

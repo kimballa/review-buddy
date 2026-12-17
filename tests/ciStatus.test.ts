@@ -1,0 +1,82 @@
+// CI rollup and dot mapping: CI is "pending" until every check completes (failures so far are
+// noted), then failing or passing; no checks is "none". The dot breathes only while running and is
+// colored by the last completed run (yellow on the first run); completion updates that stored result.
+
+import { describe, expect, it } from "vitest";
+import { ciIndicator, nextLastCiResult, rollUpCi } from "../src/shared/ciStatus";
+import type { CheckContext } from "../src/shared/ciStatus";
+
+const done = (name: string, conclusion: string): CheckContext => ({
+  kind: "CheckRun",
+  name,
+  status: "COMPLETED",
+  conclusion,
+});
+const running = (name: string): CheckContext => ({
+  kind: "CheckRun",
+  name,
+  status: "IN_PROGRESS",
+  conclusion: null,
+});
+
+describe("rollUpCi", () => {
+  it("stays pending while any check runs, noting failures so far", () => {
+    expect(rollUpCi([done("lint", "SUCCESS"), done("e2e", "TIMED_OUT"), running("test")])).toEqual({
+      status: "pending",
+      detail: "2 of 3 checks done; 1 failing: e2e",
+    });
+    expect(
+      rollUpCi([done("lint", "SUCCESS"), { kind: "StatusContext", name: "ci/legacy", state: "PENDING" }]),
+    ).toEqual({ status: "pending", detail: "1 of 2 checks done" });
+  });
+
+  it("is failing once complete with any failure, including legacy statuses", () => {
+    expect(rollUpCi([done("lint", "SUCCESS"), done("e2e", "FAILURE")]).status).toBe("failing");
+    expect(rollUpCi([{ kind: "StatusContext", name: "jenkins", state: "ERROR" }]).status).toBe("failing");
+  });
+
+  it("is passing when everything succeeded or was skipped, and none without checks", () => {
+    expect(
+      rollUpCi([
+        done("lint", "SUCCESS"),
+        done("docs", "SKIPPED"),
+        { kind: "StatusContext", name: "x", state: "SUCCESS" },
+      ]).status,
+    ).toBe("passing");
+    expect(rollUpCi([]).status).toBe("none");
+  });
+});
+
+describe("ciIndicator", () => {
+  it("breathes yellow on the first run", () => {
+    expect(ciIndicator("pending", null, "")).toEqual({
+      color: "yellow",
+      breathing: true,
+      label: "CI running — first run",
+    });
+  });
+
+  it("breathes in the previous run's color while running again", () => {
+    expect(ciIndicator("pending", "passing", "1 of 2 checks done")).toEqual({
+      color: "green",
+      breathing: true,
+      label: "CI running — last run passed — 1 of 2 checks done",
+    });
+    expect(ciIndicator("pending", "failing", "")).toMatchObject({ color: "red", breathing: true });
+  });
+
+  it("shows finished runs steadily and no checks as gray", () => {
+    expect(ciIndicator("failing", "passing", "")).toMatchObject({ color: "red", breathing: false });
+    expect(ciIndicator("passing", "failing", "")).toMatchObject({ color: "green", breathing: false });
+    expect(ciIndicator("none", "passing", "")).toMatchObject({ color: "gray", breathing: false });
+  });
+});
+
+describe("nextLastCiResult", () => {
+  it("records completed results and keeps the previous one while running or absent", () => {
+    expect(nextLastCiResult(null, "failing")).toBe("failing");
+    expect(nextLastCiResult("failing", "passing")).toBe("passing");
+    expect(nextLastCiResult("passing", "pending")).toBe("passing");
+    expect(nextLastCiResult(null, "none")).toBeNull();
+  });
+});

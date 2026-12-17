@@ -1,0 +1,186 @@
+// Domain types shared by the Electron main process, preload bridge, and React renderer.
+
+/** Identifier of one of the five fixed queue sections, in display order. */
+export type SectionId = "untriaged" | "needsReview" | "quickGlance" | "waitingOnAuthor" | "done";
+
+/** All sections in the order they are displayed; Done is always last. */
+export const SECTION_IDS: readonly SectionId[] = [
+  "untriaged",
+  "needsReview",
+  "quickGlance",
+  "waitingOnAuthor",
+  "done",
+];
+
+/** Human-readable section titles keyed by section id. */
+export const SECTION_TITLES: Readonly<Record<SectionId, string>> = {
+  untriaged: "Untriaged",
+  needsReview: "Needs review",
+  quickGlance: "Quick glance",
+  waitingOnAuthor: "Waiting on author",
+  done: "Done",
+};
+
+/** GitHub lifecycle state of a pull request as ReviewBuddy tracks it. */
+export type PrState = "open" | "draft" | "merged" | "closed";
+
+/** Rolled-up GitHub Actions / status-check result for a PR head commit. */
+export type CiStatus = "passing" | "failing" | "pending" | "none";
+
+/** Result of a completed CI run. */
+export type CiResult = "passing" | "failing";
+
+/** Light/dark preference stored in the config file; `system` follows the OS. */
+export type ThemePreference = "system" | "light" | "dark";
+
+/** Concrete theme applied to the UI after resolving a preference. */
+export type ResolvedTheme = "light" | "dark";
+
+/** Repository-qualified pull request reference parsed from user input. */
+export interface PrRef {
+  /** Repository in `owner/name` form. */
+  repo: string;
+  /** Pull request number within the repository. */
+  number: number;
+}
+
+/** One pull request tracked in the queue, as persisted in the state database. */
+export interface TrackedPr {
+  /** Stable key in `owner/name#number` form; unique across the queue. */
+  key: string;
+  /** Repository in `owner/name` form. */
+  repo: string;
+  /** Pull request number within the repository. */
+  number: number;
+  /** Latest known PR title. */
+  title: string;
+  /** Canonical https GitHub URL for the PR. */
+  url: string;
+  /** GitHub login of the PR author. */
+  author: string;
+  /** Latest known lifecycle state. */
+  state: PrState;
+  /** Section the item currently sits in. */
+  section: SectionId;
+  /** Zero-based order within its section; contiguous after every move. */
+  position: number;
+  /** Head commit SHA last observed by the poller, or empty before the first fetch. */
+  headSha: string;
+  /** Head commit SHA the agent last reviewed; empty until the first look completes. */
+  lastReviewedSha: string;
+  /** Login of whoever authored the latest head commit, used in reclassification notes. */
+  headAuthor: string;
+  /** Rolled-up CI status of the head commit. */
+  ciStatus: CiStatus;
+  /** Short human description of the CI rollup, e.g. "4 of 6 checks done". */
+  ciDetail: string;
+  /** Result of the last completed CI run on any head commit; null until one completes. */
+  lastCiResult: CiResult | null;
+  /** Number of review threads opened by the configured reviewer. */
+  threadsTotal: number;
+  /** How many of those reviewer threads are unresolved. */
+  threadsUnresolved: number;
+  /** Agent-written markdown summary shown at the top of the content pane. */
+  summary: string;
+  /** Agent triage tag (e.g. "Trivial", "Complex"); empty until classified. */
+  triageTag: string;
+  /** Tags the user added, oldest first; never repeats a tag (case-insensitively) or the triage tag. */
+  userTags: string[];
+  /** ISO timestamp when the PR was added. */
+  addedAt: string;
+  /** ISO timestamp of the last persisted change to this row. */
+  updatedAt: string;
+}
+
+/** Who authored a conversation entry. */
+export type MessageRole = "user" | "agent" | "activity" | "system";
+
+/** One entry in a PR's conversation thread or activity feed. */
+export interface ConversationMessage {
+  /** Database row id; increases with insertion order. */
+  id: number;
+  /** Key of the PR the message belongs to. */
+  prKey: string;
+  /** Author category, which controls rendering. */
+  role: MessageRole;
+  /** Markdown body. Agent messages may contain `reviewbuddy-*` directive blocks. */
+  body: string;
+  /** ISO timestamp of creation. */
+  createdAt: string;
+}
+
+/** Review state of an agent-proposed configuration change. */
+export type ProposalStatus = "pending" | "approved" | "rejected";
+
+/** Config keys an agent may propose to change; anything else is rejected at parse time. */
+export type ProposableConfigKey = "default_repo" | "personal_code_paths" | "poll_interval_seconds";
+
+/** An agent-proposed configuration change awaiting the user's decision. */
+export interface ConfigProposal {
+  /** Database row id. */
+  id: number;
+  /** PR conversation the proposal came from, or empty when not PR-specific. */
+  prKey: string;
+  /** TOML key to change. */
+  key: ProposableConfigKey;
+  /** Proposed new value; a string list for `personal_code_paths`, a number or string otherwise. */
+  value: string | number | string[];
+  /** Agent's explanation for the change. */
+  reason: string;
+  /** Current decision state. */
+  status: ProposalStatus;
+  /** ISO timestamp of creation. */
+  createdAt: string;
+}
+
+/** Whether the agent is working on a PR's conversation. */
+export interface AgentActivity {
+  /** True while a turn is in flight. */
+  running: boolean;
+  /** True when new GitHub activity is waiting for a follow-up turn. */
+  pendingFollowUp: boolean;
+  /** Number of user messages queued behind the running turn. */
+  queuedMessages: number;
+}
+
+/** User-facing subset of the configuration shown in the renderer. */
+export interface ConfigView {
+  /** Repository used for bare PR numbers, or empty when unset. */
+  defaultRepo: string;
+  /** Theme preference. */
+  theme: ThemePreference;
+  /** Saved queue column width in CSS pixels, before clamping to the window. */
+  listWidth: number;
+  /** Seconds between GitHub polls. */
+  pollIntervalSeconds: number;
+  /** Paths the user owns or cares about, used as triage context. */
+  personalCodePaths: string[];
+  /** Agent implementation in use. */
+  agentKind: "codex" | "fake";
+  /** Absolute path of the TOML config file. */
+  configPath: string;
+  /** Absolute path of the SQLite state database. */
+  databasePath: string;
+  /** Why the config file is unreadable (changes cannot be saved), or empty when it is fine. */
+  configError: string;
+}
+
+/** Everything the renderer needs to draw the queue. */
+export interface AppSnapshot {
+  /** All tracked PRs, sorted by section then position. */
+  prs: TrackedPr[];
+  /** Pending config proposals. */
+  proposals: ConfigProposal[];
+  /** Agent activity keyed by PR key; missing keys are idle. */
+  activity: Record<string, AgentActivity>;
+  /** Current configuration. */
+  config: ConfigView;
+  /** True when running with seeded demo data and fake integrations. */
+  demo: boolean;
+}
+
+/** Result of a request that writes the config file. */
+export type SaveResult = { ok: true } | { ok: false; error: string };
+
+/** Result of an add-PR request. */
+export type AddPrResult = { ok: true; key: string } | { ok: false; error: string };

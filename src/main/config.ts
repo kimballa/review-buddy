@@ -1,0 +1,276 @@
+// Loads, validates, and writes the hand-editable ReviewBuddy TOML preferences file.
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { parse, stringify } from "smol-toml";
+import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
+import { toThemePreference } from "../shared/theme";
+import type { ProposableConfigKey, ThemePreference } from "../shared/types";
+
+/** Codex sandbox modes accepted in `[agent] sandbox_mode`. */
+export type AgentSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
+
+/** Agent settings from the `[agent]` table. */
+export interface AgentConfig {
+  /** `codex` uses the Codex SDK; `fake` uses canned replies (useful without credentials). */
+  kind: "codex" | "fake";
+  /** Codex model override; empty uses the Codex CLI default. */
+  model: string;
+  /** Codex reasoning effort override; empty uses the Codex CLI default. */
+  reasoningEffort: string;
+  /** Local checkout the agent runs in (enables the reinvention check); empty uses the data dir. */
+  workingDirectory: string;
+  /** Codex sandbox mode for agent turns; `read-only` unless the user opts in to more. */
+  sandboxMode: AgentSandboxMode;
+  /** Opt-in network access for agent commands (e.g. `gh`); honored by Codex in `workspace-write`. */
+  networkAccess: boolean;
+  /** Token passed to Codex as `GH_TOKEN` when non-empty; intended to be a read-only fine-grained token. */
+  githubToken: string;
+}
+
+/** Parsed preferences with defaults applied. */
+export interface AppConfig {
+  /** `owner/name` used when a bare PR number is added; empty when unset. */
+  defaultRepo: string;
+  /** Theme preference. */
+  theme: ThemePreference;
+  /** Saved queue column width in CSS pixels; the window clamps it further when drawn. */
+  listWidth: number;
+  /** Seconds between polls of each active PR; at least 15. */
+  pollIntervalSeconds: number;
+  /** Paths the reviewer owns or cares about, given to the triage prompt as context. */
+  personalCodePaths: string[];
+  /** GitHub login whose review threads are tracked; empty means "whoever `gh` is signed in as". */
+  reviewerLogin: string;
+  /** Agent settings. */
+  agent: AgentConfig;
+}
+
+const DEFAULT_POLL_SECONDS: number = 90;
+
+/**
+ * Returns the configuration used when no file exists.
+ *
+ * @returns Default configuration.
+ */
+export function defaultConfig(): AppConfig {
+  return {
+    defaultRepo: "",
+    theme: "system",
+    listWidth: DEFAULT_LIST_WIDTH,
+    pollIntervalSeconds: DEFAULT_POLL_SECONDS,
+    personalCodePaths: [],
+    reviewerLogin: "",
+    agent: {
+      kind: "codex",
+      model: "",
+      reasoningEffort: "",
+      workingDirectory: "",
+      sandboxMode: "read-only",
+      networkAccess: false,
+      githubToken: "",
+    },
+  };
+}
+
+function str(value: unknown, fallback: string): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function table(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/**
+ * Parses TOML text into a configuration, falling back to defaults for missing or invalid keys.
+ *
+ * @param text TOML document.
+ * @returns The configuration.
+ * @throws Error when the text is not valid TOML.
+ */
+export function parseConfig(text: string): AppConfig {
+  const data: Record<string, unknown> = parse(text) as Record<string, unknown>;
+  const defaults: AppConfig = defaultConfig();
+  const agent: Record<string, unknown> = table(data.agent);
+  const poll: unknown = data.poll_interval_seconds;
+  const paths: unknown = data.personal_code_paths;
+  const sandbox: unknown = agent.sandbox_mode;
+  const listWidth: unknown = data.list_width;
+  return {
+    defaultRepo: str(data.default_repo, defaults.defaultRepo),
+    theme: toThemePreference(data.theme),
+    listWidth:
+      typeof listWidth === "number" && Number.isFinite(listWidth)
+        ? Math.max(MIN_LIST_WIDTH, Math.round(listWidth))
+        : DEFAULT_LIST_WIDTH,
+    pollIntervalSeconds:
+      typeof poll === "number" && Number.isFinite(poll)
+        ? Math.max(15, Math.round(poll))
+        : DEFAULT_POLL_SECONDS,
+    personalCodePaths: Array.isArray(paths)
+      ? paths.filter((item: unknown): item is string => typeof item === "string")
+      : [],
+    reviewerLogin: str(data.reviewer_login, defaults.reviewerLogin),
+    agent: {
+      kind: agent.kind === "fake" ? "fake" : "codex",
+      model: str(agent.model, ""),
+      reasoningEffort: str(agent.reasoning_effort, ""),
+      workingDirectory: str(agent.working_directory, ""),
+      sandboxMode: sandbox === "workspace-write" || sandbox === "danger-full-access" ? sandbox : "read-only",
+      networkAccess: agent.network_access === true,
+      githubToken: str(agent.github_token, ""),
+    },
+  };
+}
+
+function tomlValue(value: string | number | string[]): string {
+  return stringify({ v: value }).replace(/^v = /, "").trim();
+}
+
+/**
+ * Renders a configuration as a commented TOML document.
+ *
+ * Key documentation comments are regenerated on every write; comments the user added by hand
+ * are not preserved.
+ *
+ * @param config Configuration to write.
+ * @returns TOML text that `parseConfig` reads back to an equal configuration.
+ */
+export function renderConfig(config: AppConfig): string {
+  return `# ReviewBuddy preferences. Hand-editable; ReviewBuddy rewrites this file when you change
+# the theme or queue width in the app or approve an agent config proposal.
+
+# Repository used when you add a bare PR number, e.g. "kimballa/review-buddy".
+default_repo = ${tomlValue(config.defaultRepo)}
+
+# "system" follows the OS appearance; "light" or "dark" force a theme.
+theme = ${tomlValue(config.theme)}
+
+# Queue column width in pixels (minimum 220; at most 40% of the window). Drag the divider to change it.
+list_width = ${config.listWidth}
+
+# Seconds between GitHub polls of each PR in an active section (minimum 15).
+poll_interval_seconds = ${config.pollIntervalSeconds}
+
+# Paths you own or care about; the triage prompt uses them to judge what needs your eyes.
+personal_code_paths = ${tomlValue(config.personalCodePaths)}
+
+# GitHub login whose review threads are counted; empty uses the account gh is signed in as.
+reviewer_login = ${tomlValue(config.reviewerLogin)}
+
+[agent]
+# "codex" (Codex SDK, uses your ~/.codex login) or "fake" (canned replies, no credentials).
+kind = ${tomlValue(config.agent.kind)}
+# Optional Codex overrides; empty strings use your Codex CLI defaults.
+model = ${tomlValue(config.agent.model)}
+reasoning_effort = ${tomlValue(config.agent.reasoningEffort)}
+# Local checkout the agent works in (enables the "reimplements something existing" check).
+working_directory = ${tomlValue(config.agent.workingDirectory)}
+# Codex sandbox: "read-only" (default), "workspace-write", or "danger-full-access".
+# ReviewBuddy fetches patches itself, so the agent needs neither writes nor network by default.
+sandbox_mode = ${tomlValue(config.agent.sandboxMode)}
+# Opt in to network for agent commands such as gh (takes effect with "workspace-write").
+# PR text can carry prompt injection; see the README before enabling.
+network_access = ${config.agent.networkAccess}
+# Optional GH_TOKEN for the agent instead of your own gh login. Use a read-only fine-grained token.
+github_token = ${tomlValue(config.agent.githubToken)}
+`;
+}
+
+/**
+ * Returns a copy of the configuration with one agent-proposable key changed.
+ *
+ * @param config Current configuration; not mutated.
+ * @param key Key to change.
+ * @param value New value, already validated for the key by the directive parser.
+ * @returns Updated configuration.
+ */
+export function applyConfigChange(
+  config: AppConfig,
+  key: ProposableConfigKey,
+  value: string | number | string[],
+): AppConfig {
+  switch (key) {
+    case "default_repo":
+      return { ...config, defaultRepo: String(value) };
+    case "poll_interval_seconds":
+      return { ...config, pollIntervalSeconds: Math.max(15, Number(value)) };
+    case "personal_code_paths":
+      return { ...config, personalCodePaths: Array.isArray(value) ? [...value] : [String(value)] };
+  }
+}
+
+/** Reads and writes the config file at a fixed path. */
+export class ConfigFile {
+  /** Absolute path of the TOML file. */
+  readonly path: string;
+  /** Why the file could not be parsed at the last read, or empty when it was valid or absent. */
+  loadError: string = "";
+
+  /**
+   * Creates a handle for a config file.
+   *
+   * @param path Absolute path of the TOML file; its directory is created on first write.
+   */
+  constructor(path: string) {
+    this.path = path;
+  }
+
+  /**
+   * Loads the configuration, writing a commented default file when none exists.
+   *
+   * @returns The configuration; defaults (with `loadError` set) when the file is invalid TOML.
+   */
+  load(): AppConfig {
+    if (!existsSync(this.path)) {
+      const config: AppConfig = defaultConfig();
+      this.save(config);
+      return config;
+    }
+    try {
+      return this.read();
+    } catch (error: unknown) {
+      console.error(`ReviewBuddy: ignoring invalid config ${this.path}:`, error);
+      return defaultConfig();
+    }
+  }
+
+  private read(): AppConfig {
+    try {
+      const config: AppConfig = parseConfig(readFileSync(this.path, "utf8"));
+      this.loadError = "";
+      return config;
+    } catch (error: unknown) {
+      const reason: string = error instanceof Error ? error.message : String(error);
+      this.loadError = `${this.path} is not valid TOML; fix it before ReviewBuddy can save changes. ${reason}`;
+      throw new Error(this.loadError, { cause: error });
+    }
+  }
+
+  /**
+   * Re-reads the file, applies a change, and writes the result, so hand edits made while the app
+   * runs are kept and only the changed keys differ.
+   *
+   * @param change Returns the updated configuration given the freshly read one.
+   * @returns The configuration that was written.
+   * @throws Error when the file exists but is not valid TOML; the file is left untouched.
+   */
+  update(change: (fresh: AppConfig) => AppConfig): AppConfig {
+    const fresh: AppConfig = existsSync(this.path) ? this.read() : defaultConfig();
+    const next: AppConfig = change(fresh);
+    this.save(next);
+    return next;
+  }
+
+  /**
+   * Writes the configuration as a whole; prefer `update` for changes to an existing file.
+   *
+   * @param config Configuration to persist.
+   */
+  save(config: AppConfig): void {
+    mkdirSync(dirname(this.path), { recursive: true });
+    writeFileSync(this.path, renderConfig(config), "utf8");
+  }
+}

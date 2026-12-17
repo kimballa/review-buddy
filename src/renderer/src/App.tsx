@@ -1,0 +1,274 @@
+// Root React component: top bar with filters and settings, the queue list, and the conversation pane.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, ReactElement } from "react";
+import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth } from "../../shared/layout";
+import { SECTION_IDS } from "../../shared/types";
+import type {
+  AppSnapshot,
+  ConversationMessage,
+  PrState,
+  SaveResult,
+  SectionId,
+  ThemePreference,
+  TrackedPr,
+} from "../../shared/types";
+import { AddPrDialog } from "./components/AddPrDialog";
+import { ConversationPane } from "./components/ConversationPane";
+import { PaneDivider } from "./components/PaneDivider";
+import { PrList } from "./components/PrList";
+import { ProposalsDialog } from "./components/ProposalsDialog";
+import { useAppliedTheme } from "./useAppliedTheme";
+
+type StateFilter = "all" | PrState;
+
+/** Messages loaded for one PR, tagged with the PR they belong to. */
+interface Conversation {
+  /** PR key the messages belong to. */
+  key: string;
+  /** Messages oldest first. */
+  messages: ConversationMessage[];
+}
+
+const THEME_OPTIONS: Array<{ value: ThemePreference; label: string }> = [
+  { value: "system", label: "SYS" },
+  { value: "light", label: "LIGHT" },
+  { value: "dark", label: "DARK" },
+];
+
+/**
+ * Renders the whole app and keeps it in sync with main-process change events.
+ *
+ * @returns The app element.
+ */
+export function App(): ReactElement {
+  const [snapshot, setSnapshot] = useState<AppSnapshot | undefined>(undefined);
+  const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
+  const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [] });
+  const [stateFilter, setStateFilter] = useState<StateFilter>("all");
+  const [repoFilter, setRepoFilter] = useState<string>("all");
+  const [showDone, setShowDone] = useState<boolean>(true);
+  const [adding, setAdding] = useState<boolean>(false);
+  const [showProposals, setShowProposals] = useState<boolean>(false);
+  const [themeOverride, setThemeOverride] = useState<ThemePreference | undefined>(undefined);
+  const [saveError, setSaveError] = useState<string>("");
+  // Width shown while dragging or saving; the saved config value applies when undefined.
+  const [pendingListWidth, setPendingListWidth] = useState<number | undefined>(undefined);
+  const [windowWidth, setWindowWidth] = useState<number>(window.innerWidth);
+  const showSaveResult = useCallback(
+    (result: SaveResult): void => setSaveError(result.ok ? "" : result.error),
+    [],
+  );
+
+  useAppliedTheme(themeOverride ?? snapshot?.config.theme ?? "system");
+
+  // The explicit selection, or the first active PR once data arrives.
+  const effectiveKey: string | undefined =
+    selectedKey ?? (snapshot?.prs.find((pr) => pr.section !== "done") ?? snapshot?.prs[0])?.key;
+  const selectedRef = useRef<string | undefined>(undefined);
+
+  const loadMessages = useCallback((key: string | undefined): void => {
+    if (key) void window.reviewBuddy.getMessages(key).then((messages) => setConversation({ key, messages }));
+  }, []);
+
+  useEffect(() => {
+    const load = (): void => {
+      void window.reviewBuddy.getSnapshot().then(setSnapshot);
+      loadMessages(selectedRef.current);
+    };
+    load();
+    const offChanged = window.reviewBuddy.onChanged(load);
+    const offTheme = window.reviewBuddy.onThemeOverride(setThemeOverride);
+    return () => {
+      offChanged();
+      offTheme();
+    };
+  }, [loadMessages]);
+
+  useEffect(() => {
+    const onResize = (): void => setWindowWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    selectedRef.current = effectiveKey;
+    loadMessages(effectiveKey);
+  }, [effectiveKey, loadMessages]);
+
+  const repos: string[] = useMemo(
+    () => [...new Set((snapshot?.prs ?? []).map((pr) => pr.repo))].sort(),
+    [snapshot],
+  );
+  const visible: TrackedPr[] = useMemo(
+    () =>
+      (snapshot?.prs ?? []).filter(
+        (pr) =>
+          (stateFilter === "all" || pr.state === stateFilter) &&
+          (repoFilter === "all" || pr.repo === repoFilter),
+      ),
+    [snapshot, stateFilter, repoFilter],
+  );
+  const sectionSizes: Record<SectionId, number> = useMemo(() => {
+    const sizes = Object.fromEntries(SECTION_IDS.map((section) => [section, 0])) as Record<SectionId, number>;
+    for (const pr of snapshot?.prs ?? []) sizes[pr.section] += 1;
+    return sizes;
+  }, [snapshot]);
+
+  if (!snapshot) return <div className="app" />;
+  const selected: TrackedPr | undefined = snapshot.prs.find((pr) => pr.key === effectiveKey);
+  const messages: ConversationMessage[] = conversation.key === effectiveKey ? conversation.messages : [];
+  const agentName: string = snapshot.config.agentKind === "codex" ? "Codex" : "FakeAgent";
+  const listWidth: number = clampListWidth(pendingListWidth ?? snapshot.config.listWidth, windowWidth);
+
+  function commitListWidth(width: number): void {
+    const clamped: number = clampListWidth(width, windowWidth);
+    setPendingListWidth(clamped);
+    void window.reviewBuddy.setListWidth(clamped).then((result: SaveResult) => {
+      showSaveResult(result);
+      if (!result.ok) setPendingListWidth(undefined);
+    });
+  }
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <span className="logo">
+          Review<span className="slash">{"//"}</span>Buddy
+        </span>
+        {snapshot.demo && <span className="demo-chip">DEMO</span>}
+        <button
+          className="btn primary icon"
+          title="Add a PR"
+          aria-label="Add a PR"
+          onClick={() => setAdding(true)}
+        >
+          +
+        </button>
+        <select
+          className="select"
+          aria-label="Filter by state"
+          value={stateFilter}
+          onChange={(event) => setStateFilter(event.target.value as StateFilter)}
+        >
+          <option value="all">state: all</option>
+          <option value="open">open</option>
+          <option value="draft">draft</option>
+          <option value="merged">merged</option>
+          <option value="closed">closed</option>
+        </select>
+        <select
+          className="select"
+          aria-label="Filter by repository"
+          value={repoFilter}
+          onChange={(event) => setRepoFilter(event.target.value)}
+        >
+          <option value="all">repo: all</option>
+          {repos.map((repo) => (
+            <option key={repo} value={repo}>
+              {repo}
+            </option>
+          ))}
+        </select>
+        <label className="toggle">
+          <input type="checkbox" checked={showDone} onChange={(event) => setShowDone(event.target.checked)} />
+          show done
+        </label>
+        <span className="spacer" />
+        <button className="btn" onClick={() => setShowProposals(true)} title="Agent config proposals">
+          ⚙ Proposals
+          {snapshot.proposals.length > 0 && <span className="badge-count">{snapshot.proposals.length}</span>}
+        </button>
+        <button
+          className="btn icon"
+          title={`Settings: open ${snapshot.config.configPath}`}
+          aria-label="Settings: open the config file"
+          onClick={() => void window.reviewBuddy.openConfigFile()}
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinejoin="round"
+              d="M10.3 2.5h3.4l.5 2.6 1.9.8 2.2-1.5 2.4 2.4-1.5 2.2.8 1.9 2.6.5v3.4l-2.6.5-.8 1.9 1.5 2.2-2.4 2.4-2.2-1.5-1.9.8-.5 2.6h-3.4l-.5-2.6-1.9-.8-2.2 1.5-2.4-2.4 1.5-2.2-.8-1.9-2.6-.5v-3.4l2.6-.5.8-1.9-1.5-2.2 2.4-2.4 2.2 1.5 1.9-.8z"
+            />
+            <circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" strokeWidth="1.8" />
+          </svg>
+        </button>
+        <div className="segmented" role="group" aria-label="Theme">
+          {THEME_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              aria-pressed={snapshot.config.theme === option.value}
+              onClick={() => {
+                setThemeOverride(undefined);
+                void window.reviewBuddy.setTheme(option.value).then(showSaveResult);
+              }}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      </header>
+      {(saveError || snapshot.config.configError) && (
+        <div className="banner" role="alert">
+          <span>⚠ {saveError || snapshot.config.configError}</span>
+          {saveError && (
+            <button className="btn icon" aria-label="Dismiss" onClick={() => setSaveError("")}>
+              ×
+            </button>
+          )}
+        </div>
+      )}
+      <div className="main" style={{ "--list-width": `${listWidth}px` } as CSSProperties}>
+        <PrList
+          prs={visible}
+          sectionSizes={sectionSizes}
+          selectedKey={effectiveKey}
+          activity={snapshot.activity}
+          showDone={showDone}
+          onSelect={setSelectedKey}
+          onMove={(key, section, index) => void window.reviewBuddy.movePr(key, section, index)}
+        />
+        <PaneDivider
+          width={listWidth}
+          min={MIN_LIST_WIDTH}
+          max={clampListWidth(Infinity, windowWidth)}
+          defaultWidth={DEFAULT_LIST_WIDTH}
+          onResize={setPendingListWidth}
+          onCommit={commitListWidth}
+        />
+        {selected ? (
+          <ConversationPane
+            pr={selected}
+            messages={messages}
+            activity={snapshot.activity[selected.key]}
+            agentName={agentName}
+          />
+        ) : (
+          <div className="empty-state">
+            <div className="big">NO SIGNAL</div>
+            <div>Press + to track a pull request.</div>
+          </div>
+        )}
+      </div>
+      {adding && (
+        <AddPrDialog
+          defaultRepo={snapshot.config.defaultRepo}
+          onClose={(key) => {
+            setAdding(false);
+            if (key) setSelectedKey(key);
+          }}
+        />
+      )}
+      {showProposals && (
+        <ProposalsDialog
+          proposals={snapshot.proposals}
+          onClose={() => setShowProposals(false)}
+          onResult={showSaveResult}
+        />
+      )}
+    </div>
+  );
+}

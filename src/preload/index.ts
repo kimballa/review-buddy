@@ -1,0 +1,36 @@
+// Preload bridge exposing the typed ReviewBuddy IPC API to the sandboxed renderer.
+
+import { contextBridge, ipcRenderer } from "electron";
+import type { IpcRendererEvent } from "electron";
+import { IPC } from "../shared/api";
+import type { ChangeEvent, ReviewBuddyApi } from "../shared/api";
+import type { ThemePreference } from "../shared/types";
+
+const api: ReviewBuddyApi = {
+  getSnapshot: () => ipcRenderer.invoke(IPC.getSnapshot),
+  addPr: (input) => ipcRenderer.invoke(IPC.addPr, input),
+  movePr: (key, toSection, toIndex) => ipcRenderer.invoke(IPC.movePr, key, toSection, toIndex),
+  getMessages: (key) => ipcRenderer.invoke(IPC.getMessages, key),
+  getPrFiles: (key) => ipcRenderer.invoke(IPC.getPrFiles, key),
+  addUserTag: (key, tag) => ipcRenderer.invoke(IPC.addUserTag, key, tag),
+  removeUserTag: (key, tag) => ipcRenderer.invoke(IPC.removeUserTag, key, tag),
+  sendMessage: (key, text) => ipcRenderer.invoke(IPC.sendMessage, key, text),
+  setTheme: (theme) => ipcRenderer.invoke(IPC.setTheme, theme),
+  setListWidth: (width) => ipcRenderer.invoke(IPC.setListWidth, width),
+  decideProposal: (id, approve) => ipcRenderer.invoke(IPC.decideProposal, id, approve),
+  openExternal: (url) => ipcRenderer.invoke(IPC.openExternal, url),
+  openConfigFile: () => ipcRenderer.invoke(IPC.openConfigFile),
+  refreshPr: (key) => ipcRenderer.invoke(IPC.refreshPr, key),
+  onChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, change: ChangeEvent): void => listener(change);
+    ipcRenderer.on(IPC.changed, handler);
+    return () => ipcRenderer.removeListener(IPC.changed, handler);
+  },
+  onThemeOverride: (listener) => {
+    const handler = (_event: IpcRendererEvent, theme: ThemePreference): void => listener(theme);
+    ipcRenderer.on(IPC.themeOverride, handler);
+    return () => ipcRenderer.removeListener(IPC.themeOverride, handler);
+  },
+};
+
+contextBridge.exposeInMainWorld("reviewBuddy", api);

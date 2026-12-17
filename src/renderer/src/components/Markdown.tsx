@@ -1,0 +1,159 @@
+// Markdown renderer for agent output: GFM, shiki-highlighted code, and inline directive cards.
+
+import { useEffect, useMemo, useState } from "react";
+import type { ReactElement, ReactNode } from "react";
+import ReactMarkdown from "react-markdown";
+import type { Components, Options } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { resolveCodeRef } from "../../../shared/codeRefs";
+import type { PrFileIndex } from "../../../shared/codeRefs";
+import {
+  CLASSIFICATION_LANG,
+  PROPOSAL_LANG,
+  parseClassification,
+  parseProposal,
+} from "../../../shared/directives";
+import { SECTION_TITLES } from "../../../shared/types";
+import { highlight } from "../highlighter";
+import { CODE_REF_CLASS, remarkCodeRefs } from "../../../shared/remarkCodeRefs";
+
+/** Props for a highlighted code block. */
+interface CodeBlockProps {
+  /** Source code. */
+  code: string;
+  /** Fence language. */
+  lang: string;
+}
+
+/** Code block that renders plain text immediately and swaps in shiki HTML when ready. */
+function CodeBlock({ code, lang }: CodeBlockProps): ReactElement {
+  const [html, setHtml] = useState<string>("");
+  useEffect(() => {
+    let live: boolean = true;
+    void highlight(code, lang).then((result: string) => {
+      if (live) setHtml(result);
+    });
+    return () => {
+      live = false;
+    };
+  }, [code, lang]);
+  if (!html) {
+    return (
+      <pre>
+        <code>{code}</code>
+      </pre>
+    );
+  }
+  // Shiki escapes the source text, so its HTML is safe to inject.
+  return <div className="code-block" dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+type PluggableList = NonNullable<Options["remarkPlugins"]>;
+type Pluggable = PluggableList[number];
+
+/** Inline card summarizing a classification or config-proposal directive. */
+function DirectiveCard({ lang, body }: { lang: string; body: string }): ReactElement | null {
+  if (lang === CLASSIFICATION_LANG) {
+    const directive = parseClassification(body);
+    if (!directive) return null;
+    return (
+      <div className="card">
+        <div className="card-title">⟐ Classified → {SECTION_TITLES[directive.section]}</div>
+        {directive.tag && <span className="chip">{directive.tag}</span>} {directive.reason}
+      </div>
+    );
+  }
+  const proposal = parseProposal(body);
+  if (!proposal) return null;
+  return (
+    <div className="card proposal">
+      <div className="card-title">⚙ Config proposal · {proposal.key}</div>
+      <div className="mono">{JSON.stringify(proposal.value)}</div>
+      <div>{proposal.reason} Review it in the proposals queue.</div>
+    </div>
+  );
+}
+
+function textOf(children: ReactNode): string {
+  if (typeof children === "string") return children;
+  if (Array.isArray(children)) return children.map(textOf).join("");
+  return "";
+}
+
+const components: Components = {
+  pre: ({ children }) => <>{children}</>,
+  code: ({ className, children }) => {
+    const lang: string | undefined = /language-([\w-]+)/.exec(className ?? "")?.[1];
+    const code: string = textOf(children).replace(/\n$/, "");
+    if (!lang && !code.includes("\n")) return <code>{children}</code>;
+    if (lang === CLASSIFICATION_LANG || lang === PROPOSAL_LANG) {
+      return <DirectiveCard lang={lang} body={code} />;
+    }
+    return <CodeBlock code={code} lang={lang ?? "text"} />;
+  },
+  // Agent output never loads images: remote URLs could leak data, so show the alt text instead.
+  img: ({ alt }) => <span className="mono">[image{alt ? `: ${alt}` : ""}]</span>,
+  // Links open in the default browser (the main process accepts only https://github.com URLs).
+  a: ({ href, children, className, title, "aria-label": label }) => (
+    <a
+      href={href}
+      className={className}
+      title={title}
+      aria-label={label}
+      onClick={(event) => {
+        event.preventDefault();
+        if (href) void window.reviewBuddy.openExternal(href);
+      }}
+    >
+      {children}
+      {className?.split(" ").includes(CODE_REF_CLASS) && <ExternalLinkIcon />}
+    </a>
+  ),
+};
+
+/** Square-with-outward-arrow icon marking a link that opens GitHub. */
+function ExternalLinkIcon(): ReactElement {
+  return (
+    <svg className="ext-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+      <path
+        d="M9.5 2.5h4v4M13.5 2.5 8 8M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/** Props for the markdown renderer. */
+export interface MarkdownProps {
+  /** Markdown source. */
+  source: string;
+  /** The PR's changed files; when given, code references such as `service.py:38` link to GitHub. */
+  fileIndex?: PrFileIndex | null;
+}
+
+/**
+ * Renders markdown with GitHub-flavored extensions, highlighted code, and directive cards.
+ *
+ * @param props Markdown source and optional file index for code-reference links.
+ * @returns Rendered markdown.
+ */
+export function Markdown({ source, fileIndex }: MarkdownProps): ReactElement {
+  const plugins: PluggableList = useMemo(
+    () =>
+      fileIndex
+        ? [remarkGfm, remarkCodeRefs((ref) => resolveCodeRef(ref, fileIndex)) as unknown as Pluggable]
+        : [remarkGfm],
+    [fileIndex],
+  );
+  return (
+    <div className="md">
+      <ReactMarkdown remarkPlugins={plugins} components={components}>
+        {source}
+      </ReactMarkdown>
+    </div>
+  );
+}

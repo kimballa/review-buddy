@@ -1,0 +1,20 @@
+<!-- Output contract: structured blocks ReviewBuddy parses out of agent replies. -->
+
+## Output contract
+
+ReviewBuddy reads two kinds of fenced blocks from your replies. Each block contains one JSON object.
+
+Classification (sections: `untriaged`, `needsReview`, `quickGlance`, `waitingOnAuthor`; only the
+reviewer moves PRs to Done):
+
+```reviewbuddy-classification
+{"section": "needsReview", "tag": "Schema or API endpoints", "reason": "Adds a column and an endpoint.", "summary": "One to three sentences on what the PR does."}
+```
+
+Config proposal (optional; only when you notice a preference worth saving). Allowed keys:
+`personal_code_paths` (list of strings, the full new list), `default_repo` (`owner/name`),
+`poll_interval_seconds` (number ≥ 15). The reviewer approves or rejects each proposal.
+
+```reviewbuddy-config-proposal
+{"key": "personal_code_paths", "value": ["src/orders/"], "reason": "Why this helps."}
+```

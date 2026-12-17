@@ -1,0 +1,144 @@
+// Finds code references such as `service.py:38` in agent text and resolves them to GitHub URLs.
+
+/** Inclusive range of new-side line numbers. */
+export interface LineRange {
+  /** First line. */
+  start: number;
+  /** Last line; at least `start`. */
+  end: number;
+}
+
+/** A file changed by a PR, with what code-reference links need. */
+export interface PrFile {
+  /** Repository-relative path on the PR's head. */
+  path: string;
+  /** GitHub's diff anchor for the file: `diff-` plus the SHA-256 hex digest of `path`. */
+  anchor: string;
+  /** True when the PR deletes the file, so it has no head-side lines to link. */
+  removed: boolean;
+  /** New-side line ranges covered by the file's diff hunks; empty when GitHub omits the patch. */
+  hunks: LineRange[];
+}
+
+/** Changed files of one PR at one head commit. */
+export interface PrFileIndex {
+  /** `owner/name`. */
+  repo: string;
+  /** PR number. */
+  number: number;
+  /** Head commit the file list describes; used for blob links. */
+  headSha: string;
+  /** Changed files. */
+  files: PrFile[];
+}
+
+/** A code reference found in text. */
+export interface CodeRef {
+  /** Offset of the reference in the searched text. */
+  index: number;
+  /** Matched text, e.g. `src/foo.ts:120-135`. */
+  text: string;
+  /** Path as written; may be a suffix of the repository path. */
+  path: string;
+  /** Referenced line, or the first line of a range. */
+  line: number;
+  /** Last line of a range, when one was given and is after `line`. */
+  endLine: number | undefined;
+}
+
+/** A resolved code reference. */
+export interface CodeRefLink {
+  /** https://github.com URL of the referenced line. */
+  url: string;
+  /** Accessible label, e.g. "Open service.py line 38 on GitHub". */
+  label: string;
+}
+
+// A path with a letter-led extension, then `:N`, `:N-M`, `#LN`, or `#LN-LM`. The lookbehind keeps
+// matches from starting inside URLs or longer words.
+const CODE_REF: RegExp =
+  /(?<![\w./-])((?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]*)(?::(\d+)(?:-(\d+))?|#L(\d+)(?:-L(\d+))?)(?!\w)/g;
+
+/**
+ * Finds code references in text.
+ *
+ * @param text Text to search.
+ * @returns References in order of appearance; line numbers are at least 1.
+ */
+export function findCodeRefs(text: string): CodeRef[] {
+  const refs: CodeRef[] = [];
+  for (const match of text.matchAll(CODE_REF)) {
+    const line: number = Number(match[2] ?? match[4]);
+    const end: number = Number(match[3] ?? match[5] ?? 0);
+    if (line < 1) continue;
+    refs.push({
+      index: match.index,
+      text: match[0],
+      path: match[1],
+      line,
+      endLine: end > line ? end : undefined,
+    });
+  }
+  return refs;
+}
+
+/**
+ * Lists the new-side line ranges of a unified-diff patch's hunks.
+ *
+ * @param patch Patch text containing `@@ -a,b +c,d @@` hunk headers.
+ * @returns Non-empty ranges in patch order.
+ */
+export function hunkRanges(patch: string): LineRange[] {
+  const ranges: LineRange[] = [];
+  for (const match of patch.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const start: number = Number(match[1]);
+    const count: number = match[2] === undefined ? 1 : Number(match[2]);
+    if (count > 0) ranges.push({ start, end: start + count - 1 });
+  }
+  return ranges;
+}
+
+function findFile(path: string, files: PrFile[]): PrFile | undefined {
+  const wanted: string = path.replace(/^\.?\//, "");
+  const exact: PrFile | undefined = files.find((file: PrFile) => file.path === wanted);
+  if (exact) return exact;
+  const suffixed: PrFile[] = files.filter((file: PrFile) => file.path.endsWith(`/${wanted}`));
+  return suffixed.length === 1 ? suffixed[0] : undefined;
+}
+
+function encodePath(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/");
+}
+
+/**
+ * Resolves a code reference against a PR's changed files.
+ *
+ * The path matches a changed file exactly, or else as a unique `/`-separated suffix. Lines inside
+ * a diff hunk link to the PR's Files view; other lines link to the file at the head commit.
+ *
+ * @param ref Reference from {@link findCodeRefs}.
+ * @param index The PR's changed files.
+ * @returns The link, or undefined when the path matches no file, several files, or a deleted file.
+ */
+export function resolveCodeRef(ref: CodeRef, index: PrFileIndex): CodeRefLink | undefined {
+  const file: PrFile | undefined = findFile(ref.path, index.files);
+  if (!file || file.removed) return undefined;
+  const lines: string = ref.endLine ? `lines ${ref.line}–${ref.endLine}` : `line ${ref.line}`;
+  const label: string = `Open ${ref.path} ${lines} on GitHub`;
+  const hunk: LineRange | undefined = file.hunks.find(
+    (range: LineRange) => ref.line >= range.start && ref.line <= range.end,
+  );
+  if (hunk) {
+    // A range anchor only works when both ends are rendered, so require the same hunk.
+    const end: string = ref.endLine && ref.endLine <= hunk.end ? `-R${ref.endLine}` : "";
+    return {
+      url: `https://github.com/${index.repo}/pull/${index.number}/files#${file.anchor}R${ref.line}${end}`,
+      label,
+    };
+  }
+  const end: string = ref.endLine ? `-L${ref.endLine}` : "";
+  return {
+    url: `https://github.com/${index.repo}/blob/${index.headSha}/${encodePath(file.path)}#L${ref.line}${end}`,
+    label,
+  };
+}

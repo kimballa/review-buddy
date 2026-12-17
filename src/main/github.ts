@@ -1,0 +1,387 @@
+// GitHub access through the `gh` CLI: PR snapshots (state, CI, review threads) and patches.
+
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { rollUpCi } from "../shared/ciStatus";
+import type { CheckContext, CiRollup } from "../shared/ciStatus";
+import type { PrRef, PrState } from "../shared/types";
+
+/** Longest PR description, in characters, kept from GitHub. */
+export const MAX_BODY_CHARS: number = 8_000;
+/** Longest single review comment, in characters, kept from GitHub. */
+export const MAX_COMMENT_CHARS: number = 2_000;
+/** Most comments fetched per review thread. */
+export const MAX_THREAD_COMMENTS: number = 20;
+
+/** One comment in a review thread. */
+export interface ThreadComment {
+  /** Comment author login. */
+  author: string;
+  /** Markdown text, truncated to `MAX_COMMENT_CHARS`. */
+  body: string;
+}
+
+/** A review thread started by the reviewer, with its text, for agent prompts. */
+export interface ReviewThread {
+  /** File path the thread is on. */
+  path: string;
+  /** Line in the current diff, or null when GitHub has no current line (e.g. outdated). */
+  line: number | null;
+  /** Whether the thread is resolved. */
+  isResolved: boolean;
+  /** Whether later commits changed the commented lines. */
+  isOutdated: boolean;
+  /** Up to `MAX_THREAD_COMMENTS` comments, oldest first. */
+  comments: ThreadComment[];
+}
+
+/** Whether a commit range is a plain increment of PR commits. */
+export interface IncrementCheck {
+  /** True when the older commit is an ancestor of the newer one and the range has no merge commits. */
+  linear: boolean;
+  /** Short explanation when not linear, e.g. "range contains a merge commit". */
+  reason: string;
+}
+
+/** Point-in-time view of a PR used for change detection and agent context. */
+export interface PrSnapshot {
+  /** PR title. */
+  title: string;
+  /** Canonical GitHub URL. */
+  url: string;
+  /** PR author login. */
+  author: string;
+  /** Lifecycle state. */
+  state: PrState;
+  /** Head commit SHA. */
+  headSha: string;
+  /** Login (or name) of the head commit author. */
+  headAuthor: string;
+  /** Rolled-up CI status of the head commit. */
+  ci: CiRollup;
+  /** Rolled-up CI status of the commit requested as the previous head, or null when not requested or not found. */
+  previousHeadCi: CiRollup | null;
+  /** Review threads started by the reviewer. */
+  reviewerThreads: number;
+  /** How many reviewer threads are unresolved. */
+  reviewerThreadsUnresolved: number;
+  /** Total PR conversation comments plus review comments, for new-comment detection. */
+  commentCount: number;
+  /** Files changed. */
+  changedFiles: number;
+  /** Lines added. */
+  additions: number;
+  /** Lines deleted. */
+  deletions: number;
+  /** PR description, truncated to `MAX_BODY_CHARS`. */
+  body: string;
+  /** The reviewer's threads with their comment text. */
+  reviewerThreadDetails: ReviewThread[];
+}
+
+/** A file in a PR's changed-file list. */
+export interface ChangedFile {
+  /** Repository-relative path on the PR's head. */
+  path: string;
+  /** GitHub file status, e.g. `added`, `modified`, `removed`, `renamed`. */
+  status: string;
+  /** The file's unified-diff hunks; empty when GitHub omits them (binary or very large files). */
+  patch: string;
+}
+
+/**
+ * Computes GitHub's PR Files-view anchor for a path.
+ *
+ * @param path Repository-relative file path.
+ * @returns `diff-` followed by the SHA-256 hex digest of the path.
+ */
+export function diffAnchor(path: string): string {
+  return `diff-${createHash("sha256").update(path).digest("hex")}`;
+}
+
+/** GitHub operations ReviewBuddy needs; implemented by `gh` and by a demo fake. */
+export interface GitHubClient {
+  /**
+   * Fetches a PR snapshot.
+   *
+   * @param ref PR reference.
+   * @param reviewerLogin Login whose review threads are counted.
+   * @param previousHeadSha Head last seen with CI running; its rollup is returned as `previousHeadCi`
+   *   so a run that finished before a new push is not lost.
+   */
+  fetchPr(ref: PrRef, reviewerLogin: string, previousHeadSha?: string): Promise<PrSnapshot>;
+  /**
+   * Fetches the full PR patch.
+   *
+   * @param ref PR reference.
+   */
+  fetchDiff(ref: PrRef): Promise<string>;
+  /**
+   * Lists the PR's changed files at its current head.
+   *
+   * @param ref PR reference.
+   */
+  fetchChangedFiles(ref: PrRef): Promise<ChangedFile[]>;
+  /**
+   * Fetches the patch between two commits of the PR's repository.
+   *
+   * @param ref PR reference (for the repository).
+   * @param baseSha Older commit.
+   * @param headSha Newer commit.
+   */
+  fetchCompareDiff(ref: PrRef, baseSha: string, headSha: string): Promise<string>;
+  /**
+   * Checks whether `baseSha..headSha` contains only new PR commits, so its patch is a true increment.
+   *
+   * @param ref PR reference (for the repository).
+   * @param baseSha Previously reviewed commit.
+   * @param headSha Current head commit.
+   * @returns Linear when the head only adds non-merge commits on top of `baseSha`.
+   */
+  checkIncrement(ref: PrRef, baseSha: string, headSha: string): Promise<IncrementCheck>;
+  /** Returns the login `gh` is authenticated as. */
+  viewerLogin(): Promise<string>;
+}
+
+/** Runs `gh` with arguments and resolves with stdout. */
+export type GhRunner = (args: string[]) => Promise<string>;
+
+const CHECK_CONTEXTS: string = `statusCheckRollup { contexts(first: 100) { nodes {
+            __typename
+            ... on CheckRun { name status conclusion }
+            ... on StatusContext { context state }
+          } } }`;
+
+const PR_QUERY: string = `query($owner: String!, $name: String!, $number: Int!, $previousOid: GitObjectID, $hasPrevious: Boolean!) {
+  repository(owner: $owner, name: $name) {
+    previous: object(oid: $previousOid) @include(if: $hasPrevious) { ... on Commit { ${CHECK_CONTEXTS} } }
+    pullRequest(number: $number) {
+      title url state isDraft additions deletions changedFiles body
+      author { login }
+      headRefOid
+      comments { totalCount }
+      reviewThreads(first: 100) {
+        nodes {
+          isResolved isOutdated path line
+          comments(first: ${MAX_THREAD_COMMENTS}) { totalCount nodes { author { login } body } }
+        }
+      }
+      commits(last: 1) {
+        nodes { commit {
+          oid
+          author { name user { login } }
+          ${CHECK_CONTEXTS}
+        } }
+      }
+    }
+  }
+}`;
+
+/** Default runner that executes the `gh` binary on PATH. */
+export const execGh: GhRunner = (args: string[]): Promise<string> =>
+  new Promise((resolve, reject) => {
+    execFile("gh", args, { maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(`gh ${args[0]} failed: ${stderr || error.message}`));
+      else resolve(stdout);
+    });
+  });
+
+type Json = Record<string, unknown>;
+
+function obj(value: unknown): Json {
+  return typeof value === "object" && value !== null ? (value as Json) : {};
+}
+
+function nodes(value: unknown): Json[] {
+  const list: unknown = obj(value).nodes;
+  return Array.isArray(list) ? list.map(obj) : [];
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function clip(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max)}… (truncated)`;
+}
+
+function checkContexts(commit: Json): CheckContext[] {
+  return nodes(obj(commit.statusCheckRollup).contexts).map((node: Json): CheckContext =>
+    node.__typename === "StatusContext"
+      ? { kind: "StatusContext", name: text(node.context), state: text(node.state) }
+      : {
+          kind: "CheckRun",
+          name: text(node.name),
+          status: text(node.status),
+          conclusion: typeof node.conclusion === "string" ? node.conclusion : null,
+        },
+  );
+}
+
+/**
+ * Converts the GraphQL PR query response into a snapshot.
+ *
+ * @param response Parsed JSON from `gh api graphql` with `PR_QUERY`.
+ * @param reviewerLogin Login whose threads are counted (case-insensitive).
+ * @returns The snapshot.
+ * @throws Error when the response has no pull request.
+ */
+export function parsePrResponse(response: unknown, reviewerLogin: string): PrSnapshot {
+  const repository: Json = obj(obj(obj(response).data).repository);
+  const pr: Json = obj(repository.pullRequest);
+  if (!pr.url) throw new Error("GitHub returned no pull request (check the number and your gh access).");
+  const rawState: string = text(pr.state);
+  const state: PrState =
+    rawState === "MERGED" ? "merged" : rawState === "CLOSED" ? "closed" : pr.isDraft ? "draft" : "open";
+  const reviewer: string = reviewerLogin.toLowerCase();
+  let reviewerThreads: number = 0;
+  let reviewerThreadsUnresolved: number = 0;
+  let reviewComments: number = 0;
+  const reviewerThreadDetails: ReviewThread[] = [];
+  for (const thread of nodes(pr.reviewThreads)) {
+    const comments: Json = obj(thread.comments);
+    reviewComments += Number(comments.totalCount ?? 0);
+    const starter: string = text(obj(nodes(comments)[0]?.author).login).toLowerCase();
+    if (reviewer !== "" && starter === reviewer) {
+      reviewerThreads += 1;
+      if (!thread.isResolved) reviewerThreadsUnresolved += 1;
+      reviewerThreadDetails.push({
+        path: text(thread.path),
+        line: typeof thread.line === "number" ? thread.line : null,
+        isResolved: thread.isResolved === true,
+        isOutdated: thread.isOutdated === true,
+        comments: nodes(comments).map((comment: Json) => ({
+          author: text(obj(comment.author).login),
+          body: clip(text(comment.body), MAX_COMMENT_CHARS),
+        })),
+      });
+    }
+  }
+  const commit: Json = obj(nodes(pr.commits)[0]?.commit);
+  const commitAuthor: Json = obj(commit.author);
+  return {
+    title: text(pr.title),
+    url: text(pr.url),
+    author: text(obj(pr.author).login),
+    state,
+    headSha: text(pr.headRefOid) || text(commit.oid),
+    headAuthor: text(obj(commitAuthor.user).login) || text(commitAuthor.name),
+    ci: rollUpCi(checkContexts(commit)),
+    previousHeadCi: repository.previous ? rollUpCi(checkContexts(obj(repository.previous))) : null,
+    reviewerThreads,
+    reviewerThreadsUnresolved,
+    commentCount: Number(obj(pr.comments).totalCount ?? 0) + reviewComments,
+    changedFiles: Number(pr.changedFiles ?? 0),
+    additions: Number(pr.additions ?? 0),
+    deletions: Number(pr.deletions ?? 0),
+    body: clip(text(pr.body), MAX_BODY_CHARS),
+    reviewerThreadDetails,
+  };
+}
+
+/** GitHub client backed by the `gh` CLI and its existing authentication. */
+export class GhCliClient implements GitHubClient {
+  private readonly run: GhRunner;
+  private cachedLogin: string = "";
+
+  /**
+   * Creates a client.
+   *
+   * @param run Command runner; tests inject a stub.
+   */
+  constructor(run: GhRunner = execGh) {
+    this.run = run;
+  }
+
+  /** @inheritdoc */
+  async fetchPr(ref: PrRef, reviewerLogin: string, previousHeadSha?: string): Promise<PrSnapshot> {
+    const [owner, name] = ref.repo.split("/");
+    const stdout: string = await this.run([
+      "api",
+      "graphql",
+      "-f",
+      `query=${PR_QUERY}`,
+      // -f keeps owner/name as strings even when they look numeric; -F types the number.
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `name=${name}`,
+      "-F",
+      `number=${ref.number}`,
+      "-F",
+      `hasPrevious=${previousHeadSha ? "true" : "false"}`,
+      ...(previousHeadSha ? ["-f", `previousOid=${previousHeadSha}`] : []),
+    ]);
+    const login: string = reviewerLogin || (await this.viewerLogin());
+    return parsePrResponse(JSON.parse(stdout), login);
+  }
+
+  /** @inheritdoc */
+  fetchDiff(ref: PrRef): Promise<string> {
+    return this.run(["pr", "diff", String(ref.number), "--repo", ref.repo]);
+  }
+
+  /** @inheritdoc */
+  async fetchChangedFiles(ref: PrRef): Promise<ChangedFile[]> {
+    const stdout: string = await this.run([
+      "api",
+      "--paginate",
+      `repos/${ref.repo}/pulls/${ref.number}/files?per_page=100`,
+      "--jq",
+      ".[] | {filename, status, patch}",
+    ]);
+    return stdout
+      .split("\n")
+      .filter((line: string) => line.trim() !== "")
+      .map((line: string): ChangedFile => {
+        const file: Json = obj(JSON.parse(line));
+        return { path: text(file.filename), status: text(file.status), patch: text(file.patch) };
+      });
+  }
+
+  /** @inheritdoc */
+  fetchCompareDiff(ref: PrRef, baseSha: string, headSha: string): Promise<string> {
+    return this.run([
+      "api",
+      "-H",
+      "Accept: application/vnd.github.diff",
+      `repos/${ref.repo}/compare/${baseSha}...${headSha}`,
+    ]);
+  }
+
+  /**
+   * Uses the compare API: a status other than "ahead" means the old commit is not an ancestor of
+   * the new head (rebase or force push), and a commit with several parents means a merge such as
+   * "Update branch" pulled in base-branch changes. Either way the compare patch would not be a
+   * PR-only increment. An unreachable old commit (compare fails) is treated the same way.
+   */
+  async checkIncrement(ref: PrRef, baseSha: string, headSha: string): Promise<IncrementCheck> {
+    let stdout: string;
+    try {
+      stdout = await this.run([
+        "api",
+        `repos/${ref.repo}/compare/${baseSha}...${headSha}`,
+        "--jq",
+        "{status: .status, merges: ([.commits[] | select((.parents | length) > 1)] | length)}",
+      ]);
+    } catch {
+      return { linear: false, reason: "the previously reviewed commit is no longer reachable" };
+    }
+    const result: Json = obj(JSON.parse(stdout));
+    if (result.status !== "ahead") {
+      return { linear: false, reason: "history was rewritten (rebase or force push)" };
+    }
+    if (Number(result.merges ?? 0) > 0) {
+      return { linear: false, reason: "the range contains a merge commit (base branch merged in)" };
+    }
+    return { linear: true, reason: "" };
+  }
+
+  /** @inheritdoc */
+  async viewerLogin(): Promise<string> {
+    if (!this.cachedLogin) {
+      this.cachedLogin = (await this.run(["api", "user", "--jq", ".login"])).trim();
+    }
+    return this.cachedLogin;
+  }
+}

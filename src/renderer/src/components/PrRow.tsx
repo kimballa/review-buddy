@@ -1,0 +1,110 @@
+// Thick (multi-line) queue row for one PR: CI dot, title, repo/number, thread counter, GitHub link.
+
+import type { DragEvent, ReactElement } from "react";
+import type { AgentActivity, TrackedPr } from "../../../shared/types";
+import { CiIndicator } from "./CiIndicator";
+import { PrLink } from "./PrLink";
+import { TagChips } from "./TagChips";
+
+/** Where a dragged row would land relative to this row. */
+export type DropSide = "before" | "after";
+
+/** Props for a queue row. */
+export interface PrRowProps {
+  /** PR to show. */
+  pr: TrackedPr;
+  /** Whether this row is selected. */
+  selected: boolean;
+  /** Agent activity for this PR, if any. */
+  activity: AgentActivity | undefined;
+  /** Whether this row is being dragged. */
+  dragging: boolean;
+  /** Selects the row. */
+  onSelect: () => void;
+  /** Starts dragging this row. */
+  onDragStart: (event: DragEvent<HTMLDivElement>) => void;
+  /** Ends a drag that started on this row. */
+  onDragEnd: () => void;
+  /** Reports a drag hovering this row and which half it is over. */
+  onDragOver: (event: DragEvent<HTMLDivElement>, side: DropSide) => void;
+  /** Drops onto this row. */
+  onDrop: (event: DragEvent<HTMLDivElement>, side: DropSide) => void;
+}
+
+function sideOf(event: DragEvent<HTMLDivElement>): DropSide {
+  const rect: DOMRect = event.currentTarget.getBoundingClientRect();
+  return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+}
+
+/**
+ * Renders one PR as a draggable, selectable thick row.
+ *
+ * @param props Row data and handlers.
+ * @returns The row element.
+ */
+export function PrRow(props: PrRowProps): ReactElement {
+  const { pr, activity } = props;
+  const classes: string[] = ["row"];
+  if (props.selected) classes.push("selected");
+  if (props.dragging) classes.push("dragging");
+  const agentLabel: string | undefined = activity?.running
+    ? "agent…"
+    : activity?.pendingFollowUp
+      ? "pending"
+      : undefined;
+  return (
+    <div
+      className={classes.join(" ")}
+      role="option"
+      aria-selected={props.selected}
+      tabIndex={0}
+      draggable
+      onClick={props.onSelect}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          props.onSelect();
+        }
+      }}
+      onDragStart={props.onDragStart}
+      onDragEnd={props.onDragEnd}
+      onDragOver={(event) => props.onDragOver(event, sideOf(event))}
+      onDrop={(event) => props.onDrop(event, sideOf(event))}
+    >
+      <span className="ci">
+        <CiIndicator status={pr.ciStatus} lastResult={pr.lastCiResult} detail={pr.ciDetail} />
+      </span>
+      <span className="row-title" title={pr.title}>
+        {pr.title}
+      </span>
+      <button
+        className="row-link"
+        title="Open on GitHub"
+        aria-label={`Open ${pr.key} on GitHub`}
+        onClick={(event) => {
+          event.stopPropagation();
+          void window.reviewBuddy.openExternal(pr.url);
+        }}
+      >
+        ↗
+      </button>
+      <span className="row-meta">
+        <PrLink url={pr.url} prKey={pr.key} text={`${pr.repo.split("/")[1]}#${pr.number}`} />
+        <span>@{pr.author}</span>
+      </span>
+      <span className="row-meta">
+        {pr.threadsTotal > 0 && (
+          <span
+            className={`chip${pr.threadsUnresolved > 0 ? " threads-open" : ""}`}
+            title={`${pr.threadsUnresolved} of ${pr.threadsTotal} of your threads unresolved`}
+          >
+            {pr.threadsUnresolved}/{pr.threadsTotal} open
+          </span>
+        )}
+        {pr.state !== "open" && <span className={`chip state-${pr.state}`}>{pr.state}</span>}
+        <TagChips pr={pr} />
+        {agentLabel && <span className="chip agent">{agentLabel}</span>}
+      </span>
+    </div>
+  );
+}
