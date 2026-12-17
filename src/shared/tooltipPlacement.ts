@@ -50,6 +50,7 @@ export function placeTooltip(
   const side: "below" | "above" = fitsBelow || above < GAP ? "below" : "above";
   const centered: number = anchor.left + anchor.width / 2 - width / 2;
   const left: number = Math.max(GAP, Math.min(centered, viewportWidth - GAP - width));
-  const top: number = side === "below" ? Math.max(GAP, Math.min(below, viewportHeight - GAP - height)) : above;
+  const top: number =
+    side === "below" ? Math.max(GAP, Math.min(below, viewportHeight - GAP - height)) : above;
   return { left, top, side };
 }

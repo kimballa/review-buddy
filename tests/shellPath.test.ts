@@ -7,9 +7,9 @@ import { loginShellPath, mergePaths, parseShellPath } from "../src/main/shellPat
 
 describe("parseShellPath", () => {
   it("extracts the PATH between markers and ignores rc-file output", () => {
-    expect(parseShellPath("Welcome!\n__REVIEWBUDDY_PATH__/opt/homebrew/bin:/usr/bin__REVIEWBUDDY_PATH__bye")).toBe(
-      "/opt/homebrew/bin:/usr/bin",
-    );
+    expect(
+      parseShellPath("Welcome!\n__REVIEWBUDDY_PATH__/opt/homebrew/bin:/usr/bin__REVIEWBUDDY_PATH__bye"),
+    ).toBe("/opt/homebrew/bin:/usr/bin");
     expect(parseShellPath("no markers here")).toBeUndefined();
     expect(parseShellPath("__REVIEWBUDDY_PATH____REVIEWBUDDY_PATH__")).toBeUndefined();
   });

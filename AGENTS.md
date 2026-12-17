@@ -29,6 +29,9 @@ pnpm format      # prettier --write on src, tests, scripts
 
 - One test file: `pnpm vitest run tests/<file>.test.ts`; one case: add `-t "<name substring>"`.
 - Check formatting of specific files: `pnpm exec prettier --check <files>`.
+- CI (`.github/workflows/ci.yml`) runs typecheck, lint, and test on PRs to `main` via
+  `pull_request_target` (the workflow from `main`, read-only token, no secrets). Keep it that way:
+  never add secrets, write permissions, or `${{ }}` of PR-controlled values inside `run:` steps.
 
 ## Running the app
 

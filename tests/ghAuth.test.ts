@@ -25,9 +25,9 @@ describe("classifyGhError", () => {
   });
 
   it("ignores failures unrelated to authentication", () => {
-    expect(classifyGhError("gh api failed: GraphQL: Could not resolve to a PullRequest (repository.pullRequest)")).toBe(
-      undefined,
-    );
+    expect(
+      classifyGhError("gh api failed: GraphQL: Could not resolve to a PullRequest (repository.pullRequest)"),
+    ).toBe(undefined);
     expect(classifyGhError("gh api failed: error connecting to api.github.com")).toBe(undefined);
     expect(classifyGhError("gh api failed: HTTP 403: API rate limit exceeded")).toBe(undefined);
   });

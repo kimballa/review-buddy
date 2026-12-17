@@ -77,6 +77,6 @@
       <use href="#letters" filter="url(#neon)"/>
     </g>
     <!-- HUD underline, tilted to follow the line from the R's baseline to the B's. -->
-    <path d="M40 505H620L650 525H70Z" fill="url(#edge)" transform="rotate(12.5 345 515)"/>
+    <path d="M40 498H620L650 518H70Z" fill="url(#edge)" transform="rotate(8 345 508)"/>
   </g>
 </svg>

@@ -1,0 +1,49 @@
+# CI: typecheck, lint, and unit tests for pull requests to main and pushes to main.
+#
+# Pull requests use `pull_request_target`, so the workflow definition always comes from main and a
+# PR cannot change what CI runs. That trigger runs with the base repository's context, so the job
+# is locked down: read-only token, no secrets, no persisted git credentials, and no PR-controlled
+# strings interpolated into shell commands.
+name: CI
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # For PRs, test the PR's head commit; for pushes these are empty and the pushed commit is used.
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      # Version comes from package.json `packageManager`.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      # --ignore-scripts skips the Electron binary download (install-electron); these checks only
+      # need Electron's bundled type definitions, and no other dependency needs an install script.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test

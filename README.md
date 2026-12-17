@@ -46,6 +46,15 @@ outside the app, so they are kept.
 The app reads your login shell's `PATH` at startup, so `gh` and other tools you installed (for
 example with Homebrew) are found even when you launch it from Finder or the Dock.
 
+### Continuous integration
+
+GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, lint, and the unit tests on every pull
+request to `main` and on pushes to `main`. Pull requests run the workflow as it is on `main`
+(`pull_request_target`), so a PR cannot change its own checks. Because that trigger runs PR code
+with the main repository's context, the job has a read-only token, uses no secrets, keeps no git
+credentials, and never pastes PR-controlled text into shell commands. Changes to the workflow take
+effect once they are merged to `main`.
+
 ## Using it
 
 - **+** adds a PR: a number (in `default_repo`), `owner/repo#123`, or a GitHub PR URL.
