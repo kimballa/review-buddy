@@ -6,13 +6,15 @@ directories:
   output: release
   buildResources: build
 # The renderer is fully bundled by electron-vite; only the main-process runtime dependencies
-# (smol-toml and the Codex SDK with its CLI binary) ship in node_modules.
+# (smol-toml and the Codex SDK's JavaScript) ship in node_modules. The SDK's `@openai/codex`
+# launcher and its ~370 MB platform binary package are left out: the app runs the user's own
+# installed `codex` (found on PATH or set as [tools] codex_path) via `codexPathOverride`.
 files:
   - out/**
+  - "!out/screenshots/**"
   - package.json
-# No asar archive: the Codex SDK spawns its bundled `codex` binary from node_modules, which cannot
-# run from inside an asar archive.
-asar: false
+  - "!node_modules/@openai/codex/**"
+  - "!node_modules/@openai/codex-{darwin,linux,win32}-*/**"
 # Package the Electron already installed for development instead of downloading another copy.
 electronDist: node_modules/electron/dist
 mac:

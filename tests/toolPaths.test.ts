@@ -1,0 +1,55 @@
+// Codex CLI resolution: a configured `[tools] codex_path` wins (and an unusable one is an error
+// naming the key), otherwise `codex` is found on PATH, otherwise the SDK's own default is used.
+
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { resolveCodexPath } from "../src/main/toolPaths";
+
+let dir: string;
+
+function executable(path: string): string {
+  writeFileSync(path, "#!/bin/sh\n");
+  chmodSync(path, 0o755);
+  return path;
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "rb-tools-"));
+  mkdirSync(join(dir, "bin"));
+});
+
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe("resolveCodexPath", () => {
+  it("prefers the configured path over PATH", () => {
+    const configured: string = executable(join(dir, "my-codex"));
+    executable(join(dir, "bin", "codex"));
+    expect(resolveCodexPath(configured, join(dir, "bin"), dir)).toEqual({
+      ok: true,
+      path: configured,
+      source: "config",
+    });
+  });
+
+  it("reports an unusable configured path instead of falling back", () => {
+    executable(join(dir, "bin", "codex"));
+    const result = resolveCodexPath("~/missing/codex", join(dir, "bin"), dir);
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.error).toContain("codex_path");
+  });
+
+  it("finds codex on PATH when not configured", () => {
+    const onPath: string = executable(join(dir, "bin", "codex"));
+    expect(resolveCodexPath("", `/nonexistent:${join(dir, "bin")}`, dir)).toEqual({
+      ok: true,
+      path: onPath,
+      source: "path",
+    });
+  });
+
+  it("leaves the choice to the SDK when codex is nowhere", () => {
+    expect(resolveCodexPath("", join(dir, "bin"), dir)).toEqual({ ok: true, path: undefined, source: "sdk" });
+  });
+});

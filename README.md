@@ -10,7 +10,7 @@ Requirements and scope: [docs/review-buddy-requirements.md](docs/review-buddy-re
 
 Prerequisites: Node 22.12+ (developed on Node 26), pnpm 11, the
 [GitHub CLI](https://cli.github.com/) signed in (`gh auth login`, check with `gh auth status`), and
-optionally Codex signed in (`codex login`) for the real agent.
+for the real agent the [Codex CLI](#enabling-the-codex-agent) installed and signed in.
 
 ### Run from source
 
@@ -49,8 +49,9 @@ are never logged, only their sizes, and tokens are redacted. An app opened from 
 visible log; to see it, run the binary from a terminal:
 `/Applications/ReviewBuddy.app/Contents/MacOS/ReviewBuddy`.
 
-The app reads your login shell's `PATH` at startup, so `gh` and other tools you installed (for
-example with Homebrew) are found even when you launch it from Finder or the Dock.
+The app reads your login shell's `PATH` at startup, so `gh`, `codex`, and other tools you
+installed (for example with Homebrew or npm) are found even when you launch it from Finder or the
+Dock. The app does not include the Codex CLI; install it separately (see below).
 
 ### Continuous integration
 
@@ -149,23 +150,28 @@ it refuses to save changes rather than overwrite it.
 | `[agent] network_access` | `false` | Opt-in network for agent commands such as `gh` (needs `workspace-write`) |
 | `[agent] github_token` | `""` | If set, passed to Codex as `GH_TOKEN`; use a read-only fine-grained token |
 | `[tools] gh_path` | `""` | Full path to `gh`, e.g. `/opt/homebrew/bin/gh`; empty finds it on your login shell's `PATH` |
-| `[tools] codex_path` | `""` | Full path to a `codex` CLI to use instead of the one bundled with ReviewBuddy |
+| `[tools] codex_path` | `""` | Full path to `codex`; empty finds it on your login shell's `PATH` |
 
-Set the `[tools]` paths only if ReviewBuddy cannot find `gh`, or you want a specific Codex CLI.
+Set the `[tools]` paths only if ReviewBuddy cannot find `gh` or `codex`, or you want a specific one.
 `~/` is expanded. Run `which gh` or `which codex` in a terminal to find the path, and restart
 ReviewBuddy after changing them. An invalid path shows up in the GitHub banner (for `gh_path`) or
 as a failed agent turn (for `codex_path`).
 
 ## Enabling the Codex agent
 
-The Codex agent uses `@openai/codex-sdk`. The SDK drives the Codex CLI bundled with it (or
-`[tools] codex_path`) and uses
-your normal Codex home (`~/.codex`), so it shares your login, config, skills, and plugins. Its
-threads are saved in `~/.codex/sessions`. To enable it:
+The Codex agent uses `@openai/codex-sdk` to drive the Codex CLI you have installed: `[tools]
+codex_path` if set, otherwise `codex` on your login shell's `PATH`. It uses your normal Codex home
+(`~/.codex`), so it shares your login, config, skills, and plugins. Its threads are saved in
+`~/.codex/sessions`. To enable it:
 
-1. Run `codex login` once.
-2. Keep `[agent] kind = "codex"` (the default).
-3. Optionally set `working_directory` to a dedicated checkout of the repo you review.
+1. Install the Codex CLI (`npm install -g @openai/codex` or `brew install codex`) and keep it up
+   to date; check it with `codex --version`.
+2. Run `codex login` once (check with `codex login status`).
+3. Keep `[agent] kind = "codex"` (the default).
+4. Optionally set `working_directory` to a dedicated checkout of the repo you review.
+
+If ReviewBuddy cannot find `codex`, each agent turn fails with a note in the conversation saying
+so; install it or set `[tools] codex_path` (find it with `which codex`) and restart ReviewBuddy.
 
 **Prompt-injection risk:** the agent reads PR descriptions, comments, and patches written by other
 people, and text in them can try to instruct it. Turns run without approval prompts, so the sandbox

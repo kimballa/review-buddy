@@ -63,3 +63,50 @@ export function findOnPath(name: string, pathEnv: string = process.env.PATH ?? "
     .map((dir: string) => join(dir, name))
     .find(isExecutableFile);
 }
+
+/** Which Codex CLI the agent runs, and why. */
+export type CodexResolution =
+  | {
+      ok: true;
+      /** Executable passed to the SDK as `codexPathOverride`. */
+      path: string;
+      /** `config` when `[tools] codex_path` names it; `path` when found on PATH. */
+      source: "config" | "path";
+    }
+  | {
+      ok: true;
+      /** No executable found; the SDK falls back to its own platform package, if installed. */
+      path: undefined;
+      source: "sdk";
+    }
+  | {
+      ok: false;
+      /** Why the configured `codex_path` cannot be used. */
+      error: string;
+    };
+
+/**
+ * Chooses the Codex CLI for the agent: `[tools] codex_path` if set, else `codex` on PATH, else the
+ * SDK's own default.
+ *
+ * @param configured `[tools] codex_path`; empty means "find it".
+ * @param pathEnv PATH value to search (the login-shell PATH once it is applied).
+ * @param home Home directory used to expand `~/` in `configured`.
+ * @returns The executable and its source, or an error when the configured path is unusable.
+ */
+export function resolveCodexPath(
+  configured: string,
+  pathEnv: string = process.env.PATH ?? "",
+  home: string = homedir(),
+): CodexResolution {
+  const check: ToolPathCheck = checkToolPath(configured, "codex_path", home);
+  if (!check.ok) return check;
+  if (check.path) return { ok: true, path: check.path, source: "config" };
+  const found: string | undefined = findOnPath("codex", pathEnv);
+  return found ? { ok: true, path: found, source: "path" } : { ok: true, path: undefined, source: "sdk" };
+}
+
+/** Turn error shown when no Codex CLI can be found. */
+export const CODEX_MISSING_MESSAGE: string =
+  "the Codex CLI was not found. Install it (`npm install -g @openai/codex` or `brew install codex`) " +
+  "and run `codex login`, or set `[tools] codex_path` in config.toml to its full path.";

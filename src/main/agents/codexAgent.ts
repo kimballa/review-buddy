@@ -1,8 +1,9 @@
 // Codex SDK agent: runs turns on the user's own Codex account, lazily loading the SDK.
 
 import type { AgentConfig } from "../config";
-import { checkToolPath } from "../toolPaths";
-import type { ToolPathCheck } from "../toolPaths";
+import { errorText, log } from "../log";
+import { CODEX_MISSING_MESSAGE, resolveCodexPath } from "../toolPaths";
+import type { CodexResolution } from "../toolPaths";
 import type { AgentConversation, AgentReply, ReviewAgent } from "./agent";
 
 type CodexModule = typeof import("@openai/codex-sdk");
@@ -30,8 +31,9 @@ export class CodexAgent implements ReviewAgent {
    *
    * @param config Agent settings from the config file.
    * @param fallbackWorkingDirectory Directory used when `working_directory` is not configured.
-   * @param codexPath `[tools] codex_path` from the config: the Codex CLI to run, or empty for the
-   *   CLI bundled with the SDK. An invalid path makes each turn fail with an error naming the key.
+   * @param codexPath `[tools] codex_path` from the config: the Codex CLI to run, or empty to find
+   *   `codex` on PATH. An invalid path, or no Codex CLI at all, makes each turn fail with an error
+   *   saying how to fix it.
    */
   constructor(config: AgentConfig, fallbackWorkingDirectory: string, codexPath: string = "") {
     this.config = config;
@@ -41,11 +43,21 @@ export class CodexAgent implements ReviewAgent {
 
   private async client(): Promise<CodexInstance> {
     if (!this.codex) {
-      const codexPath: ToolPathCheck = checkToolPath(this.codexPath, "codex_path");
+      // Resolved per attempt so a Codex CLI installed while the app runs is picked up.
+      const codexPath: CodexResolution = resolveCodexPath(this.codexPath);
       if (!codexPath.ok) throw new Error(codexPath.error);
       // Lazy import keeps startup fast and lets the app run when Codex is missing or signed out.
       const sdk: CodexModule = await import("@openai/codex-sdk");
-      this.codex = new sdk.Codex(this.codexOptions(codexPath.path));
+      try {
+        this.codex = new sdk.Codex(this.codexOptions(codexPath.path));
+      } catch (error: unknown) {
+        // Without an override the SDK looks for its own platform package, which the packaged app
+        // does not ship; that lookup failing means no Codex CLI is available.
+        if (codexPath.source !== "sdk") throw error;
+        log.warn("agent", `Codex CLI not on PATH or in [tools] codex_path; SDK said: ${errorText(error)}`);
+        throw new Error(CODEX_MISSING_MESSAGE, { cause: error });
+      }
+      if (codexPath.path) log.info("agent", `using Codex CLI ${codexPath.path} (${codexPath.source})`);
     }
     return this.codex;
   }

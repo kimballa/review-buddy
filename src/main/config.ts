@@ -49,7 +49,7 @@ export interface WindowConfig {
 export interface ToolsConfig {
   /** Path to the `gh` binary; empty finds `gh` on PATH. Not yet validated. */
   ghPath: string;
-  /** Path to the `codex` binary; empty uses the Codex CLI bundled with the SDK. Not yet validated. */
+  /** Path to the `codex` binary; empty finds `codex` on PATH. Not yet validated. */
   codexPath: string;
 }
 
@@ -245,8 +245,8 @@ network_access = ${config.agent.networkAccess}
 github_token = ${tomlValue(config.agent.githubToken)}
 
 [tools]
-# Full paths to the gh and codex binaries. Empty finds gh on your login shell's PATH and uses the
-# Codex CLI bundled with ReviewBuddy. Example: gh_path = "/opt/homebrew/bin/gh". Restart to apply.
+# Full paths to the gh and codex binaries. Empty finds them on your login shell's PATH (the Codex CLI
+# is not bundled with ReviewBuddy). Example: gh_path = "/opt/homebrew/bin/gh". Restart to apply.
 gh_path = ${tomlValue(config.tools.ghPath)}
 codex_path = ${tomlValue(config.tools.codexPath)}
 `;

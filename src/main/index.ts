@@ -33,8 +33,8 @@ import { addLogSecret, log } from "./log";
 import { ReviewService } from "./reviewService";
 import { applyLoginShellPath } from "./shellPath";
 import { Store } from "./store";
-import { checkToolPath, findOnPath } from "./toolPaths";
-import type { ToolPathCheck } from "./toolPaths";
+import { CODEX_MISSING_MESSAGE, checkToolPath, findOnPath, resolveCodexPath } from "./toolPaths";
+import type { CodexResolution, ToolPathCheck } from "./toolPaths";
 
 const DEMO: boolean = process.argv.includes("--demo") || process.env.REVIEWBUDDY_DEMO === "1";
 
@@ -106,13 +106,14 @@ function logToolPaths(config: AppConfig): void {
     log.info("app", "agent: fake (canned replies)");
     return;
   }
-  const codex: ToolPathCheck = checkToolPath(config.tools.codexPath, "codex_path");
-  if (codex.ok)
-    log.info(
-      "app",
-      `codex: ${codex.path ? `${codex.path} (from [tools] codex_path)` : "CLI bundled with the Codex SDK"}`,
-    );
-  else log.warn("app", codex.error);
+  const codex: CodexResolution = resolveCodexPath(config.tools.codexPath);
+  if (!codex.ok) log.warn("app", codex.error);
+  else if (codex.source === "config") log.info("app", `codex: ${codex.path} (from [tools] codex_path)`);
+  else if (codex.source === "path") log.info("app", `codex: ${codex.path} (found on PATH)`);
+  else if (app.isPackaged)
+    log.warn("app", `codex: not found; agent turns will fail: ${CODEX_MISSING_MESSAGE}`);
+  else
+    log.info("app", "codex: not found on PATH; using the Codex CLI installed with the SDK in node_modules");
 }
 
 async function createService(): Promise<ReviewService> {
