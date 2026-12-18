@@ -306,9 +306,14 @@ body.resizing {
   cursor: default;
 }
 
-.btn.icon[popovertarget="settings"]:has(.badge-count) {
-  width: auto;
-  padding: 0 8px;
+.topbar > .badge-count {
+  position: absolute;
+  position-anchor: --settings-button;
+  top: anchor(bottom);
+  left: anchor(right);
+  translate: -50% -50%;
+  z-index: 1;
+  pointer-events: none;
 }
 #settings button {
   display: flex;

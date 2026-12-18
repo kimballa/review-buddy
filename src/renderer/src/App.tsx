@@ -202,9 +202,9 @@ export function App(): ReactElement {
               />
               <circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" strokeWidth="1.8" />
             </svg>
-            {proposalBadge}
           </button>
         </Tooltip>
+        {proposalBadge}
         <div className="popup" id="settings" popover="auto" onClick={(e) => e.currentTarget.hidePopover()}>
           <button onClick={() => void window.reviewBuddy.openConfigFile()}>Edit config...</button>
           <button onClick={() => void window.reviewBuddy.openPrompts().then(setSaveError)}>
