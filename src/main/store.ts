@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
+import { migrate } from "./migrations";
 import { emptyOrder, moveInOrder } from "../shared/sections";
 import type { SectionOrder } from "../shared/sections";
 import { SECTION_IDS } from "../shared/types";
@@ -23,7 +24,10 @@ import type {
 
 /** PR fields the poller and agent may update; key, repo, number, and ordering are managed separately. */
 export type PrUpdate = Partial<
-  Omit<TrackedPr, "key" | "repo" | "number" | "section" | "position" | "userTags" | "addedAt" | "updatedAt">
+  Omit<
+    TrackedPr,
+    "key" | "repo" | "number" | "section" | "position" | "mine" | "userTags" | "addedAt" | "updatedAt"
+  >
 > & {
   /** Total PR conversation comment count, used to detect new comments. */
   commentCount?: number;
@@ -44,57 +48,6 @@ export interface NewPr {
   /** Lifecycle state. */
   state: PrState;
 }
-
-const SCHEMA: string = `
-CREATE TABLE IF NOT EXISTS prs (
-  key TEXT PRIMARY KEY,
-  repo TEXT NOT NULL,
-  number INTEGER NOT NULL,
-  title TEXT NOT NULL,
-  url TEXT NOT NULL,
-  author TEXT NOT NULL DEFAULT '',
-  state TEXT NOT NULL,
-  section TEXT NOT NULL,
-  position INTEGER NOT NULL,
-  head_sha TEXT NOT NULL DEFAULT '',
-  last_reviewed_sha TEXT NOT NULL DEFAULT '',
-  head_author TEXT NOT NULL DEFAULT '',
-  ci_status TEXT NOT NULL DEFAULT 'none',
-  ci_detail TEXT NOT NULL DEFAULT '',
-  last_ci_result TEXT,
-  threads_total INTEGER NOT NULL DEFAULT 0,
-  threads_unresolved INTEGER NOT NULL DEFAULT 0,
-  comment_count INTEGER NOT NULL DEFAULT 0,
-  summary TEXT NOT NULL DEFAULT '',
-  triage_tag TEXT NOT NULL DEFAULT '',
-  agent_thread_id TEXT NOT NULL DEFAULT '',
-  added_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS messages (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  pr_key TEXT NOT NULL,
-  role TEXT NOT NULL,
-  body TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS messages_pr_key ON messages (pr_key, id);
-CREATE TABLE IF NOT EXISTS pr_tags (
-  pr_key TEXT NOT NULL,
-  tag TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (pr_key, tag)
-);
-CREATE TABLE IF NOT EXISTS proposals (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  pr_key TEXT NOT NULL DEFAULT '',
-  config_key TEXT NOT NULL,
-  value_json TEXT NOT NULL,
-  reason TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'pending',
-  created_at TEXT NOT NULL
-);
-`;
 
 const COLUMN_FOR_FIELD: Readonly<Record<keyof PrUpdate, string>> = {
   title: "title",
@@ -149,6 +102,9 @@ function rowToMessage(row: Row): ConversationMessage {
     id: Number(row.id),
     prKey: String(row.pr_key),
     role: String(row.role) as MessageRole,
+    launch: row.launch ? String(row.launch) : undefined,
+    reviewer: row.reviewer ? String(row.reviewer) : undefined,
+    template: row.template ? String(row.template) : undefined,
     body: String(row.body),
     createdAt: String(row.created_at),
   };
@@ -168,8 +124,10 @@ function rowToProposal(row: Row): ConfigProposal {
 
 /** Persistent app state in one SQLite database. */
 export class Store {
-  private readonly db: DatabaseSync;
-  private readonly now: () => Date;
+  private constructor(
+    private readonly db: DatabaseSync,
+    private readonly now: () => Date,
+  ) {}
 
   /**
    * Opens (creating if needed) the state database.
@@ -177,12 +135,17 @@ export class Store {
    * @param file Database path, or `:memory:` for an ephemeral store.
    * @param now Clock used for timestamps; injectable for tests.
    */
-  constructor(file: string, now: () => Date = () => new Date()) {
+  static async open(file: string, now: () => Date = () => new Date()): Promise<Store> {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
-    this.db = new DatabaseSync(file);
-    this.db.exec("PRAGMA journal_mode = WAL;");
-    this.db.exec(SCHEMA);
-    this.now = now;
+    const db = new DatabaseSync(file);
+    try {
+      db.exec("PRAGMA journal_mode = WAL;");
+      await migrate(db);
+      return new Store(db, now);
+    } catch (error) {
+      db.close();
+      throw error;
+    }
   }
 
   /** Closes the database. */
@@ -388,13 +351,17 @@ export class Store {
    * @param body Markdown body.
    * @returns The stored message.
    */
-  addMessage(prKey: string, role: MessageRole, body: string): ConversationMessage {
-    const result = this.db
-      .prepare("INSERT INTO messages (pr_key, role, body, created_at) VALUES (?, ?, ?, ?)")
-      .run(prKey, role, body, this.timestamp());
-    const row: Row = this.db
-      .prepare("SELECT * FROM messages WHERE id = ?")
-      .get(result.lastInsertRowid) as Row;
+  addMessage(
+    prKey: string,
+    role: MessageRole,
+    body: string,
+    { template, reviewer, launch }: Pick<ConversationMessage, "template" | "reviewer" | "launch"> = {},
+  ): ConversationMessage {
+    const row = this.db
+      .prepare(
+        "INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+      )
+      .get(prKey, role, body, this.timestamp(), reviewer ?? null, launch ?? null, template ?? null) as Row;
     return rowToMessage(row);
   }
 

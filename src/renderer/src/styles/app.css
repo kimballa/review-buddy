@@ -306,12 +306,32 @@ body.resizing {
   cursor: default;
 }
 
+.topbar > .badge-count {
+  position: absolute;
+  position-anchor: --settings-button;
+  top: anchor(bottom);
+  left: anchor(right);
+  translate: -50% -50%;
+  z-index: 1;
+  pointer-events: none;
+}
+#settings button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+#settings .badge-count {
+  background: #737373;
+  color: white;
+}
 .badge-count {
+  font-weight: 700;
+  text-align: center;
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
   border-radius: 9px;
-  background: var(--accent-2);
+  background: var(--accent);
   color: var(--accent-ink);
   font-size: 11px;
   line-height: 18px;
@@ -1325,4 +1345,143 @@ body.resizing {
   to {
     opacity: 0;
   }
+}
+
+[popovertarget="settings"] {
+  anchor-name: --settings-button;
+}
+#settings {
+  position-anchor: --settings-button;
+}
+[popovertarget="conversations"] {
+  anchor-name: --conversation-button;
+}
+#conversations {
+  position-anchor: --conversation-button;
+}
+.popup {
+  position: fixed;
+  inset: auto;
+  top: anchor(bottom);
+  right: anchor(right);
+  margin: 6px 0 0;
+  padding: 4px;
+  min-width: 190px;
+  max-width: min(380px, 85vw);
+  max-height: 55vh;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  box-shadow: var(--glow);
+  color: var(--text);
+}
+.popup button {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  text-align: left;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.popup button:hover,
+.popup button[aria-pressed="true"] {
+  background: var(--row-hover);
+  color: var(--accent);
+}
+.prompt-toggle {
+  background: var(--panel-strong);
+  color: var(--accent);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  line-height: 1;
+}
+.prompt-panel {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  margin: 8px 16px;
+  background: var(--code-bg);
+  border-left: 2px solid var(--accent);
+  font: 13px/1.5 var(--font-mono);
+}
+.content:has(.breadcrumb) {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+.breadcrumb {
+  padding: 6px 18px;
+  background: var(--panel-strong);
+  border-bottom: 1px solid var(--border);
+  font: 13px var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.breadcrumb a,
+.activity a,
+.chip.mine {
+  color: var(--accent);
+}
+.reviewers {
+  display: flex;
+  flex-direction: column;
+  max-height: 85vh;
+  width: min(620px, 90vw);
+}
+.reviewer-list {
+  overflow: auto;
+}
+.reviewer-list details {
+  border-top: 1px solid var(--border);
+}
+.reviewer-list summary {
+  cursor: pointer;
+  padding: 10px 4px;
+  overflow-wrap: anywhere;
+}
+.reviewer-list summary::marker {
+  color: var(--accent);
+}
+.reviewer-list summary span {
+  float: right;
+  color: var(--text-dim);
+  font: 12px/1.6 var(--font-mono);
+  max-width: 50%;
+  overflow-wrap: anywhere;
+}
+.reviewer-list summary:hover,
+.reviewer-list details[open] summary {
+  color: var(--accent);
+  background: var(--row-hover);
+}
+.reviewer-fields {
+  padding: 10px 4px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  justify-items: start;
+}
+.reviewers label {
+  width: 100%;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.reviewer-fields small {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+}
+.reviewers label:has(textarea) {
+  grid-column: 1/-1;
+}
+.reviewers input,
+.reviewers textarea {
+  color: var(--text);
+  margin-top: 4px;
+}
+.reviewers textarea {
+  width: 100%;
+  padding: 8px;
+  resize: vertical;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
 }

@@ -1,4 +1,7 @@
-<!-- Pre-screen skill: early automated-review pass with questions and a recommendation. -->
+---
+name: pre-screen
+description: "ReviewBuddy — Pre-screen skill: early automated-review pass with questions and a recommendation."
+---
 
 ## Skill: pre-screen
 

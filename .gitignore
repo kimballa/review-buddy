@@ -4,7 +4,7 @@ dist/
 *.log
 *.tsbuildinfo
 .DS_Store
-.agents/
+/.agents/
 .claude/worktrees/
 release/
 build/icon-preview.png

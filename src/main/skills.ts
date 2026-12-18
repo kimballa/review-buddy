@@ -1,14 +1,6 @@
-// Composes agent prompts from the bundled skill markdown files and PR context.
-
-import directives from "./skills/directives.md?raw";
-import feedbackAddressed from "./skills/feedback-addressed.md?raw";
-import firstLook from "./skills/first-look.md?raw";
-import followUp from "./skills/follow-up.md?raw";
-import incrementReport from "./skills/increment-report.md?raw";
-import preScreen from "./skills/pre-screen.md?raw";
-import quickVsDeep from "./skills/quick-vs-deep.md?raw";
-import system from "./skills/system.md?raw";
-import triageDepth from "./skills/triage-depth.md?raw";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import system from "./system.md?raw";
 import type { ReviewThread } from "./github";
 
 /** Largest patch, in characters, inlined into a prompt. */
@@ -52,30 +44,70 @@ export interface PromptContext {
   title: string;
   /** Reviewer's personal code paths. */
   personalCodePaths: string[];
-  /** Local checkout path the agent runs in, or empty when none is configured. */
+  /** Local checkout path the agent can inspect, or empty when none is configured. */
   workingDirectory: string;
   /** Whether the agent has network access (and so can run `gh` itself). */
   networkAccess: boolean;
 }
 
-function strip(markdown: string): string {
-  return markdown.replace(/^(<!--.*-->\s*\n)+/, "").trim();
+const stock = {
+  "on-first-look": "Use the /first-look skill.\n\n[PR_URL]\n\n[PR_DETAILS]\n\n[PATCH]",
+  "on-new-patch": "Use the /follow-up skill.\n\n[RANGE]\n\n[ACTIVITY]\n\n[PR_DETAILS]\n\n[PATCH]",
+  "on-message": "Use the /directives skill.\n\nThe reviewer asks:\n\n[MESSAGES]",
+  "choose-reviewers":
+    "Choose the specialists needed for this PR based on their triggers. Return their exact names in the reviewers array, possibly empty. ReviewBuddy will run them.\n\n[REVIEWERS]",
+  "specialist-review":
+    "Report your findings to ReviewBuddy.\n\n[INSTRUCTION]\n\n[PR_URL]\n\n[PR_DETAILS]\n\n[PATCH]",
+  "combine-reviews":
+    "Fold the specialist feedback into your first look. Report additional findings and any changes to your recommendation. Use /directives if the classification changes.\n\n[FEEDBACK]",
+};
+
+export type Operation = keyof typeof stock;
+
+export function seedPrompts(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  const readme = `# Customize ReviewBuddy
+
+You can edit these Markdown prompts. Add guidance alongside the skill calls and placeholders.
+ReviewBuddy reads the file at each operation and only adds missing files on launch.
+It never overwrites your edits, so they survive restarts and upgrades.
+Move a file out of this folder and restart to restore its default.
+
+Keep the bracketed placeholders where you want the PR link, description and review threads,
+patch, range, activity, messages, reviewer table, specialist instruction or feedback inserted.
+The bundled skills are maintained separately by ReviewBuddy.
+`;
+  for (const [name, body] of Object.entries({ ...stock, "README-prompts": readme })) {
+    const path = join(dir, name + ".md");
+    if (!existsSync(path)) writeFileSync(path, body + "\n", { flag: "wx" });
+  }
 }
 
-function fill(template: string, context: PromptContext): string {
-  const paths: string =
-    context.personalCodePaths.length > 0
-      ? context.personalCodePaths.map((path: string) => `- \`${path}\``).join("\n")
-      : "- (none configured)";
-  const workingDirectoryNote: string = context.workingDirectory
-    ? `A local checkout is available at \`${context.workingDirectory}\`; use it for the reimplementation check.`
+export function templateFor(operation: Operation, dir?: string): string {
+  return dir ? readFileSync(join(dir, operation + ".md"), "utf8") : stock[operation];
+}
+
+export function expand(template: string, values: Record<string, string>): string {
+  return template.replace(/\[([A-Z][A-Z0-9_]*)\]/g, (token: string, key: string) => values[key] ?? token);
+}
+
+function preamble(context: PromptContext): string {
+  const paths = context.personalCodePaths.map((path) => "- " + path).join("\n") || "- (none configured)";
+  const checkout = context.workingDirectory
+    ? "A local checkout is available at " +
+      context.workingDirectory +
+      "; use it for the reimplementation check."
     : "No local checkout is configured; skip the reimplementation check.";
-  return strip(template)
-    .replaceAll("{{reviewer}}", context.reviewer)
-    .replaceAll("{{prKey}}", context.prKey)
-    .replaceAll("{{prUrl}}", context.prUrl)
-    .replaceAll("{{personalCodePaths}}", paths)
-    .replaceAll("{{workingDirectoryNote}}", workingDirectoryNote);
+  return [
+    system
+      .replace(/^<!--.*-->/, "")
+      .trim()
+      .replaceAll("{{reviewer}}", context.reviewer)
+      .replaceAll("{{prKey}}", context.prKey)
+      .replaceAll("{{prUrl}}", context.prUrl),
+    "The reviewer's personal code paths (changes there deserve more attention):\n" + paths,
+    checkout,
+  ].join("\n\n");
 }
 
 function truncatePatch(patch: string, networkAccess: boolean): string {
@@ -119,63 +151,66 @@ function detailSections(details: PrDetails): string[] {
   ];
 }
 
-/**
- * Builds the first-look prompt that opens a new PR conversation.
- *
- * @param context Template values.
- * @param patch Full PR patch.
- * @param details PR description and review threads.
- * @returns Prompt text, tagged `[skill:first-look]`.
- */
-export function firstLookPrompt(context: PromptContext, patch: string, details: PrDetails): string {
+export function firstLookPrompt(
+  context: PromptContext,
+  patch: string,
+  details: PrDetails,
+  template: string = stock["on-first-look"],
+  instruction?: string,
+): string {
   return [
-    "[skill:first-look]",
-    fill(system, context),
-    fill(firstLook, context),
-    fill(quickVsDeep, context),
-    fill(triageDepth, context),
-    fill(incrementReport, context),
-    fill(preScreen, context),
-    fill(directives, context),
-    `## PR\n\n${context.prKey}: ${context.title}\n${context.prUrl}`,
-    ...detailSections(details),
-    `## Patch\n\n\`\`\`diff\n${truncatePatch(patch, context.networkAccess)}\n\`\`\``,
+    instruction === undefined ? "[skill:first-look]" : "[skill:specialist]",
+    preamble(context),
+    expand(template, {
+      PR_URL: context.prUrl,
+      PR_DETAILS:
+        "## PR\n\n" + context.prKey + ": " + context.title + "\n\n" + detailSections(details).join("\n\n"),
+      PATCH: "## Patch\n\n```diff\n" + truncatePatch(patch, context.networkAccess) + "\n```",
+      INSTRUCTION: instruction ?? "",
+    }),
   ].join("\n\n");
 }
 
-/**
- * Builds the follow-up prompt covering everything since the last reviewed commit.
- *
- * @param context Template values.
- * @param input Range, patch (with an optional note when it is the whole PR), activity, and details.
- * @returns Prompt text, tagged `[skill:follow-up]`.
- */
-export function followUpPrompt(context: PromptContext, input: FollowUpInput): string {
+export function followUpPrompt(
+  context: PromptContext,
+  input: FollowUpInput,
+  template: string = stock["on-new-patch"],
+): string {
   const activityText: string =
     input.activity.length > 0 ? input.activity.map((line: string) => `- ${line}`).join("\n") : "- (none)";
   const patchHeading: string = input.patchNote ? "Patch (whole PR)" : "Patch since last review";
   const note: string = input.patchNote ? `**Note:** ${input.patchNote}\n\n` : "";
+
   return [
     "[skill:follow-up]",
-    fill(followUp, context),
-    fill(feedbackAddressed, context),
-    fill(triageDepth, context),
-    fill(directives, context),
-    `## Range\n\n${input.fromSha.slice(0, 12)}..${input.toSha.slice(0, 12)} on ${context.prKey}`,
-    `## Other activity\n\n${activityText}`,
-    ...detailSections(input.details),
-    `## ${patchHeading}\n\n${note}\`\`\`diff\n${truncatePatch(input.patch, context.networkAccess) || "(no code changes)"}\n\`\`\``,
+    preamble(context),
+    expand(template, {
+      PR_URL: context.prUrl,
+      RANGE:
+        "## Range\n\n" +
+        input.fromSha.slice(0, 12) +
+        ".." +
+        input.toSha.slice(0, 12) +
+        " on " +
+        context.prKey,
+      ACTIVITY: "## Other activity\n\n" + activityText,
+      PR_DETAILS: detailSections(input.details).join("\n\n"),
+      PATCH:
+        "## " +
+        patchHeading +
+        "\n\n" +
+        note +
+        "```diff\n" +
+        (truncatePatch(input.patch, context.networkAccess) || "(no code changes)") +
+        "\n```",
+    }),
   ].join("\n\n");
 }
 
-/**
- * Builds a chat prompt from one or more user messages (several when they queued during a turn).
- *
- * @param messages User messages in the order typed.
- * @param context Template values; when given, the system prompt is prepended (for new agent threads).
- * @returns Prompt text, tagged `[skill:chat]`.
- */
-export function chatPrompt(messages: string[], context?: PromptContext): string {
-  const preamble: string[] = context ? [fill(system, context), fill(directives, context)] : [];
-  return ["[skill:chat]", ...preamble, "The reviewer asks:", ...messages].join("\n\n");
+export function chatPrompt(messages: string[], context: PromptContext, template: string): string {
+  return [
+    "[skill:chat]",
+    preamble(context),
+    expand(template, { PR_URL: context.prUrl, MESSAGES: messages.join("\n\n") }),
+  ].join("\n\n");
 }

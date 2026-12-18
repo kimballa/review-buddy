@@ -48,6 +48,7 @@ export interface PrRef {
 
 /** One pull request tracked in the queue, as persisted in the state database. */
 export interface TrackedPr {
+  mine?: boolean;
   /** Stable key in `owner/name#number` form; unique across the queue. */
   key: string;
   /** Repository in `owner/name` form. */
@@ -99,6 +100,9 @@ export type MessageRole = "user" | "agent" | "activity" | "system";
 
 /** One entry in a PR's conversation thread or activity feed. */
 export interface ConversationMessage {
+  reviewer?: string;
+  template?: string;
+  launch?: string;
   /** Database row id; increases with insertion order. */
   id: number;
   /** Key of the PR the message belongs to. */
@@ -147,6 +151,7 @@ export interface AgentActivity {
 
 /** User-facing subset of the configuration shown in the renderer. */
 export interface ConfigView {
+  reviewAgents: Reviewer[];
   /** Repository used for bare PR numbers, or empty when unset. */
   defaultRepo: string;
   /** Theme preference. */
@@ -190,3 +195,12 @@ export type SaveResult = { ok: true } | { ok: false; error: string };
 
 /** Result of an add-PR request. */
 export type AddPrResult = { ok: true; key: string } | { ok: false; error: string };
+
+export interface Reviewer {
+  repo: string;
+  name: string;
+  trigger: string;
+  instruction: string;
+  model: string;
+  reasoning: string;
+}

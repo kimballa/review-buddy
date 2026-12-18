@@ -22,7 +22,7 @@ export class CodexAgent implements ReviewAgent {
   /** @inheritdoc */
   readonly name: string = "Codex";
   private readonly config: AgentConfig;
-  private readonly fallbackWorkingDirectory: string;
+  private readonly runtimeDirectory: string;
   private readonly codexPath: string;
   private codex: CodexInstance | undefined;
 
@@ -30,14 +30,14 @@ export class CodexAgent implements ReviewAgent {
    * Creates the agent without loading the SDK; the SDK is imported on the first turn.
    *
    * @param config Agent settings from the config file.
-   * @param fallbackWorkingDirectory Directory used when `working_directory` is not configured.
+   * @param runtimeDirectory Directory containing the bundled skills.
    * @param codexPath `[tools] codex_path` from the config: the Codex CLI to run, or empty to find
    *   `codex` on PATH. An invalid path, or no Codex CLI at all, makes each turn fail with an error
    *   saying how to fix it.
    */
-  constructor(config: AgentConfig, fallbackWorkingDirectory: string, codexPath: string = "") {
+  constructor(config: AgentConfig, runtimeDirectory: string, codexPath: string = "") {
     this.config = config;
-    this.fallbackWorkingDirectory = fallbackWorkingDirectory;
+    this.runtimeDirectory = runtimeDirectory;
     this.codexPath = codexPath;
   }
 
@@ -79,19 +79,19 @@ export class CodexAgent implements ReviewAgent {
     return options;
   }
 
-  private threadOptions(): ThreadOptions {
+  private threadOptions(conversation: AgentConversation): ThreadOptions {
     const options: NonNullable<ThreadOptions> = {
-      workingDirectory: this.config.workingDirectory || this.fallbackWorkingDirectory,
+      workingDirectory: this.runtimeDirectory,
       skipGitRepoCheck: true,
       sandboxMode: this.config.sandboxMode,
       approvalPolicy: "never",
       networkAccessEnabled: this.config.networkAccess,
     };
-    if (this.config.model) options.model = this.config.model;
-    if (this.config.reasoningEffort) {
-      options.modelReasoningEffort = this.config
-        .reasoningEffort as NonNullable<ThreadOptions>["modelReasoningEffort"];
-    }
+    const model = conversation.model || this.config.model;
+    const reasoning = conversation.reasoning || this.config.reasoningEffort;
+    if (model) options.model = model;
+    if (reasoning)
+      options.modelReasoningEffort = reasoning as NonNullable<ThreadOptions>["modelReasoningEffort"];
     return options;
   }
 
@@ -99,11 +99,21 @@ export class CodexAgent implements ReviewAgent {
   async runTurn(conversation: AgentConversation, prompt: string): Promise<AgentReply> {
     const codex: CodexInstance = await this.client();
     const thread = conversation.threadId
-      ? codex.resumeThread(conversation.threadId, this.threadOptions())
-      : codex.startThread(this.threadOptions());
+      ? codex.resumeThread(conversation.threadId, this.threadOptions(conversation))
+      : codex.startThread(this.threadOptions(conversation));
     // A resumed Codex thread already holds the backscroll; a new one gets the stored history.
     const input: string = conversation.threadId ? prompt : withHistory(conversation, prompt);
-    const turn = await thread.run(input);
+    const outputSchema = conversation.reviewerNames
+      ? {
+          type: "object",
+          properties: {
+            reviewers: { type: "array", items: { type: "string", enum: conversation.reviewerNames } },
+          },
+          required: ["reviewers"],
+          additionalProperties: false,
+        }
+      : undefined;
+    const turn = await thread.run(input, { outputSchema });
     return { text: turn.finalResponse, threadId: thread.id ?? conversation.threadId };
   }
 }

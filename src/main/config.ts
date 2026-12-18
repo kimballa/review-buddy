@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
+import { REPO_PATTERN } from "../shared/prInput";
 import { toThemePreference } from "../shared/theme";
-import type { ProposableConfigKey, ThemePreference } from "../shared/types";
+import type { ProposableConfigKey, Reviewer, ThemePreference } from "../shared/types";
 import { log } from "./log";
 
 /** Codex sandbox modes accepted in `[agent] sandbox_mode`. */
@@ -19,7 +20,7 @@ export interface AgentConfig {
   model: string;
   /** Codex reasoning effort override; empty uses the Codex CLI default. */
   reasoningEffort: string;
-  /** Local checkout the agent runs in (enables the reinvention check); empty uses the data dir. */
+  /** Optional local checkout for the reinvention check. */
   workingDirectory: string;
   /** Codex sandbox mode for agent turns; `read-only` unless the user opts in to more. */
   sandboxMode: AgentSandboxMode;
@@ -55,6 +56,7 @@ export interface ToolsConfig {
 
 /** Parsed preferences with defaults applied. */
 export interface AppConfig {
+  reviewAgents: Reviewer[];
   /** `owner/name` used when a bare PR number is added; empty when unset. */
   defaultRepo: string;
   /** Theme preference. */
@@ -87,6 +89,7 @@ const DEFAULT_POLL_SECONDS: number = 90;
  */
 export function defaultConfig(): AppConfig {
   return {
+    reviewAgents: [],
     defaultRepo: "",
     theme: "system",
     pollIntervalSeconds: DEFAULT_POLL_SECONDS,
@@ -140,6 +143,7 @@ export function parseConfig(text: string): AppConfig {
   const motion: unknown = data.prefers_reduced_motion;
   const listWidth: number | undefined = wholeNumber(window.list_width);
   return {
+    reviewAgents: parseReviewers(data),
     defaultRepo: str(data.default_repo, defaults.defaultRepo),
     theme: toThemePreference(data.theme),
     pollIntervalSeconds:
@@ -162,8 +166,8 @@ export function parseConfig(text: string): AppConfig {
     },
     agent: {
       kind: agent.kind === "fake" ? "fake" : "codex",
-      model: str(agent.model, ""),
-      reasoningEffort: str(agent.reasoning_effort, ""),
+      model: str(data.model, str(agent.model, "")).trim(),
+      reasoningEffort: str(data.reasoning, str(agent.reasoning_effort, "")).trim(),
       workingDirectory: str(agent.working_directory, ""),
       sandboxMode: sandbox === "workspace-write" || sandbox === "danger-full-access" ? sandbox : "read-only",
       networkAccess: agent.network_access === true,
@@ -201,6 +205,10 @@ export function renderConfig(config: AppConfig): string {
   return `# ReviewBuddy preferences. Hand-editable; ReviewBuddy rewrites this file when you change
 # the theme, window size, or queue width in the app or approve an agent config proposal.
 
+# Optional Codex overrides; empty strings use your Codex CLI defaults.
+model = ${tomlValue(config.agent.model)}
+reasoning = ${tomlValue(config.agent.reasoningEffort)}
+
 # Repository used when you add a bare PR number, e.g. "kimballa/review-buddy".
 default_repo = ${tomlValue(config.defaultRepo)}
 
@@ -230,10 +238,7 @@ ${windowBoundsToml(config.window)}maximized = ${config.window.maximized}
 [agent]
 # "codex" (Codex SDK, uses your ~/.codex login) or "fake" (canned replies, no credentials).
 kind = ${tomlValue(config.agent.kind)}
-# Optional Codex overrides; empty strings use your Codex CLI defaults.
-model = ${tomlValue(config.agent.model)}
-reasoning_effort = ${tomlValue(config.agent.reasoningEffort)}
-# Local checkout the agent works in (enables the "reimplements something existing" check).
+# Local checkout the agent can inspect (enables the "reimplements something existing" check).
 working_directory = ${tomlValue(config.agent.workingDirectory)}
 # Codex sandbox: "read-only" (default), "workspace-write", or "danger-full-access".
 # ReviewBuddy fetches patches itself, so the agent needs neither writes nor network by default.
@@ -249,6 +254,7 @@ github_token = ${tomlValue(config.agent.githubToken)}
 # is not bundled with ReviewBuddy). Example: gh_path = "/opt/homebrew/bin/gh". Restart to apply.
 gh_path = ${tomlValue(config.tools.ghPath)}
 codex_path = ${tomlValue(config.tools.codexPath)}
+${renderReviewers(config.reviewAgents)}
 `;
 }
 
@@ -349,4 +355,58 @@ export class ConfigFile {
     mkdirSync(dirname(this.path), { recursive: true });
     writeFileSync(this.path, renderConfig(config), "utf8");
   }
+}
+
+export function validateReviewers(value: unknown): Reviewer[] {
+  if (!Array.isArray(value)) throw new Error("Expected a list of review agents.");
+  const seen = new Set<string>();
+  return value.map((item: unknown) => {
+    const row = table(item);
+    if (typeof row.repo !== "string") throw new Error("Specify a repository or leave it blank.");
+    const repo = row.repo.trim().toLowerCase();
+    if (repo && !REPO_PATTERN.test(repo)) throw new Error("Repository must be owner/repo.");
+    const name = str(row.name, "").trim();
+    const trigger = str(row.trigger, "").trim();
+    const instruction = str(row.instruction, "").trim();
+    if (!name || !trigger || !instruction)
+      throw new Error("Each reviewer needs a name, trigger and instruction.");
+    const key = repo + ":" + name;
+    if (seen.has(key)) throw new Error("Duplicate reviewer in the same scope: " + name);
+    seen.add(key);
+    const model = str(row.model, "").trim();
+    const reasoning = str(row.reasoning, "").trim();
+    return { repo, name, trigger, instruction, model, reasoning };
+  });
+}
+
+function parseReviewers(data: Record<string, unknown>): Reviewer[] {
+  const rows: unknown[] = [];
+  function collect(repo: string, agents: unknown): void {
+    if (agents === undefined) return;
+    if (!Array.isArray(agents)) throw new Error("review_agents must be an array of tables.");
+    for (const agent of agents) rows.push({ ...table(agent), repo });
+  }
+  collect("", data.review_agents);
+  for (const [repo, settings] of Object.entries(table(data.repos))) {
+    if (!REPO_PATTERN.test(repo)) throw new Error("Expected a repository like owner/repo.");
+    collect(repo, table(settings).review_agents);
+  }
+  return validateReviewers(rows);
+}
+
+function renderReviewers(agents: Reviewer[]): string {
+  return agents
+    .map(({ repo, ...reviewer }) => {
+      const prefix = repo ? 'repos."' + repo + '".' : "";
+      return "[[" + prefix + "review_agents]]\n" + stringify(reviewer);
+    })
+    .join("\n");
+}
+
+export function reviewersFor(agents: Reviewer[], repo: string): Reviewer[] {
+  const selected = new Map<string, Reviewer>();
+  for (const scope of ["", repo.toLowerCase()]) {
+    for (const agent of agents) if (agent.repo === scope) selected.set(agent.name, agent);
+  }
+  return [...selected.values()];
 }

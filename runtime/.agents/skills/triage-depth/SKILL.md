@@ -1,4 +1,7 @@
-<!-- Triage-depth rules: how closely the reviewer must read a PR. -->
+---
+name: triage-depth
+description: "ReviewBuddy — Triage-depth rules: how closely the reviewer must read a PR."
+---
 
 ## Triage depth
 
@@ -20,8 +23,3 @@ A single mild flag means the reviewer should look, but only lightly.
 
 Front-end changes: treat new screens, shared components, and theme or accessibility changes as a
 closer look; copy and spacing tweaks are Trivial. (Adjust this rule here as preferences evolve.)
-
-The reviewer's personal code paths (changes there deserve more attention):
-{{personalCodePaths}}
-
-{{workingDirectoryNote}}

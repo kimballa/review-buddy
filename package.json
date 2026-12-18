@@ -22,7 +22,8 @@
   },
   "dependencies": {
     "@openai/codex-sdk": "0.178.0",
-    "smol-toml": "1.9.1"
+    "smol-toml": "1.9.1",
+    "umzug": "3.8.3"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

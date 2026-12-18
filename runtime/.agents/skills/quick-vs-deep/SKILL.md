@@ -1,4 +1,7 @@
-<!-- Skills deciding whether the reviewer needs to look at all, and how deeply. -->
+---
+name: quick-vs-deep
+description: "ReviewBuddy — Skills deciding whether the reviewer needs to look at all, and how deeply."
+---
 
 ## Skill: do I need to look at all?
 

@@ -75,6 +75,24 @@ export async function captureScreenshots(window: BrowserWindow, directory: strin
     const image = await window.webContents.capturePage();
     writeFileSync(join(directory, shot.name), image.toPNG());
   }
+  await window.webContents.executeJavaScript('document.querySelector(".activity a").click()');
+  await sleep(200);
+  await window.webContents.executeJavaScript('document.querySelector(".prompt-toggle").click()');
+  await sleep(200);
+  await shoot(window, directory, "review-buddy-specialist.png");
+  await window.webContents.executeJavaScript('document.querySelector(".breadcrumb a").click()');
+  await sleep(200);
+  await window.webContents.executeJavaScript('document.querySelector("[aria-label=Settings]").click()');
+  await sleep(200);
+  await shoot(window, directory, "review-buddy-settings.png");
+  await window.webContents.executeJavaScript('document.querySelector("#settings button:last-child").click()');
+  await sleep(200);
+  await window.webContents.executeJavaScript('document.querySelector(".reviewers .buttons button").click()');
+  await sleep(200);
+  await shoot(window, directory, "review-buddy-reviewers.png");
+  await window.webContents.executeJavaScript(
+    'document.querySelector(".reviewers .buttons button:nth-of-type(2)").click()',
+  );
   // Synthetic drag: pick up the first row and hover the lower half of the third.
   await window.webContents.executeJavaScript(
     `window.__drag = new DataTransfer();

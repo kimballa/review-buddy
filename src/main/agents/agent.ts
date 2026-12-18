@@ -10,6 +10,9 @@ export interface AgentConversation {
   threadId: string;
   /** Full stored backscroll, oldest first, for agents that do not keep their own history. */
   history: ConversationMessage[];
+  reviewerNames?: string[];
+  model?: string;
+  reasoning?: string;
 }
 
 /** Result of one agent turn. */

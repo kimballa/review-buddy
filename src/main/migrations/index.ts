@@ -1,0 +1,45 @@
+import type { DatabaseSync } from "node:sqlite";
+import { Umzug } from "umzug";
+import { initial } from "./initial";
+import { messageReview } from "./messageReview";
+
+// Explicit imports keep migrations in the Electron main bundle.
+const migrations = [initial, messageReview];
+
+/** Hold the SQLite write lock from reading the ledger through committing all pending changes. */
+export async function migrate(db: DatabaseSync): Promise<void> {
+  const runner = new Umzug<DatabaseSync>({
+    migrations,
+    context: db,
+    logger: undefined,
+    storage: {
+      async executed() {
+        const names = db
+          .prepare("SELECT name FROM schema_migrations ORDER BY rowid")
+          .all()
+          .map((row) => String(row.name));
+        if (names.some((name, index) => migrations[index]?.name !== name)) {
+          throw new Error(
+            "This database has a migration history this version of ReviewBuddy does not support.",
+          );
+        }
+        return names;
+      },
+      async logMigration({ name }) {
+        db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(name);
+      },
+      async unlogMigration() {
+        throw new Error("ReviewBuddy migrations are forward-only.");
+      },
+    },
+  });
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)");
+    await runner.up();
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}

@@ -1,5 +1,6 @@
 // Demo mode: an in-memory fake GitHub and seeded queue so the UI can be explored without gh or Codex.
 
+import { templateFor } from "./skills";
 import { rollUpCi } from "../shared/ciStatus";
 import type { CheckContext } from "../shared/ciStatus";
 import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
@@ -130,7 +131,7 @@ const DEMO_PRS: DemoPr[] = [
     repo: "kimballa/review-buddy",
     number: 1423,
     title: "Tighten CODEOWNERS for src/auth",
-    author: "sam",
+    author: "reviewer",
     state: "open",
     section: "needsReview",
     checks: RUNNING,
@@ -340,8 +341,26 @@ export async function seedDemo(store: Store): Promise<void> {
       triageTag: demo.tag,
     });
     store.movePr(pr.key, demo.section, Number.MAX_SAFE_INTEGER);
-    for (const message of demo.messages) store.addMessage(pr.key, message.role, message.body);
+    for (const message of demo.messages)
+      store.addMessage(pr.key, message.role, message.body, {
+        template: message.body.startsWith("Handed to") ? templateFor("on-first-look") : "",
+      });
   }
+  const key = "kimballa/review-buddy#1412";
+  const reviewer = "Migration Reviewer";
+  store.addMessage(key, "activity", "Launching " + reviewer + "...", { launch: reviewer });
+  store.addMessage(key, "activity", "ReviewBuddy requested a review.", {
+    template: templateFor("specialist-review"),
+    reviewer,
+  });
+  store.addMessage(key, "agent", "The backfill runs in one transaction. Ask how many rows it will lock.", {
+    reviewer,
+  });
+  store.addMessage(
+    key,
+    "agent",
+    "Migration review confirms the backfill risk. Ask for row counts before approving.",
+  );
   store.addProposal(
     "kimballa/review-buddy#1412",
     "personal_code_paths",

@@ -20,6 +20,14 @@ export class FakeAgent implements ReviewAgent {
   /** @inheritdoc */
   async runTurn(conversation: AgentConversation, prompt: string): Promise<AgentReply> {
     await new Promise((resolve) => setTimeout(resolve, this.delayMs));
+    if (conversation.reviewerNames) {
+      return {
+        text: JSON.stringify({ reviewers: conversation.reviewerNames }),
+        threadId: conversation.threadId,
+      };
+    }
+    if (prompt.startsWith("[skill:specialist]"))
+      return { text: "The backfill may block writes. Check the table size.", threadId: "" };
     return { text: cannedReply(conversation.prKey, prompt), threadId: `fake-${conversation.prKey}` };
   }
 }

@@ -1,4 +1,7 @@
-<!-- Increment-report skill: steer the reviewer to the parts they must read. -->
+---
+name: increment-report
+description: "ReviewBuddy — Increment-report skill: steer the reviewer to the parts they must read."
+---
 
 ## Skill: increment report
 

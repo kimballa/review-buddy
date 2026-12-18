@@ -1,0 +1,37 @@
+import { expect, it, vi } from "vitest";
+import { CodexAgent } from "../src/main/agents/codexAgent";
+import { parseConfig } from "../src/main/config";
+
+const startThread = vi.hoisted(() => vi.fn(() => ({ run: async () => ({ finalResponse: "ok" }) })));
+vi.mock("@openai/codex-sdk", () => ({
+  Codex: class {
+    startThread = startThread;
+  },
+}));
+
+it("inherits each model setting independently without changing later main turns", async () => {
+  const config = parseConfig('model = "main"\nreasoning = "medium"');
+  const agent = new CodexAgent(config.agent, "runtime", process.execPath);
+  const context = { prKey: "o/r#1", threadId: "", history: [] };
+  await agent.runTurn({ ...context, model: "other", reasoning: "" }, "review");
+  await agent.runTurn({ ...context, model: "", reasoning: "high" }, "review");
+  await agent.runTurn(context, "main");
+  await new CodexAgent(parseConfig("").agent, "runtime", process.execPath).runTurn(context, "defaults");
+  expect(startThread).toHaveBeenNthCalledWith(
+    1,
+    expect.objectContaining({ model: "other", modelReasoningEffort: "medium" }),
+  );
+  expect(startThread).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({ model: "main", modelReasoningEffort: "high" }),
+  );
+  expect(startThread).toHaveBeenNthCalledWith(
+    3,
+    expect.objectContaining({ model: "main", modelReasoningEffort: "medium" }),
+  );
+  expect(startThread).toHaveBeenNthCalledWith(4, expect.not.objectContaining({ model: expect.any(String) }));
+  expect(startThread).toHaveBeenNthCalledWith(
+    4,
+    expect.not.objectContaining({ modelReasoningEffort: expect.any(String) }),
+  );
+});

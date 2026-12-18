@@ -9,7 +9,8 @@
 // per episode (background polls keep a dismissed banner hidden, a Sync shows it again), a
 // successful call clears it, and Check again clears it and polls once gh is signed in.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { seedPrompts } from "../src/main/skills";
+import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -30,10 +31,12 @@ interface FakePrState {
 /** Fake agent that also records every prompt it receives. */
 class RecordingAgent implements ReviewAgent {
   readonly name: string = "Recorder";
+  readonly contexts: AgentConversation[] = [];
   readonly prompts: string[] = [];
   private readonly inner: FakeAgent = new FakeAgent(0);
 
   runTurn(conversation: AgentConversation, prompt: string): Promise<AgentReply> {
+    this.contexts.push(conversation);
     this.prompts.push(prompt);
     return this.inner.runTurn(conversation, prompt);
   }
@@ -122,7 +125,9 @@ async function stubGh(args: string[]): Promise<string> {
 }
 
 function makeService(store: Store): ReviewService {
+  seedPrompts(dir);
   return new ReviewService({
+    promptsDir: dir,
     store,
     github: new GhCliClient(stubGh),
     agent,
@@ -160,8 +165,103 @@ function agentMessages(store: Store, key: string): number {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("ReviewService", () => {
+  it("keeps the template sent, rereads edits and only seeds missing prompts", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const path = join(dir, "on-first-look.md");
+    const template = "Custom [PR_URL]\n[PR_DETAILS]\n[PATCH]";
+    writeFileSync(path, template);
+    seedPrompts(dir);
+    await service.addPr("7");
+    await service.turns.whenIdle("o/r#7");
+    writeFileSync(path, "Changed");
+    expect(agent.prompts[0]).toContain("Custom https://github.com/o/r/pull/7");
+    expect(service.messages("o/r#7").find((m) => m.template)?.template).toBe(template);
+    store.close();
+  });
+
+  it("selects scoped reviewers, isolates specialist threads and resumes the main review", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const global = {
+      repo: "",
+      name: "Security",
+      trigger: "always",
+      instruction: "global guidance",
+      model: "",
+      reasoning: "",
+    };
+    const scoped = {
+      ...global,
+      repo: "o/r",
+      instruction: "$security-review",
+      model: "specialist-model",
+      reasoning: "high",
+    };
+    const reviewers = [global, scoped, { ...global, repo: "another/repo", name: "Unrelated" }];
+    expect(service.saveReviewers(reviewers)).toEqual({ ok: true });
+    expect(new ConfigFile(join(dir, "config.toml")).load().reviewAgents).toEqual(reviewers);
+    expect(service.saveReviewers([global, global]).ok).toBe(false);
+    service.currentConfig.reviewerLogin = "MIRA";
+    await service.addPr("o/r#7");
+    service.sendMessage("o/r#7", "private steering");
+    await service.turns.whenIdle("o/r#7");
+    expect(service.snapshot().prs[0].mine).toBe(true);
+    expect(agent.prompts[1]).toContain("Security");
+    expect(agent.prompts[1]).not.toMatch(/guidance|security-review|Unrelated|specialist-model/);
+    expect(agent.prompts[2]).toContain("$security-review");
+    expect(agent.prompts[2]).not.toMatch(/private steering|global guidance/);
+    expect(agent.contexts[2]).toMatchObject({
+      history: [],
+      threadId: "",
+      model: "specialist-model",
+      reasoning: "high",
+    });
+    expect(agent.prompts[3]).toContain("block writes");
+    expect(agent.contexts[3].threadId).toBe("fake-o/r#7");
+    expect(agent.prompts[4]).toContain("private steering");
+    expect(agent.contexts[4].history.every((message) => !message.reviewer)).toBe(true);
+    const messages = service.messages("o/r#7");
+    expect(messages.some((m) => m.body === "Launching Security...")).toBe(true);
+    expect(messages.filter((m) => m.reviewer === "Security").map((m) => m.role)).toEqual([
+      "activity",
+      "agent",
+    ]);
+    store.close();
+  });
+
+  it("combines surviving reviews and skips unselected reviewers", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    service.saveReviewers(
+      ["Docs", "Security", "Migration"].map((name) => ({
+        repo: "",
+        name,
+        trigger: "as needed",
+        instruction: name + " instructions",
+      })),
+    );
+    const run = agent.runTurn.bind(agent);
+    agent.runTurn = async (conversation, prompt) => {
+      if (conversation.reviewerNames)
+        return {
+          threadId: conversation.threadId,
+          text: JSON.stringify({ reviewers: ["Security", "Migration", "Migration", "Unknown"] }),
+        };
+      if (prompt.includes("Security instructions")) throw new Error("failed");
+      return run(conversation, prompt);
+    };
+    await service.addPr("o/r#7");
+    await service.turns.whenIdle("o/r#7");
+    const messages = service.messages("o/r#7");
+    expect(messages.flatMap((m) => (m.launch ? [m.launch] : []))).toEqual(["Security", "Migration"]);
+    expect(messages.some((m) => m.role === "system" && m.reviewer === "Security")).toBe(true);
+    expect(agent.prompts.at(-1)).toContain("block writes");
+    store.close();
+  });
+
   it("adds a PR, runs the first look, and applies its classification and proposal", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     expect(await service.addPr("https://github.com/o/r/pull/7")).toEqual({ ok: true, key: "o/r#7" });
     await service.turns.whenIdle("o/r#7");
@@ -186,7 +286,7 @@ describe("ReviewService", () => {
   });
 
   it("follows up on a new head commit using the unreviewed range", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
@@ -212,7 +312,7 @@ describe("ReviewService", () => {
   });
 
   it("moves merged PRs to Done unconditionally and stops polling them", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
@@ -228,7 +328,7 @@ describe("ReviewService", () => {
   });
 
   it("catches up once on an unreviewed head after a restart, including a missed first look", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const first: ReviewService = makeService(store);
     await first.addPr("7");
     await first.turns.whenIdle("o/r#7");
@@ -265,7 +365,7 @@ describe("ReviewService", () => {
   });
 
   it("shares one in-flight poll between overlapping callers", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
@@ -284,7 +384,7 @@ describe("ReviewService", () => {
   });
 
   it("gives the first look the PR description and the reviewer's thread text", async () => {
-    const service: ReviewService = makeService(new Store(":memory:"));
+    const service: ReviewService = makeService(await Store.open(":memory:"));
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
     const prompt: string = agent.prompts[0];
@@ -295,7 +395,7 @@ describe("ReviewService", () => {
   });
 
   it("falls back to the whole-PR patch when the range contains a merge commit", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
@@ -314,7 +414,7 @@ describe("ReviewService", () => {
   });
 
   it("treats repository names case-insensitively when detecting duplicates", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
@@ -333,7 +433,7 @@ describe("ReviewService", () => {
   });
 
   it("records the last completed CI result and keeps it through the next run", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
@@ -362,7 +462,7 @@ describe("ReviewService", () => {
   });
 
   it("shows the gh auth banner per failure episode and clears it after a successful call", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");

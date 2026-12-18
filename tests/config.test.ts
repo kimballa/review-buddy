@@ -45,6 +45,17 @@ describe("config TOML", () => {
     expect(parseConfig("prefers_reduced_motion = false\n").prefersReducedMotion).toBe(false);
   });
 
+  it("prefers top-level model settings and preserves legacy defaults on save", () => {
+    const legacy = '[agent]\nmodel = "old"\nreasoning_effort = "low"\n';
+    expect(parseConfig(legacy).agent).toMatchObject({ model: "old", reasoningEffort: "low" });
+    const config = parseConfig('model = "main"\nreasoning = "medium"\n' + legacy);
+    expect(config.agent).toMatchObject({ model: "main", reasoningEffort: "medium" });
+    const rendered = renderConfig(config);
+    expect(rendered.split("[window]")[0]).toContain('model = "main"');
+    expect(rendered.split("[window]")[0]).toContain('reasoning = "medium"');
+    expect(parseConfig(rendered)).toEqual(config);
+  });
+
   it("round-trips through renderConfig", () => {
     const config: AppConfig = applyConfigChange(
       {

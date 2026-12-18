@@ -1,4 +1,7 @@
-<!-- Skill: decide whether the latest commits addressed the reviewer's feedback. -->
+---
+name: feedback-addressed
+description: "ReviewBuddy — Skill: decide whether the latest commits addressed the reviewer's feedback."
+---
 
 ## Skill: was the feedback addressed?
 

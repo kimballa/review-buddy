@@ -1,6 +1,7 @@
 // IPC contract between the renderer and the main process, exposed on window.reviewBuddy.
 
 import type {
+  Reviewer,
   AddPrResult,
   AppSnapshot,
   ConversationMessage,
@@ -25,6 +26,8 @@ export const IPC = {
   setListWidth: "rb:setListWidth",
   decideProposal: "rb:decideProposal",
   openExternal: "rb:openExternal",
+  openPrompts: "rb:openPrompts",
+  saveReviewers: "rb:saveReviewers",
   openConfigFile: "rb:openConfigFile",
   refreshPr: "rb:refreshPr",
   recheckGhAuth: "rb:recheckGhAuth",
@@ -65,6 +68,8 @@ export interface ReviewBuddyApi {
   /** Opens an https://github.com URL in the default browser; other URLs are ignored. */
   openExternal(url: string): Promise<void>;
   /** Opens the TOML config file in the OS default editor. */
+  openPrompts(): Promise<string>;
+  saveReviewers(value: Reviewer[]): Promise<SaveResult>;
   openConfigFile(): Promise<void>;
   /** Polls one PR immediately. */
   refreshPr(key: string): Promise<void>;
