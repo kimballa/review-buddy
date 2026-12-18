@@ -816,13 +816,13 @@ export class ReviewService {
     }
     const template = templateFor("specialist-review", promptsDir);
     const results = await Promise.all(
-      selected.map(async ({ name, instruction }) => {
+      selected.map(async ({ name, instruction, model, reasoning }) => {
         store.addMessage(key, "activity", "Launching " + name + "...", { launch: name });
         store.addMessage(key, "activity", "ReviewBuddy requested a review.", { template, reviewer: name });
         onChange(key);
         try {
           const reply = await agent.runTurn(
-            { prKey: key, threadId: "", history: [] },
+            { prKey: key, threadId: "", history: [], model, reasoning },
             firstLookPrompt(context, patch, details, template, instruction),
           );
           store.addMessage(key, "agent", reply.text, { reviewer: name });

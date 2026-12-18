@@ -201,4 +201,6 @@ export interface Reviewer {
   name: string;
   trigger: string;
   instruction: string;
+  model: string;
+  reasoning: string;
 }

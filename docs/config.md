@@ -5,6 +5,8 @@ Preferences live in `$XDG_CONFIG_HOME/ReviewBuddy/config.toml` (default
 
 | Key | Default | Meaning |
 | --- | --- | --- |
+| `model` | `""` | Main model (blank uses your Codex default) |
+| `reasoning` | `""` | Main reasoning effort (blank uses your Codex default) |
 | `default_repo` | `""` | `owner/name` used for bare PR numbers |
 | `theme` | `"system"` | `system`, `light`, or `dark` (also set from the top bar) |
 | `poll_interval_seconds` | `90` | Seconds between polls of each PR in an active section (minimum 15) |
@@ -16,8 +18,6 @@ Preferences live in `$XDG_CONFIG_HOME/ReviewBuddy/config.toml` (default
 | `[window] x`, `y` | unset | Normal window screen position in pixels, saved when you move the window |
 | `[window] maximized` | `false` | Whether the window was last left maximized |
 | `[agent] kind` | `"codex"` | `codex` or `fake` |
-| `[agent] model` | `""` | Codex model override (empty uses your Codex default) |
-| `[agent] reasoning_effort` | `""` | Codex reasoning effort override |
 | `[agent] working_directory` | `""` | Local checkout for the agent; enables the "reimplements something existing" check |
 | `[agent] sandbox_mode` | `"read-only"` | Codex sandbox: `read-only`, `workspace-write`, or `danger-full-access` |
 | `[agent] network_access` | `false` | Opt-in network for agent commands such as `gh` (needs `workspace-write`) |
@@ -45,7 +45,13 @@ instruction = "Check authorization boundaries."
 name = "Security Reviewer"
 trigger = "always"
 instruction = "Use $security-review."
+model = ""
+reasoning = "high"
 ```
+
+Set `model` and `reasoning` before the first TOML table for the main agent. Each reviewer inherits
+those settings independently when its own field is blank or omitted. Older `[agent] model` and
+`[agent] reasoning_effort` settings are still read and move to the top level on save.
 
 The main agent sees names and triggers. Selected specialists receive their own instruction
 and PR context in separate Codex threads. Only the main conversation accepts your messages.

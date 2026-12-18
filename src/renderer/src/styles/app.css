@@ -1327,6 +1327,18 @@ body.resizing {
   }
 }
 
+[popovertarget="settings"] {
+  anchor-name: --settings-button;
+}
+#settings {
+  position-anchor: --settings-button;
+}
+[popovertarget="conversations"] {
+  anchor-name: --conversation-button;
+}
+#conversations {
+  position-anchor: --conversation-button;
+}
 .popup {
   position: fixed;
   inset: auto;

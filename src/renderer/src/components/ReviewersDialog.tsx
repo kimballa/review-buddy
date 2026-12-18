@@ -59,6 +59,22 @@ export function ReviewersDialog({
                 />
               </label>
               <label>
+                Model
+                <input
+                  placeholder="Inherit main model"
+                  value={row.model}
+                  onChange={(e) => change(index, "model", e.target.value)}
+                />
+              </label>
+              <label>
+                Reasoning
+                <input
+                  placeholder="Inherit main reasoning"
+                  value={row.reasoning}
+                  onChange={(e) => change(index, "reasoning", e.target.value)}
+                />
+              </label>
+              <label>
                 Trigger
                 <textarea
                   rows={2}
@@ -92,7 +108,10 @@ export function ReviewersDialog({
             className="btn"
             autoFocus
             onClick={() => {
-              setRows([...rows, { repo: "", name: "", trigger: "", instruction: "" }]);
+              setRows([
+                ...rows,
+                { repo: "", name: "", trigger: "", instruction: "", model: "", reasoning: "" },
+              ]);
               requestAnimationFrame(() =>
                 document.querySelector<HTMLInputElement>(".reviewer-list > :last-child input")?.focus(),
               );

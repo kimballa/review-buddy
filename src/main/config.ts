@@ -166,8 +166,8 @@ export function parseConfig(text: string): AppConfig {
     },
     agent: {
       kind: agent.kind === "fake" ? "fake" : "codex",
-      model: str(agent.model, ""),
-      reasoningEffort: str(agent.reasoning_effort, ""),
+      model: str(data.model, str(agent.model, "")).trim(),
+      reasoningEffort: str(data.reasoning, str(agent.reasoning_effort, "")).trim(),
       workingDirectory: str(agent.working_directory, ""),
       sandboxMode: sandbox === "workspace-write" || sandbox === "danger-full-access" ? sandbox : "read-only",
       networkAccess: agent.network_access === true,
@@ -205,6 +205,10 @@ export function renderConfig(config: AppConfig): string {
   return `# ReviewBuddy preferences. Hand-editable; ReviewBuddy rewrites this file when you change
 # the theme, window size, or queue width in the app or approve an agent config proposal.
 
+# Optional Codex overrides; empty strings use your Codex CLI defaults.
+model = ${tomlValue(config.agent.model)}
+reasoning = ${tomlValue(config.agent.reasoningEffort)}
+
 # Repository used when you add a bare PR number, e.g. "kimballa/review-buddy".
 default_repo = ${tomlValue(config.defaultRepo)}
 
@@ -234,9 +238,6 @@ ${windowBoundsToml(config.window)}maximized = ${config.window.maximized}
 [agent]
 # "codex" (Codex SDK, uses your ~/.codex login) or "fake" (canned replies, no credentials).
 kind = ${tomlValue(config.agent.kind)}
-# Optional Codex overrides; empty strings use your Codex CLI defaults.
-model = ${tomlValue(config.agent.model)}
-reasoning_effort = ${tomlValue(config.agent.reasoningEffort)}
 # Local checkout the agent can inspect (enables the "reimplements something existing" check).
 working_directory = ${tomlValue(config.agent.workingDirectory)}
 # Codex sandbox: "read-only" (default), "workspace-write", or "danger-full-access".
@@ -372,7 +373,9 @@ export function validateReviewers(value: unknown): Reviewer[] {
     const key = repo + ":" + name;
     if (seen.has(key)) throw new Error("Duplicate reviewer in the same scope: " + name);
     seen.add(key);
-    return { repo, name, trigger, instruction };
+    const model = str(row.model, "").trim();
+    const reasoning = str(row.reasoning, "").trim();
+    return { repo, name, trigger, instruction, model, reasoning };
   });
 }
 
@@ -393,9 +396,9 @@ function parseReviewers(data: Record<string, unknown>): Reviewer[] {
 
 function renderReviewers(agents: Reviewer[]): string {
   return agents
-    .map(({ repo, name, trigger, instruction }) => {
+    .map(({ repo, ...reviewer }) => {
       const prefix = repo ? 'repos."' + repo + '".' : "";
-      return "[[" + prefix + "review_agents]]\n" + stringify({ name, trigger, instruction });
+      return "[[" + prefix + "review_agents]]\n" + stringify(reviewer);
     })
     .join("\n");
 }

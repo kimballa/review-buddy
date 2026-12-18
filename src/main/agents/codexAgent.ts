@@ -79,7 +79,7 @@ export class CodexAgent implements ReviewAgent {
     return options;
   }
 
-  private threadOptions(): ThreadOptions {
+  private threadOptions(conversation: AgentConversation): ThreadOptions {
     const options: NonNullable<ThreadOptions> = {
       workingDirectory: this.runtimeDirectory,
       skipGitRepoCheck: true,
@@ -87,11 +87,11 @@ export class CodexAgent implements ReviewAgent {
       approvalPolicy: "never",
       networkAccessEnabled: this.config.networkAccess,
     };
-    if (this.config.model) options.model = this.config.model;
-    if (this.config.reasoningEffort) {
-      options.modelReasoningEffort = this.config
-        .reasoningEffort as NonNullable<ThreadOptions>["modelReasoningEffort"];
-    }
+    const model = conversation.model || this.config.model;
+    const reasoning = conversation.reasoning || this.config.reasoningEffort;
+    if (model) options.model = model;
+    if (reasoning)
+      options.modelReasoningEffort = reasoning as NonNullable<ThreadOptions>["modelReasoningEffort"];
     return options;
   }
 
@@ -99,8 +99,8 @@ export class CodexAgent implements ReviewAgent {
   async runTurn(conversation: AgentConversation, prompt: string): Promise<AgentReply> {
     const codex: CodexInstance = await this.client();
     const thread = conversation.threadId
-      ? codex.resumeThread(conversation.threadId, this.threadOptions())
-      : codex.startThread(this.threadOptions());
+      ? codex.resumeThread(conversation.threadId, this.threadOptions(conversation))
+      : codex.startThread(this.threadOptions(conversation));
     // A resumed Codex thread already holds the backscroll; a new one gets the stored history.
     const input: string = conversation.threadId ? prompt : withHistory(conversation, prompt);
     const outputSchema = conversation.reviewerNames

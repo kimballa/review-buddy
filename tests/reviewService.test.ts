@@ -183,8 +183,21 @@ describe("ReviewService", () => {
   it("selects scoped reviewers, isolates specialist threads and resumes the main review", async () => {
     const store = new Store(":memory:");
     const service = makeService(store);
-    const global = { repo: "", name: "Security", trigger: "always", instruction: "global guidance" };
-    const scoped = { ...global, repo: "o/r", instruction: "$security-review" };
+    const global = {
+      repo: "",
+      name: "Security",
+      trigger: "always",
+      instruction: "global guidance",
+      model: "",
+      reasoning: "",
+    };
+    const scoped = {
+      ...global,
+      repo: "o/r",
+      instruction: "$security-review",
+      model: "specialist-model",
+      reasoning: "high",
+    };
     const reviewers = [global, scoped, { ...global, repo: "another/repo", name: "Unrelated" }];
     expect(service.saveReviewers(reviewers)).toEqual({ ok: true });
     expect(new ConfigFile(join(dir, "config.toml")).load().reviewAgents).toEqual(reviewers);
@@ -195,10 +208,15 @@ describe("ReviewService", () => {
     await service.turns.whenIdle("o/r#7");
     expect(service.snapshot().prs[0].mine).toBe(true);
     expect(agent.prompts[1]).toContain("Security");
-    expect(agent.prompts[1]).not.toMatch(/guidance|security-review|Unrelated/);
+    expect(agent.prompts[1]).not.toMatch(/guidance|security-review|Unrelated|specialist-model/);
     expect(agent.prompts[2]).toContain("$security-review");
     expect(agent.prompts[2]).not.toMatch(/private steering|global guidance/);
-    expect(agent.contexts[2]).toMatchObject({ history: [], threadId: "" });
+    expect(agent.contexts[2]).toMatchObject({
+      history: [],
+      threadId: "",
+      model: "specialist-model",
+      reasoning: "high",
+    });
     expect(agent.prompts[3]).toContain("block writes");
     expect(agent.contexts[3].threadId).toBe("fake-o/r#7");
     expect(agent.prompts[4]).toContain("private steering");
