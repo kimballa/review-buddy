@@ -642,14 +642,26 @@ body.resizing {
   0%,
   100% {
     opacity: 0.55;
-    box-shadow: 0 0 1px var(--ci-color);
-    transform: scale(0.85);
+    box-shadow: 0 0 3px var(--ci-color);
+    transform: scale(0.95);
   }
   50% {
     opacity: 1;
-    box-shadow: 0 0 12px 3px var(--ci-color);
-    transform: scale(1.05);
+    box-shadow: 0 0 7px var(--ci-color);
+    transform: scale(1.02);
   }
+}
+
+.actions .github-icon {
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  mask: url("../assets/mark-github.svg") center / contain no-repeat;
+}
+
+.btn.sync:disabled:not(.busy):hover {
+  background: transparent;
+  box-shadow: none;
 }
 
 .btn.sync .sync-icon {

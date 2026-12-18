@@ -9,4 +9,4 @@ enabled) to work from the reviewer's review threads on this PR. Then:
   whether the reviewer can close it.
 - For each thread the **author resolved**, check that the patch really fixes it. Flag any that were
   resolved without a matching fix.
-- Finish with one line: "Addressed: X of Y threads."
+- End the feedback assessment with "Addressed: X of Y threads." only when Y is greater than zero.
