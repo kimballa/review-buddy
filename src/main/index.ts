@@ -141,6 +141,16 @@ async function createService(): Promise<ReviewService> {
     config = {
       ...config,
       defaultRepo: "kimballa/review-buddy",
+      reviewAgents: [
+        {
+          repo: "kimballa/review-buddy",
+          name: "Migration Reviewer",
+          trigger: "When the schema changes",
+          instruction: "Check migrations for long locks.",
+          model: "",
+          reasoning: "",
+        },
+      ],
       pollIntervalSeconds: 15,
       theme: toThemePreference(process.env.REVIEWBUDDY_THEME ?? config.theme),
       agent: { ...config.agent, kind: "fake" },

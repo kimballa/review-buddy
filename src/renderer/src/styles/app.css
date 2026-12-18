@@ -306,12 +306,27 @@ body.resizing {
   cursor: default;
 }
 
+.btn.icon[popovertarget="settings"]:has(.badge-count) {
+  width: auto;
+  padding: 0 8px;
+}
+#settings button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+#settings .badge-count {
+  background: #737373;
+  color: white;
+}
 .badge-count {
+  font-weight: 700;
+  text-align: center;
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
   border-radius: 9px;
-  background: var(--accent-2);
+  background: var(--accent);
   color: var(--accent-ink);
   font-size: 11px;
   line-height: 18px;
@@ -1410,7 +1425,31 @@ body.resizing {
 .reviewer-list {
   overflow: auto;
 }
-.reviewers .proposal-item {
+.reviewer-list details {
+  border-top: 1px solid var(--border);
+}
+.reviewer-list summary {
+  cursor: pointer;
+  padding: 10px 4px;
+  overflow-wrap: anywhere;
+}
+.reviewer-list summary::marker {
+  color: var(--accent);
+}
+.reviewer-list summary span {
+  float: right;
+  color: var(--text-dim);
+  font: 12px/1.6 var(--font-mono);
+  max-width: 50%;
+  overflow-wrap: anywhere;
+}
+.reviewer-list summary:hover,
+.reviewer-list details[open] summary {
+  color: var(--accent);
+  background: var(--row-hover);
+}
+.reviewer-fields {
+  padding: 10px 4px;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;

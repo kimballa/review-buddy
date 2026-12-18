@@ -130,6 +130,8 @@ export function App(): ReactElement {
   // Undefined until the selected PR's conversation has loaded.
   const messages: ConversationMessage[] | undefined =
     conversation.key === effectiveKey ? conversation.messages : undefined;
+  const proposalCount = snapshot.proposals.length;
+  const proposalBadge = proposalCount > 0 ? <span className="badge-count">{proposalCount}</span> : null;
   const agentName: string = "ReviewBuddy";
   const listWidth: number = clampListWidth(pendingListWidth ?? snapshot.config.listWidth, windowWidth);
 
@@ -188,15 +190,7 @@ export function App(): ReactElement {
           show done
         </label>
         <span className="spacer" />
-        <Tooltip content="Agent config proposals">
-          <button className="btn" onClick={() => setShowProposals(true)}>
-            ⚙ Proposals
-            {snapshot.proposals.length > 0 && (
-              <span className="badge-count">{snapshot.proposals.length}</span>
-            )}
-          </button>
-        </Tooltip>
-        <Tooltip content="Settings">
+        <Tooltip content={proposalCount ? "Settings · " + proposalCount + " pending proposals" : "Settings"}>
           <button className="btn icon" aria-label="Settings" popoverTarget="settings">
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
               <path
@@ -208,6 +202,7 @@ export function App(): ReactElement {
               />
               <circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" strokeWidth="1.8" />
             </svg>
+            {proposalBadge}
           </button>
         </Tooltip>
         <div className="popup" id="settings" popover="auto" onClick={(e) => e.currentTarget.hidePopover()}>
@@ -215,6 +210,7 @@ export function App(): ReactElement {
           <button onClick={() => void window.reviewBuddy.openPrompts().then(setSaveError)}>
             Prompts directory
           </button>
+          <button onClick={() => setShowProposals(true)}>Proposals{proposalBadge}</button>
           <button onClick={() => setShowAgents(true)}>Review agents</button>
         </div>
         <div className="segmented" role="group" aria-label="Theme">
