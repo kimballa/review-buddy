@@ -9,4 +9,5 @@ if [[ "$(uname -s)" == Darwin && -z "${ELECTRON_EXEC_PATH:-}" ]]; then
   ELECTRON_EXEC_PATH="$(node scripts/prepareLocalElectron.mjs)"
   export ELECTRON_EXEC_PATH
 fi
-exec pnpm dev "$@"
+cd runtime
+exec pnpm --dir .. dev "$@"

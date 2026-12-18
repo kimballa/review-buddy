@@ -93,6 +93,11 @@ export function TagChips({ pr }: TagChipsProps): ReactElement {
   const [adding, setAdding] = useState<boolean>(false);
   return (
     <>
+      {pr.mine && (
+        <Tooltip content="You authored this PR">
+          <span className="chip mine">mine</span>
+        </Tooltip>
+      )}
       {pr.triageTag && (
         <Tooltip content="Agent tag">
           <span className="chip">{pr.triageTag}</span>

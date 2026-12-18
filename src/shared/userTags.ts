@@ -21,6 +21,7 @@ export function checkUserTag(input: string, userTags: readonly string[], agentTa
     return { ok: false, error: `Tags are at most ${MAX_USER_TAG_LENGTH} characters.` };
   }
   const lower: string = tag.toLowerCase();
+  if (lower === "mine") return { ok: false, error: "The mine tag is assigned automatically." };
   if ([...userTags, agentTag].some((existing: string) => existing.toLowerCase() === lower)) {
     return { ok: false, error: `This PR already has the tag "${tag}".` };
   }

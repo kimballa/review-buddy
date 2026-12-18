@@ -129,8 +129,17 @@ The SDK is loaded the first time the agent runs. Without Codex credentials the a
 each failed turn shows up as a warning in that PR's conversation. Set `kind = "fake"` to use
 canned replies.
 
-The agent's prompts are the bundled skill files in [`src/main/skills/`](src/main/skills/): first
-look, follow-up, triage depth, quick vs deep, increment report, pre-screen, feedback addressed, and
-the output contract. Agents return structured `reviewbuddy-classification` and
+## Customizing reviews
+
+Filter by **mine** to see PRs you authored. Click the ellipsis on a handoff to see the template
+used for that turn. Open **Settings → Prompts directory** to edit prompts. ReviewBuddy restores
+missing files on startup and keeps your changes. Codex runs in the [runtime](runtime/.agents/skills/)
+directory so it can discover the bundled skills alongside your personal skills.
+
+Use **Settings → Review agents** to add specialist reviewers. After the first look, ReviewBuddy
+chooses reviewers by trigger and incorporates their findings. Click a reviewer’s name or use the
+conversation menu to read their review. Your draft stays in the main conversation.
+
+Agents return structured `reviewbuddy-classification` and
 `reviewbuddy-config-proposal` fenced JSON blocks. ReviewBuddy applies them (moves the PR, records a
 reclassification note, queues proposals) and renders them as inline cards.

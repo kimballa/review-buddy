@@ -23,7 +23,10 @@ import type {
 
 /** PR fields the poller and agent may update; key, repo, number, and ordering are managed separately. */
 export type PrUpdate = Partial<
-  Omit<TrackedPr, "key" | "repo" | "number" | "section" | "position" | "userTags" | "addedAt" | "updatedAt">
+  Omit<
+    TrackedPr,
+    "key" | "repo" | "number" | "section" | "position" | "mine" | "userTags" | "addedAt" | "updatedAt"
+  >
 > & {
   /** Total PR conversation comment count, used to detect new comments. */
   commentCount?: number;
@@ -79,6 +82,12 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_pr_key ON messages (pr_key, id);
+CREATE TABLE IF NOT EXISTS message_context (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  reviewer TEXT NOT NULL,
+  launch TEXT NOT NULL,
+  template TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS pr_tags (
   pr_key TEXT NOT NULL,
   tag TEXT NOT NULL,
@@ -149,6 +158,9 @@ function rowToMessage(row: Row): ConversationMessage {
     id: Number(row.id),
     prKey: String(row.pr_key),
     role: String(row.role) as MessageRole,
+    launch: row.launch ? String(row.launch) : undefined,
+    reviewer: row.reviewer ? String(row.reviewer) : undefined,
+    template: row.template ? String(row.template) : undefined,
     body: String(row.body),
     createdAt: String(row.created_at),
   };
@@ -388,12 +400,25 @@ export class Store {
    * @param body Markdown body.
    * @returns The stored message.
    */
-  addMessage(prKey: string, role: MessageRole, body: string): ConversationMessage {
+  addMessage(
+    prKey: string,
+    role: MessageRole,
+    body: string,
+    {
+      template = "",
+      reviewer = "",
+      launch = "",
+    }: Pick<ConversationMessage, "template" | "reviewer" | "launch"> = {},
+  ): ConversationMessage {
     const result = this.db
       .prepare("INSERT INTO messages (pr_key, role, body, created_at) VALUES (?, ?, ?, ?)")
       .run(prKey, role, body, this.timestamp());
+    if (template || reviewer || launch)
+      this.db
+        .prepare("INSERT INTO message_context VALUES (?, ?, ?, ?)")
+        .run(result.lastInsertRowid, reviewer, launch, template);
     const row: Row = this.db
-      .prepare("SELECT * FROM messages WHERE id = ?")
+      .prepare("SELECT * FROM messages LEFT JOIN message_context ON message_id = id WHERE id = ?")
       .get(result.lastInsertRowid) as Row;
     return rowToMessage(row);
   }
@@ -405,9 +430,13 @@ export class Store {
    * @returns Messages in insertion order.
    */
   listMessages(prKey: string): ConversationMessage[] {
-    return (this.db.prepare("SELECT * FROM messages WHERE pr_key = ? ORDER BY id").all(prKey) as Row[]).map(
-      rowToMessage,
-    );
+    return (
+      this.db
+        .prepare(
+          "SELECT * FROM messages LEFT JOIN message_context ON message_id = id WHERE pr_key = ? ORDER BY id",
+        )
+        .all(prKey) as Row[]
+    ).map(rowToMessage);
   }
 
   /**

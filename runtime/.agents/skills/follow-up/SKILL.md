@@ -1,4 +1,7 @@
-<!-- Follow-up skill: run when new commits or comments arrive on a tracked PR. -->
+---
+name: follow-up
+description: "ReviewBuddy — Follow-up skill: run when new commits or comments arrive on a tracked PR."
+---
 
 ## Skill: follow-up look
 
@@ -11,3 +14,5 @@ last reviewed commit to the current head, even when several commits landed.
 4. End with one `reviewbuddy-classification` block. A few corrections, or several simple one-liners
    that all implement the reviewer's feedback, belong in `quickGlance`. Leave `summary` empty
    unless the PR's purpose changed.
+
+Read and apply [feedback-addressed](../feedback-addressed/SKILL.md), [triage-depth](../triage-depth/SKILL.md), [directives](../directives/SKILL.md).

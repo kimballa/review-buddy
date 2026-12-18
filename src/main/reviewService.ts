@@ -28,12 +28,12 @@ import type {
   TrackedPr,
 } from "../shared/types";
 import type { ReviewAgent } from "./agents/agent";
-import { applyConfigChange } from "./config";
+import { applyConfigChange, validateReviewers, reviewersFor } from "./config";
 import type { AppConfig, ConfigFile } from "./config";
 import { diffAnchor } from "./github";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
 import { elapsed, log } from "./log";
-import { chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
+import { templateFor, expand, chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
 import type { PrDetails, PromptContext } from "./skills";
 import type { Store } from "./store";
 import { TurnQueue } from "./turnQueue";
@@ -53,6 +53,7 @@ export interface ReviewServiceDeps {
   config: AppConfig;
   /** Database path shown in settings. */
   databasePath: string;
+  promptsDir: string;
   /** True in demo mode. */
   demo: boolean;
   /** Called with a PR key when that PR's conversation changes, or with no key for queue-wide changes. */
@@ -107,6 +108,19 @@ export class ReviewService {
     );
   }
 
+  get promptsDir(): string {
+    return this.deps.promptsDir;
+  }
+
+  saveReviewers(value: unknown): SaveResult {
+    const result = this.updateConfig(
+      (fresh) => ({ ...fresh, reviewAgents: validateReviewers(value) }),
+      "review agents",
+    );
+    if (result.ok) this.deps.onChange();
+    return result;
+  }
+
   /** Current configuration. */
   get currentConfig(): AppConfig {
     return this.config;
@@ -123,13 +137,17 @@ export class ReviewService {
    * @returns Queue, proposals, agent activity, and config.
    */
   snapshot(): AppSnapshot {
+    const login = (this.config.reviewerLogin || this.loginCache).toLowerCase();
     const activity: Record<string, AgentActivity> = {};
     for (const key of this.queue.activeKeys()) activity[key] = this.queue.activity(key);
     return {
-      prs: this.deps.store.listPrs(),
+      prs: this.deps.store
+        .listPrs()
+        .map((pr) => ({ ...pr, mine: !!login && pr.author.toLowerCase() === login })),
       proposals: this.deps.store.listPendingProposals(),
       activity,
       config: {
+        reviewAgents: this.config.reviewAgents,
         defaultRepo: this.config.defaultRepo,
         theme: this.config.theme,
         listWidth: this.config.window.listWidth,
@@ -467,6 +485,7 @@ export class ReviewService {
   /** Starts (or restarts) the periodic poll of active PRs. */
   startPolling(): void {
     this.stopPolling();
+    void this.reviewerLogin().then(() => this.deps.onChange());
     this.pollTimer = setInterval(() => void this.pollAll(), this.config.pollIntervalSeconds * 1000);
     void this.pollAll();
   }
@@ -669,12 +688,19 @@ export class ReviewService {
       const context: PromptContext = await this.promptContext(pr);
       const threadId: string = this.deps.store.getAgentThreadId(key);
       let prompt: string;
+      const template = templateFor(
+        job.kind === "firstLook" ? "on-first-look" : job.kind === "followUp" ? "on-new-patch" : "on-message",
+        this.deps.promptsDir,
+      );
+      let firstLook: { details: PrDetails; patch: string } | undefined;
       let reviewedSha: string | undefined;
       if (job.kind === "firstLook") {
         const details: PrDetails = await this.prDetails(pr);
-        prompt = firstLookPrompt(context, await this.deps.github.fetchDiff(refOf(pr)), details);
+        const patch = await this.deps.github.fetchDiff(refOf(pr));
+        firstLook = { details, patch };
+        prompt = firstLookPrompt(context, patch, details, template);
         reviewedSha = pr.headSha;
-        this.handOff(key, "first look");
+        this.handOff(key, "first look", template);
       } else if (job.kind === "followUp") {
         const from: string = pr.lastReviewedSha;
         const to: string = pr.headSha;
@@ -698,18 +724,23 @@ export class ReviewService {
             handOffText = `follow-up with the whole PR (${check.reason})`;
           }
         }
-        prompt = followUpPrompt(context, {
-          fromSha: from || "PR base",
-          toSha: to,
-          patch,
-          patchNote,
-          activity: job.activity,
-          details,
-        });
+        prompt = followUpPrompt(
+          context,
+          {
+            fromSha: from || "PR base",
+            toSha: to,
+            patch,
+            patchNote,
+            activity: job.activity,
+            details,
+          },
+          template,
+        );
         reviewedSha = to;
-        this.handOff(key, handOffText);
+        this.handOff(key, handOffText, template);
       } else {
-        prompt = chatPrompt(job.messages, threadId ? undefined : context);
+        prompt = chatPrompt(job.messages, context, template);
+        this.handOff(key, "your message", template);
       }
       const started: number = Date.now();
       log.info(
@@ -717,7 +748,7 @@ export class ReviewService {
         `${key} sending ${prompt.length} chars to ${this.deps.agent.name}${threadId ? " (resuming thread)" : " (new thread)"}`,
       );
       const reply = await this.deps.agent.runTurn(
-        { prKey: key, threadId, history: this.deps.store.listMessages(key) },
+        { prKey: key, threadId, history: this.mainHistory(key) },
         prompt,
       );
       log.info(
@@ -729,6 +760,7 @@ export class ReviewService {
       this.deps.store.addMessage(key, "agent", reply.text);
       if (reviewedSha) this.deps.store.updatePr(key, { lastReviewedSha: reviewedSha });
       this.applyDirectives(key, parseDirectives(reply.text));
+      if (firstLook) await this.specialistReviews(pr, context, firstLook.details, firstLook.patch);
     } catch (error: unknown) {
       const message: string = error instanceof Error ? error.message : String(error);
       log.error("agent", `${key} ${this.deps.agent.name} turn failed`, error);
@@ -738,9 +770,83 @@ export class ReviewService {
     this.deps.onChange(key);
   }
 
-  private handOff(key: string, what: string): void {
-    this.deps.store.addMessage(key, "activity", `Handed to ${this.deps.agent.name}: ${what}.`);
+  private handOff(key: string, what: string, template: string): void {
+    this.deps.store.addMessage(key, "activity", `Handed to ReviewBuddy: ${what}.`, { template });
     this.deps.onChange(key);
+  }
+
+  private mainHistory(key: string): ConversationMessage[] {
+    return this.deps.store.listMessages(key).filter((message) => !message.reviewer);
+  }
+
+  private async specialistReviews(
+    pr: TrackedPr,
+    context: PromptContext,
+    details: PrDetails,
+    patch: string,
+  ): Promise<void> {
+    const reviewers = reviewersFor(this.config.reviewAgents, pr.repo);
+    if (!reviewers.length) return;
+    const { key } = pr;
+    const { store, agent, onChange, promptsDir } = this.deps;
+    const choose = templateFor("choose-reviewers", promptsDir);
+    const table = reviewers.map(({ name, trigger }) => ({ name, trigger }));
+    this.handOff(key, "choosing reviewers", choose);
+    const selection = await agent.runTurn(
+      {
+        prKey: key,
+        threadId: store.getAgentThreadId(key),
+        history: this.mainHistory(key),
+        reviewerNames: table.map((row) => row.name),
+      },
+      expand(choose, { REVIEWERS: JSON.stringify(table, null, 2) }),
+    );
+    if (selection.threadId) store.setAgentThreadId(key, selection.threadId);
+    let names: unknown;
+    try {
+      names = JSON.parse(selection.text)?.reviewers;
+    } catch {
+      /* Report invalid selections without exposing model output. */
+    }
+    if (!Array.isArray(names)) throw new Error("Invalid reviewer selection.");
+    const selected = reviewers.filter((row) => names.includes(row.name));
+    if (!selected.length) {
+      store.addMessage(key, "activity", "ReviewBuddy selected no specialists.");
+      return;
+    }
+    const template = templateFor("specialist-review", promptsDir);
+    const results = await Promise.all(
+      selected.map(async ({ name, instruction }) => {
+        store.addMessage(key, "activity", "Launching " + name + "...", { launch: name });
+        store.addMessage(key, "activity", "ReviewBuddy requested a review.", { template, reviewer: name });
+        onChange(key);
+        try {
+          const reply = await agent.runTurn(
+            { prKey: key, threadId: "", history: [] },
+            firstLookPrompt(context, patch, details, template, instruction),
+          );
+          store.addMessage(key, "agent", reply.text, { reviewer: name });
+          return { name, feedback: reply.text };
+        } catch {
+          store.addMessage(key, "system", name + " could not run.", { reviewer: name });
+          store.addMessage(key, "system", name + " could not run.");
+          return null;
+        } finally {
+          onChange(key);
+        }
+      }),
+    );
+    const feedback = results.filter((row) => row !== null);
+    if (!feedback.length) return;
+    const combine = templateFor("combine-reviews", promptsDir);
+    this.handOff(key, "combining specialist feedback", combine);
+    const reply = await agent.runTurn(
+      { prKey: key, threadId: store.getAgentThreadId(key), history: this.mainHistory(key) },
+      expand(combine, { FEEDBACK: JSON.stringify(feedback, null, 2) }),
+    );
+    if (reply.threadId) store.setAgentThreadId(key, reply.threadId);
+    store.addMessage(key, "agent", reply.text);
+    this.applyDirectives(key, parseDirectives(reply.text));
   }
 
   private applyDirectives(key: string, directives: ParsedDirectives): void {

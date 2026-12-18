@@ -1,4 +1,7 @@
-<!-- First-look skill: run when a PR is added to the queue. -->
+---
+name: first-look
+description: "ReviewBuddy — First-look skill: run when a PR is added to the queue."
+---
 
 ## Skill: first look
 
@@ -10,3 +13,5 @@ Read the whole PR (description, patch, existing review threads). Then:
    PR gets an increment report and a pre-screen.
 4. End with exactly one `reviewbuddy-classification` block (see the output contract). Use the
    `summary` field for a 1–3 sentence description of what the PR does.
+
+Read and apply [quick-vs-deep](../quick-vs-deep/SKILL.md), [triage-depth](../triage-depth/SKILL.md), [increment-report](../increment-report/SKILL.md), [pre-screen](../pre-screen/SKILL.md), [directives](../directives/SKILL.md).

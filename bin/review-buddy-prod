@@ -10,4 +10,5 @@ if [[ "$(uname -s)" == Darwin && -z "${ELECTRON_EXEC_PATH:-}" ]]; then
   export ELECTRON_EXEC_PATH
 fi
 pnpm build
-exec pnpm start "$@"
+cd runtime
+exec pnpm --dir .. start "$@"

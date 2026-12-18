@@ -1,4 +1,7 @@
-<!-- Output contract: structured blocks ReviewBuddy parses out of agent replies. -->
+---
+name: directives
+description: "ReviewBuddy — Output contract: structured blocks ReviewBuddy parses out of agent replies."
+---
 
 ## Output contract
 

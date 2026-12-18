@@ -29,3 +29,23 @@ Set the `[tools]` paths only if ReviewBuddy cannot find `gh` or `codex`, or you 
 `~/` is expanded. Run `which gh` or `which codex` in a terminal to find the path, and restart
 ReviewBuddy after changing them. An invalid path shows up in the GitHub banner (for `gh_path`) or
 as a failed agent turn (for `codex_path`).
+
+## Review agents
+
+Use **Settings → Review agents** or add tables like these to the config file. Restart after
+manual edits. A repository entry replaces the global reviewer of the same name for that repo.
+
+```toml
+[[review_agents]]
+name = "Security Reviewer"
+trigger = "If the change touches permissions"
+instruction = "Check authorization boundaries."
+
+[[repos."owner/repo".review_agents]]
+name = "Security Reviewer"
+trigger = "always"
+instruction = "Use $security-review."
+```
+
+The main agent sees names and triggers. Selected specialists receive their own instruction
+and PR context in separate Codex threads. Only the main conversation accepts your messages.

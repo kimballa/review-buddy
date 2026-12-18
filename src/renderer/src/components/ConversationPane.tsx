@@ -49,19 +49,54 @@ function MessageView({
   agentName,
   fileIndex,
   queued,
+  select,
 }: {
   message: ConversationMessage;
   agentName: string;
   fileIndex: PrFileIndex | null;
   queued: boolean;
+  select: (name: string) => void;
 }): ReactElement {
+  const { launch } = message;
+  const [expanded, setExpanded] = useState(false);
   if (message.role === "activity") {
     return (
-      <div className="msg activity">
-        <span className="prompt">›</span>
-        <span className="time">{timeOf(message.createdAt)}</span>
-        <Markdown source={message.body} fileIndex={fileIndex} />
-      </div>
+      <>
+        <div className="msg activity">
+          <span className="prompt">›</span>
+          <span className="time">{timeOf(message.createdAt)}</span>
+          {launch ? (
+            <span>
+              Launching{" "}
+              <a
+                href="#conversation"
+                onClick={(e) => {
+                  e.preventDefault();
+                  select(launch);
+                }}
+              >
+                {launch}
+              </a>
+              ...
+            </span>
+          ) : (
+            <Markdown source={message.body} fileIndex={fileIndex} />
+          )}
+          {message.template && (
+            <Tooltip content={expanded ? "Hide prompt" : "Show prompt"}>
+              <button
+                className="prompt-toggle"
+                aria-label="Toggle prompt"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)}
+              >
+                …
+              </button>
+            </Tooltip>
+          )}
+        </div>
+        {expanded && <pre className="prompt-panel">{message.template}</pre>}
+      </>
     );
   }
   if (message.role === "system") {
@@ -87,11 +122,20 @@ function MessageView({
  */
 export function ConversationPane({
   pr,
-  messages,
+  messages: allMessages,
   activity,
   agentName,
   reducedMotion,
 }: ConversationPaneProps): ReactElement {
+  const [choice, setChoice] = useState({ key: pr.key, name: "" });
+  const reviewers = [
+    ...new Set(allMessages?.flatMap((message) => (message.reviewer ? [message.reviewer] : []))),
+  ];
+  const reviewer = choice.key === pr.key && reviewers.includes(choice.name) ? choice.name : "";
+  const messages = allMessages?.filter((message) => (message.reviewer ?? "") === reviewer);
+  function select(name: string): void {
+    setChoice({ key: pr.key, name });
+  }
   const [draft, setDraft] = useState<string>("");
   // Changed files for code-reference links, tagged with the PR and head they describe.
   const [files, setFiles] = useState<{ key: string; index: PrFileIndex | null }>({ key: "", index: null });
@@ -133,7 +177,7 @@ export function ConversationPane({
     if (!box) return;
     box.style.height = "auto";
     box.style.height = `${box.scrollHeight}px`;
-  }, [draft]);
+  }, [draft, reviewer]);
 
   useEffect(() => {
     let live: boolean = true;
@@ -164,7 +208,7 @@ export function ConversationPane({
 
   function send(): void {
     const text: string = draft.trim();
-    if (!text) return;
+    if (!text || reviewer) return;
     setDraft("");
     void window.reviewBuddy.sendMessage(pr.key, text);
   }
@@ -193,6 +237,23 @@ export function ConversationPane({
           )}
           <TagChips pr={pr} />
           <span className="actions">
+            <Tooltip content="Conversations">
+              <button className="btn" aria-label="Conversations" popoverTarget="conversations">
+                …
+              </button>
+            </Tooltip>
+            <div
+              popover="auto"
+              id="conversations"
+              className="popup"
+              onClick={(e) => e.currentTarget.hidePopover()}
+            >
+              {["", ...reviewers].map((name) => (
+                <button key={name} aria-pressed={name === reviewer} onClick={() => select(name)}>
+                  {name || "ReviewBuddy (main)"}
+                </button>
+              ))}
+            </div>
             <Tooltip content={canSync ? "Poll GitHub now" : ""}>
               <button
                 className={`btn sync${syncing ? " busy" : ""}`}
@@ -226,7 +287,21 @@ export function ConversationPane({
           </div>
         )}
       </header>
-      <div className="thread" ref={threadRef} aria-live="polite">
+      {reviewer && (
+        <div className="breadcrumb">
+          <a
+            href="#conversation"
+            onClick={(e) => {
+              e.preventDefault();
+              select("");
+            }}
+          >
+            &lt;&lt; Back to ReviewBuddy
+          </a>{" "}
+          / {reviewer}
+        </div>
+      )}
+      <div id="conversation" className="thread" ref={threadRef} aria-live="polite">
         {messages?.length === 0 && <div className="msg activity">No activity yet.</div>}
         {messages?.map((message) => {
           const entering: boolean = message.id > appendedAfter && !settled.has(message.id);
@@ -243,7 +318,8 @@ export function ConversationPane({
               <div className="msg-clip">
                 <MessageView
                   message={message}
-                  agentName={agentName}
+                  agentName={reviewer || agentName}
+                  select={select}
                   fileIndex={fileIndex}
                   queued={activity?.queuedMessageIds.includes(message.id) ?? false}
                 />
@@ -251,7 +327,7 @@ export function ConversationPane({
             </div>
           );
         })}
-        {status && (
+        {status && !reviewer && (
           <div className="status">
             <span className="thinking">{status}</span>
           </div>
@@ -260,8 +336,13 @@ export function ConversationPane({
       <div className="composer">
         <textarea
           ref={composerRef}
-          value={draft}
-          placeholder={`Ask ${agentName} about this PR… (↵ to send, ${NEWLINE_HINT} for a new line)`}
+          disabled={!!reviewer}
+          value={reviewer ? "" : draft}
+          placeholder={
+            reviewer
+              ? "Read-only conversation"
+              : `Ask ${agentName} about this PR… (↵ to send, ${NEWLINE_HINT} for a new line)`
+          }
           aria-label="Message the agent"
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
@@ -285,7 +366,7 @@ export function ConversationPane({
             setDraft(textarea.value);
           }}
         />
-        <button className="btn primary" onClick={send} disabled={!draft.trim()}>
+        <button className="btn primary" onClick={send} disabled={!!reviewer || !draft.trim()}>
           Send
         </button>
       </div>

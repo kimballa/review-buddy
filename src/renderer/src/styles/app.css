@@ -1326,3 +1326,101 @@ body.resizing {
     opacity: 0;
   }
 }
+
+.popup {
+  position: fixed;
+  inset: auto;
+  top: anchor(bottom);
+  right: anchor(right);
+  margin: 6px 0 0;
+  padding: 4px;
+  min-width: 190px;
+  max-width: min(380px, 85vw);
+  max-height: 55vh;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  box-shadow: var(--glow);
+  color: var(--text);
+}
+.popup button {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  text-align: left;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.popup button:hover,
+.popup button[aria-pressed="true"] {
+  background: var(--row-hover);
+  color: var(--accent);
+}
+.prompt-toggle {
+  background: var(--panel-strong);
+  color: var(--accent);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  line-height: 1;
+}
+.prompt-panel {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  margin: 8px 16px;
+  background: var(--code-bg);
+  border-left: 2px solid var(--accent);
+  font: 13px/1.5 var(--font-mono);
+}
+.content:has(.breadcrumb) {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+.breadcrumb {
+  padding: 6px 18px;
+  background: var(--panel-strong);
+  border-bottom: 1px solid var(--border);
+  font: 13px var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.breadcrumb a,
+.activity a,
+.chip.mine {
+  color: var(--accent);
+}
+.reviewers {
+  display: flex;
+  flex-direction: column;
+  max-height: 85vh;
+  width: min(620px, 90vw);
+}
+.reviewer-list {
+  overflow: auto;
+}
+.reviewers .proposal-item {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  justify-items: start;
+}
+.reviewers label {
+  width: 100%;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.reviewers label:has(textarea) {
+  grid-column: 1/-1;
+}
+.reviewers input,
+.reviewers textarea {
+  color: var(--text);
+  margin-top: 4px;
+}
+.reviewers textarea {
+  width: 100%;
+  padding: 8px;
+  resize: vertical;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+}

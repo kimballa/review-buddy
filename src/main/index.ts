@@ -1,6 +1,6 @@
 // Electron main-process entry: wires config, state, GitHub, the agent, IPC, and the app window.
 
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, cpSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { BrowserWindow, app, ipcMain, nativeTheme, screen, shell } from "electron";
@@ -32,6 +32,7 @@ import type { AppPaths } from "./paths";
 import { addLogSecret, log } from "./log";
 import { ReviewService } from "./reviewService";
 import { applyLoginShellPath } from "./shellPath";
+import { seedPrompts } from "./skills";
 import { Store } from "./store";
 import { CODEX_MISSING_MESSAGE, checkToolPath, findOnPath, resolveCodexPath } from "./toolPaths";
 import type { CodexResolution, ToolPathCheck } from "./toolPaths";
@@ -68,11 +69,9 @@ function demoPaths(): AppPaths {
   );
 }
 
-function createAgent(config: AppConfig, paths: AppPaths): ReviewAgent {
+function createAgent(config: AppConfig, runtime: string): ReviewAgent {
   if (config.agent.kind === "fake") return new FakeAgent();
-  const scratch: string = join(paths.dataDir, "agent-workdir");
-  mkdirSync(scratch, { recursive: true });
-  return new CodexAgent(config.agent, scratch, config.tools.codexPath);
+  return new CodexAgent(config.agent, runtime, config.tools.codexPath);
 }
 
 /** Simulated gh problem for the demo from `REVIEWBUDDY_DEMO_GH_AUTH` (`fail` or `missing`). */
@@ -118,6 +117,14 @@ function logToolPaths(config: AppConfig): void {
 
 async function createService(): Promise<ReviewService> {
   const paths: AppPaths = DEMO ? demoPaths() : resolveAppPaths(process.env, homedir());
+  const runtime = join(app.isPackaged ? paths.dataDir : app.getAppPath(), "runtime");
+  if (app.isPackaged) {
+    rmSync(runtime, { recursive: true, force: true });
+    cpSync(join(process.resourcesPath, "runtime"), runtime, { recursive: true });
+  }
+  process.chdir(runtime);
+  const promptsDir = join(paths.dataDir, "prompts");
+  seedPrompts(promptsDir);
   const mode: string = DEMO
     ? "demo"
     : app.isPackaged
@@ -147,7 +154,8 @@ async function createService(): Promise<ReviewService> {
   return new ReviewService({
     store,
     github,
-    agent: createAgent(config, paths),
+    agent: createAgent(config, runtime),
+    promptsDir,
     configFile,
     config,
     databasePath: paths.databaseFile,
@@ -193,6 +201,8 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.openExternal, async (_event, url: unknown) => {
     if (typeof url === "string" && isGithubHttpsUrl(url)) await shell.openExternal(url);
   });
+  ipcMain.handle(IPC.openPrompts, () => shell.openPath(service.promptsDir));
+  ipcMain.handle(IPC.saveReviewers, (_event, value: unknown) => service.saveReviewers(value));
   ipcMain.handle(IPC.openConfigFile, async () => {
     await shell.openPath(service.snapshot().config.configPath);
   });

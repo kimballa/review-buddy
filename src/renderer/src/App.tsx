@@ -19,6 +19,7 @@ import { GhAuthBanner } from "./components/GhAuthBanner";
 import { PaneDivider } from "./components/PaneDivider";
 import { PrList } from "./components/PrList";
 import { ProposalsDialog } from "./components/ProposalsDialog";
+import { ReviewersDialog } from "./components/ReviewersDialog";
 import { Tooltip } from "./components/Tooltip";
 import { useAppliedTheme } from "./useAppliedTheme";
 import { useReducedMotion } from "./useReducedMotion";
@@ -50,6 +51,8 @@ export function App(): ReactElement {
   const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [] });
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
   const [repoFilter, setRepoFilter] = useState<string>("all");
+  const [showAgents, setShowAgents] = useState(false);
+  const [mine, setMine] = useState(false);
   const [showDone, setShowDone] = useState<boolean>(true);
   const [adding, setAdding] = useState<boolean>(false);
   const [showProposals, setShowProposals] = useState<boolean>(false);
@@ -110,10 +113,11 @@ export function App(): ReactElement {
     () =>
       (snapshot?.prs ?? []).filter(
         (pr) =>
+          (!mine || pr.mine) &&
           (stateFilter === "all" || pr.state === stateFilter) &&
           (repoFilter === "all" || pr.repo === repoFilter),
       ),
-    [snapshot, stateFilter, repoFilter],
+    [snapshot, stateFilter, repoFilter, mine],
   );
   const sectionSizes: Record<SectionId, number> = useMemo(() => {
     const sizes = Object.fromEntries(SECTION_IDS.map((section) => [section, 0])) as Record<SectionId, number>;
@@ -126,7 +130,7 @@ export function App(): ReactElement {
   // Undefined until the selected PR's conversation has loaded.
   const messages: ConversationMessage[] | undefined =
     conversation.key === effectiveKey ? conversation.messages : undefined;
-  const agentName: string = snapshot.config.agentKind === "codex" ? "Codex" : "FakeAgent";
+  const agentName: string = "ReviewBuddy";
   const listWidth: number = clampListWidth(pendingListWidth ?? snapshot.config.listWidth, windowWidth);
 
   function commitListWidth(width: number): void {
@@ -176,6 +180,10 @@ export function App(): ReactElement {
           ))}
         </select>
         <label className="toggle">
+          <input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked)} />
+          mine
+        </label>
+        <label className="toggle">
           <input type="checkbox" checked={showDone} onChange={(event) => setShowDone(event.target.checked)} />
           show done
         </label>
@@ -188,12 +196,8 @@ export function App(): ReactElement {
             )}
           </button>
         </Tooltip>
-        <Tooltip content={`Settings: open ${snapshot.config.configPath}`}>
-          <button
-            className="btn icon"
-            aria-label="Settings: open the config file"
-            onClick={() => void window.reviewBuddy.openConfigFile()}
-          >
+        <Tooltip content="Settings">
+          <button className="btn icon" aria-label="Settings" popoverTarget="settings">
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
               <path
                 fill="none"
@@ -206,6 +210,13 @@ export function App(): ReactElement {
             </svg>
           </button>
         </Tooltip>
+        <div className="popup" id="settings" popover="auto" onClick={(e) => e.currentTarget.hidePopover()}>
+          <button onClick={() => void window.reviewBuddy.openConfigFile()}>Edit config...</button>
+          <button onClick={() => void window.reviewBuddy.openPrompts().then(setSaveError)}>
+            Prompts directory
+          </button>
+          <button onClick={() => setShowAgents(true)}>Review agents</button>
+        </div>
         <div className="segmented" role="group" aria-label="Theme">
           {THEME_OPTIONS.map((option) => (
             <button
@@ -274,6 +285,13 @@ export function App(): ReactElement {
           </div>
         )}
       </div>
+      {showAgents && (
+        <ReviewersDialog
+          agents={snapshot.config.reviewAgents}
+          repos={repos}
+          onClose={() => setShowAgents(false)}
+        />
+      )}
       {adding && (
         <AddPrDialog
           defaultRepo={snapshot.config.defaultRepo}

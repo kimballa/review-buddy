@@ -5,7 +5,7 @@ import type { PrRef } from "./types";
 /** Outcome of parsing add-PR input. */
 export type PrInputResult = { ok: true; ref: PrRef } | { ok: false; error: string };
 
-const REPO_PATTERN: RegExp = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const REPO_PATTERN: RegExp = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const URL_PATTERN: RegExp =
   /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)(?:[/?#].*)?$/;
 

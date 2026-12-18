@@ -75,6 +75,13 @@ export async function captureScreenshots(window: BrowserWindow, directory: strin
     const image = await window.webContents.capturePage();
     writeFileSync(join(directory, shot.name), image.toPNG());
   }
+  await window.webContents.executeJavaScript('document.querySelector(".activity a").click()');
+  await sleep(200);
+  await window.webContents.executeJavaScript('document.querySelector(".prompt-toggle").click()');
+  await sleep(200);
+  await shoot(window, directory, "review-buddy-specialist.png");
+  await window.webContents.executeJavaScript('document.querySelector(".breadcrumb a").click()');
+  await sleep(200);
   // Synthetic drag: pick up the first row and hover the lower half of the third.
   await window.webContents.executeJavaScript(
     `window.__drag = new DataTransfer();
