@@ -141,8 +141,8 @@ export interface AgentActivity {
   running: boolean;
   /** True when new GitHub activity is waiting for a follow-up turn. */
   pendingFollowUp: boolean;
-  /** Number of user messages queued behind the running turn. */
-  queuedMessages: number;
+  /** IDs of user messages queued behind the running turn. */
+  queuedMessageIds: number[];
 }
 
 /** User-facing subset of the configuration shown in the renderer. */
