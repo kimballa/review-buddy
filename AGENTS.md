@@ -2,7 +2,7 @@
 
 ReviewBuddy is a local Electron + TypeScript + React app (electron-vite) for triaging pull
 requests. See [README.md](README.md) for what it does and
-[docs/review-buddy-requirements.md](docs/review-buddy-requirements.md) for the requirements.
+[docs/requirements.md](docs/requirements.md) for the requirements.
 
 ## Setup
 
@@ -112,3 +112,4 @@ rsvg-convert -w 1024 -h 1024 build/icon.svg -o build/icon.png   # brew install l
 - `data-reduced-motion="true"` on `<html>` turns off every animation and transition; the UI must
   still show its final state without them.
 - Keep changes targeted, and do not add database migration shims: the schema is created fresh.
+- In the README and other docs, summarize features; do not write laundry lists of every behavior or detail.

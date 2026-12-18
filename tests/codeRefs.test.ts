@@ -1,4 +1,4 @@
-// Code-reference links: `path:N`, `path:N-M`, and `path#LN` forms are found in text (not inside
+// Code-reference links: `path`, `path:N`, `path:N-M`, and `path#LN` forms are found in text (not inside
 // URLs); paths resolve to a PR file exactly or by unique suffix; lines inside a hunk link to the PR
 // Files view by the SHA-256 path anchor, other lines to the blob at head; ambiguous, unknown, and
 // deleted files stay unlinked; and the markdown plugin never links inside fenced code.
@@ -42,6 +42,12 @@ describe("findCodeRefs", () => {
     ]);
   });
 
+  it("finds a bare file name without a line", () => {
+    expect(findCodeRefs("edit service.py.").map((r) => [r.text, r.line])).toEqual([
+      ["service.py", undefined],
+    ]);
+  });
+
   it("ignores references inside URLs", () => {
     expect(findCodeRefs("https://example.com/a/service.py:38")).toEqual([]);
   });
@@ -62,6 +68,13 @@ describe("resolveCodeRef", () => {
     expect(resolveCodeRef(ref("service.py:38"), index)).toEqual({
       url: `https://github.com/o/r/pull/7/files#${ANCHOR}R38`,
       label: "Open service.py line 38 on GitHub",
+    });
+  });
+
+  it("links a reference without a line to the file's diff", () => {
+    expect(resolveCodeRef(ref("service.py"), index)).toEqual({
+      url: `https://github.com/o/r/pull/7/files#${ANCHOR}`,
+      label: "Open service.py on GitHub",
     });
   });
 

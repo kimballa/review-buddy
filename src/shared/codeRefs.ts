@@ -40,8 +40,8 @@ export interface CodeRef {
   text: string;
   /** Path as written; may be a suffix of the repository path. */
   path: string;
-  /** Referenced line, or the first line of a range. */
-  line: number;
+  /** Referenced line, or the first line of a range; undefined when the text names only a file. */
+  line: number | undefined;
   /** Last line of a range, when one was given and is after `line`. */
   endLine: number | undefined;
 }
@@ -54,29 +54,30 @@ export interface CodeRefLink {
   label: string;
 }
 
-// A path with a letter-led extension, then `:N`, `:N-M`, `#LN`, or `#LN-LM`. The lookbehind keeps
-// matches from starting inside URLs or longer words.
+// A path with a letter-led extension, optionally followed by `:N`, `:N-M`, `#LN`, or `#LN-LM`. The
+// lookbehind keeps matches from starting inside URLs or longer words.
 const CODE_REF: RegExp =
-  /(?<![\w./-])((?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]*)(?::(\d+)(?:-(\d+))?|#L(\d+)(?:-L(\d+))?)(?!\w)/g;
+  /(?<![\w./-])((?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]*)(?::(\d+)(?:-(\d+))?|#L(\d+)(?:-L(\d+))?)?(?!\w)/g;
 
 /**
  * Finds code references in text.
  *
  * @param text Text to search.
- * @returns References in order of appearance; line numbers are at least 1.
+ * @returns References in order of appearance; a given line number is at least 1.
  */
 export function findCodeRefs(text: string): CodeRef[] {
   const refs: CodeRef[] = [];
   for (const match of text.matchAll(CODE_REF)) {
-    const line: number = Number(match[2] ?? match[4]);
+    const rawLine: string | undefined = match[2] ?? match[4];
+    const line: number | undefined = rawLine === undefined ? undefined : Number(rawLine);
+    if (line !== undefined && line < 1) continue;
     const end: number = Number(match[3] ?? match[5] ?? 0);
-    if (line < 1) continue;
     refs.push({
       index: match.index,
       text: match[0],
       path: match[1],
       line,
-      endLine: end > line ? end : undefined,
+      endLine: line !== undefined && end > line ? end : undefined,
     });
   }
   return refs;
@@ -114,7 +115,8 @@ function encodePath(path: string): string {
  * Resolves a code reference against a PR's changed files.
  *
  * The path matches a changed file exactly, or else as a unique `/`-separated suffix. Lines inside
- * a diff hunk link to the PR's Files view; other lines link to the file at the head commit.
+ * a diff hunk link to the PR's Files view; other lines link to the file at the head commit. A
+ * reference without a line links to the file's diff in the Files view.
  *
  * @param ref Reference from {@link findCodeRefs}.
  * @param index The PR's changed files.
@@ -123,22 +125,29 @@ function encodePath(path: string): string {
 export function resolveCodeRef(ref: CodeRef, index: PrFileIndex): CodeRefLink | undefined {
   const file: PrFile | undefined = findFile(ref.path, index.files);
   if (!file || file.removed) return undefined;
-  const lines: string = ref.endLine ? `lines ${ref.line}–${ref.endLine}` : `line ${ref.line}`;
+  const line: number | undefined = ref.line;
+  if (line === undefined) {
+    return {
+      url: `https://github.com/${index.repo}/pull/${index.number}/files#${file.anchor}`,
+      label: `Open ${ref.path} on GitHub`,
+    };
+  }
+  const lines: string = ref.endLine ? `lines ${line}–${ref.endLine}` : `line ${line}`;
   const label: string = `Open ${ref.path} ${lines} on GitHub`;
   const hunk: LineRange | undefined = file.hunks.find(
-    (range: LineRange) => ref.line >= range.start && ref.line <= range.end,
+    (range: LineRange) => line >= range.start && line <= range.end,
   );
   if (hunk) {
     // A range anchor only works when both ends are rendered, so require the same hunk.
     const end: string = ref.endLine && ref.endLine <= hunk.end ? `-R${ref.endLine}` : "";
     return {
-      url: `https://github.com/${index.repo}/pull/${index.number}/files#${file.anchor}R${ref.line}${end}`,
+      url: `https://github.com/${index.repo}/pull/${index.number}/files#${file.anchor}R${line}${end}`,
       label,
     };
   }
   const end: string = ref.endLine ? `-L${ref.endLine}` : "";
   return {
-    url: `https://github.com/${index.repo}/blob/${index.headSha}/${encodePath(file.path)}#L${ref.line}${end}`,
+    url: `https://github.com/${index.repo}/blob/${index.headSha}/${encodePath(file.path)}#L${line}${end}`,
     label,
   };
 }

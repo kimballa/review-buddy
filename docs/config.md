@@ -1,0 +1,31 @@
+# ReviewBuddy configuration
+
+Preferences live in `$XDG_CONFIG_HOME/ReviewBuddy/config.toml` (default
+`~/.config/ReviewBuddy/config.toml`), created with comments on first launch.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `default_repo` | `""` | `owner/name` used for bare PR numbers |
+| `theme` | `"system"` | `system`, `light`, or `dark` (also set from the top bar) |
+| `poll_interval_seconds` | `90` | Seconds between polls of each PR in an active section (minimum 15) |
+| `personal_code_paths` | `[]` | Paths you own or care about; given to the triage prompt |
+| `reviewer_login` | `""` | Login whose review threads are counted; empty uses the `gh` account |
+| `prefers_reduced_motion` | unset | `true` turns animations off; `false` keeps them even if your OS asks to reduce motion; unset follows the OS |
+| `[window] list_width` | `288` | Queue column width in pixels (minimum 220; drawn at most 40% of the window) |
+| `[window] width`, `height` | unset | Normal window size in pixels (minimum 900 x 600), saved when you resize |
+| `[window] x`, `y` | unset | Normal window screen position in pixels, saved when you move the window |
+| `[window] maximized` | `false` | Whether the window was last left maximized |
+| `[agent] kind` | `"codex"` | `codex` or `fake` |
+| `[agent] model` | `""` | Codex model override (empty uses your Codex default) |
+| `[agent] reasoning_effort` | `""` | Codex reasoning effort override |
+| `[agent] working_directory` | `""` | Local checkout for the agent; enables the "reimplements something existing" check |
+| `[agent] sandbox_mode` | `"read-only"` | Codex sandbox: `read-only`, `workspace-write`, or `danger-full-access` |
+| `[agent] network_access` | `false` | Opt-in network for agent commands such as `gh` (needs `workspace-write`) |
+| `[agent] github_token` | `""` | If set, passed to Codex as `GH_TOKEN`; use a read-only fine-grained token |
+| `[tools] gh_path` | `""` | Full path to `gh`, e.g. `/opt/homebrew/bin/gh`; empty finds it on your login shell's `PATH` |
+| `[tools] codex_path` | `""` | Full path to `codex`; empty finds it on your login shell's `PATH` |
+
+Set the `[tools]` paths only if ReviewBuddy cannot find `gh` or `codex`, or you want a specific one.
+`~/` is expanded. Run `which gh` or `which codex` in a terminal to find the path, and restart
+ReviewBuddy after changing them. An invalid path shows up in the GitHub banner (for `gh_path`) or
+as a failed agent turn (for `codex_path`).

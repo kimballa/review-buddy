@@ -86,7 +86,7 @@ body,
 
 body {
   font-family: var(--font-body);
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.45;
   color: var(--text);
   background-color: var(--bg);
@@ -258,7 +258,7 @@ body.resizing {
   background: transparent;
   color: var(--accent);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   cursor: pointer;
@@ -289,6 +289,15 @@ body.resizing {
   width: 30px;
   padding: 0;
   justify-content: center;
+  font-size: 18px;
+}
+
+/* The top bar keeps its original, smaller sizes for shared controls. */
+.topbar .btn {
+  font-size: 12px;
+}
+
+.topbar .btn.icon {
   font-size: 16px;
 }
 
@@ -380,7 +389,7 @@ body.resizing {
   gap: 6px;
   padding: 10px 6px 6px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -395,7 +404,7 @@ body.resizing {
 .section-empty {
   padding: 6px 8px 10px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-faint);
 }
 
@@ -485,7 +494,7 @@ body.resizing {
 
 .row-title {
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 1.3;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -499,7 +508,7 @@ body.resizing {
   background: transparent;
   color: var(--text-faint);
   cursor: pointer;
-  font-size: 14px;
+  font-size: 16px;
   padding: 0 2px;
 }
 
@@ -515,7 +524,7 @@ body.resizing {
   gap: 4px 8px;
   align-items: center;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-dim);
 }
 
@@ -528,7 +537,7 @@ body.resizing {
   border: 1px solid var(--border);
   border-radius: 2px;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 12px;
   white-space: nowrap;
   color: var(--text-dim);
 }
@@ -698,7 +707,7 @@ body.resizing {
 }
 
 .empty-state .big {
-  font-size: 28px;
+  font-size: 31px;
   color: var(--accent);
   text-shadow: var(--glow);
   letter-spacing: 0.2em;
@@ -715,7 +724,7 @@ body.resizing {
 
 .pr-header h1 {
   margin: 0 0 6px;
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 650;
   line-height: 1.25;
 }
@@ -726,7 +735,7 @@ body.resizing {
   align-items: center;
   gap: 6px 12px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-dim);
 }
 
@@ -757,7 +766,7 @@ body.resizing {
 
 .summary-label {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 12px;
   letter-spacing: 0.14em;
   color: var(--accent-2);
   text-transform: uppercase;
@@ -816,7 +825,7 @@ body.resizing {
   gap: 8px;
   align-items: baseline;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 12px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--text-faint);
@@ -853,7 +862,7 @@ body.resizing {
   gap: 10px;
   padding: 0 4px;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text-dim);
 }
 
@@ -875,7 +884,7 @@ body.resizing {
   border: 1px solid var(--danger);
   color: var(--danger);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 /* ---------- Markdown ---------- */
@@ -897,7 +906,7 @@ body.resizing {
 }
 
 .md h3 {
-  font-size: 15px;
+  font-size: 17px;
   color: var(--accent);
 }
 
@@ -912,7 +921,7 @@ body.resizing {
   border: 1px solid var(--border);
   border-radius: 2px;
   background: var(--code-bg);
-  font-size: 12.5px;
+  font-size: 14px;
 }
 
 /* Code references linked to GitHub: the reference keeps its look; a neon icon follows it. */
@@ -947,7 +956,7 @@ body.resizing {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--code-bg) !important;
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 1.5;
 }
 
@@ -983,7 +992,7 @@ body.resizing {
 
 .card-title {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 12px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--accent);
@@ -1032,7 +1041,7 @@ body.resizing {
 .thread .status {
   padding-top: 6px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-dim);
   min-height: 14px;
 }
@@ -1077,7 +1086,7 @@ body.resizing {
 .dialog h2 {
   margin: 0 0 4px;
   font-family: var(--font-mono);
-  font-size: 14px;
+  font-size: 16px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--accent);
@@ -1102,7 +1111,7 @@ body.resizing {
   margin-top: 8px;
   color: var(--danger);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .dialog .buttons {
@@ -1120,7 +1129,7 @@ body.resizing {
 .proposal-item .value {
   margin: 4px 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--accent);
   word-break: break-all;
 }
@@ -1162,7 +1171,7 @@ body.resizing {
   background: var(--panel-strong);
   color: var(--danger);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   box-shadow: 0 0 14px color-mix(in srgb, var(--danger) 35%, transparent);
 }
 
@@ -1184,13 +1193,13 @@ body.resizing {
     color-mix(in srgb, var(--accent-2) 16%, var(--panel-strong)),
     color-mix(in srgb, var(--accent-3) 9%, var(--panel-strong)) 70%
   );
-  font-size: 13px;
+  font-size: 15px;
   animation: banner-in 180ms ease-out both;
 }
 
 .gh-banner-icon {
   color: var(--accent-3);
-  font-size: 15px;
+  font-size: 17px;
   line-height: 1.3;
 }
 
@@ -1201,7 +1210,7 @@ body.resizing {
 
 .gh-banner-text strong {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--accent-3);
@@ -1212,13 +1221,13 @@ body.resizing {
   border: 1px solid var(--border);
   border-radius: 2px;
   background: var(--code-bg);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .gh-banner-detail {
   margin-top: 3px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-dim);
   overflow-wrap: anywhere;
 }
@@ -1236,7 +1245,7 @@ body.resizing {
   flex: none;
   height: 24px;
   padding: 0 10px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .gh-banner-close {
@@ -1246,7 +1255,7 @@ body.resizing {
   border: 1px solid transparent;
   background: none;
   color: var(--text-dim);
-  font-size: 18px;
+  font-size: 20px;
   line-height: 1;
   cursor: pointer;
 }
@@ -1278,7 +1287,7 @@ body.resizing {
   box-shadow: var(--glow);
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.35;
   overflow-wrap: anywhere;
   pointer-events: none;
