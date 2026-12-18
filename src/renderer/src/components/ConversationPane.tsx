@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
+import { isPolledSection } from "../../../shared/sections";
 import { SECTION_TITLES } from "../../../shared/types";
 import type { AgentActivity, ConversationMessage, TrackedPr } from "../../../shared/types";
 import { ciIndicator } from "../../../shared/ciStatus";
@@ -143,7 +144,8 @@ export function ConversationPane({
 
   // PRs with a Sync in flight; the IPC call resolves when the (possibly shared) poll settles.
   const [syncingKeys, setSyncingKeys] = useState<ReadonlySet<string>>(new Set());
-  const syncing: boolean = syncingKeys.has(pr.key);
+  const canSync: boolean = isPolledSection(pr.section);
+  const syncing: boolean = canSync && syncingKeys.has(pr.key);
 
   function sync(): void {
     const key: string = pr.key;
@@ -187,11 +189,11 @@ export function ConversationPane({
           )}
           <TagChips pr={pr} />
           <span className="actions">
-            <Tooltip content="Poll GitHub now">
+            <Tooltip content={canSync ? "Poll GitHub now" : ""}>
               <button
                 className={`btn sync${syncing ? " busy" : ""}`}
                 onClick={sync}
-                disabled={syncing}
+                disabled={!canSync || syncing}
                 aria-busy={syncing}
               >
                 <svg className="sync-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
@@ -208,7 +210,8 @@ export function ConversationPane({
               </button>
             </Tooltip>
             <button className="btn" onClick={() => void window.reviewBuddy.openExternal(pr.url)}>
-              GitHub ↗
+              <span className="github-icon" aria-hidden="true" />
+              GitHub
             </button>
           </span>
         </div>

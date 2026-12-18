@@ -5,5 +5,9 @@ set -euo pipefail
 
 cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
 pnpm install
+if [[ "$(uname -s)" == Darwin && -z "${ELECTRON_EXEC_PATH:-}" ]]; then
+  ELECTRON_EXEC_PATH="$(node scripts/prepareLocalElectron.mjs)"
+  export ELECTRON_EXEC_PATH
+fi
 pnpm build
 exec pnpm start "$@"

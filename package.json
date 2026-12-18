@@ -1,5 +1,6 @@
 {
   "name": "review-buddy",
+  "productName": "ReviewBuddy",
   "version": "0.1.0",
   "private": true,
   "description": "ReviewBuddy: a local Electron inbox for the pull requests you review, with an agent that triages and watches them.",
