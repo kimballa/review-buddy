@@ -1465,6 +1465,11 @@ body.resizing {
   font-size: 13px;
   color: var(--text-dim);
 }
+.reviewer-fields small {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+}
 .reviewers label:has(textarea) {
   grid-column: 1/-1;
 }

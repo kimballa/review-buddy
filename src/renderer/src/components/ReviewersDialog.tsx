@@ -34,10 +34,7 @@ export function ReviewersDialog({
         }}
       >
         <h2 id="reviewers-title">Review agents</h2>
-        <p>
-          Leave repository blank for a global reviewer. A repository reviewer overrides a global reviewer with
-          the same name.
-        </p>
+        <p>ReviewBuddy can launch custom review agents based on criteria you specify.</p>
         <datalist id="repos">
           {repos.map((repo) => (
             <option key={repo} value={repo} />
@@ -55,6 +52,7 @@ export function ReviewersDialog({
                   Name
                   <input
                     autoFocus={id >= agents.length}
+                    placeholder="New migration reviewer"
                     value={row.name}
                     onChange={(e) => change(index, "name", e.target.value)}
                   />
@@ -62,10 +60,30 @@ export function ReviewersDialog({
                 <label>
                   Repository
                   <input
+                    aria-describedby={"repo-help-" + id}
                     list="repos"
                     placeholder="owner/repo"
                     value={row.repo}
                     onChange={(e) => change(index, "repo", e.target.value)}
+                  />
+                  <small id={"repo-help-" + id}>Leave blank for a global reviewer</small>
+                </label>
+                <label>
+                  Trigger
+                  <textarea
+                    rows={2}
+                    placeholder="When should this reviewer run?"
+                    value={row.trigger}
+                    onChange={(e) => change(index, "trigger", e.target.value)}
+                  />
+                </label>
+                <label>
+                  Instructions
+                  <textarea
+                    rows={3}
+                    placeholder="Describe the review or reference a $skill"
+                    value={row.instruction}
+                    onChange={(e) => change(index, "instruction", e.target.value)}
                   />
                 </label>
                 <label>
@@ -82,24 +100,6 @@ export function ReviewersDialog({
                     placeholder="Inherit main reasoning"
                     value={row.reasoning}
                     onChange={(e) => change(index, "reasoning", e.target.value)}
-                  />
-                </label>
-                <label>
-                  Trigger
-                  <textarea
-                    rows={2}
-                    placeholder="When should this reviewer run?"
-                    value={row.trigger}
-                    onChange={(e) => change(index, "trigger", e.target.value)}
-                  />
-                </label>
-                <label>
-                  Instruction
-                  <textarea
-                    rows={3}
-                    placeholder="Describe the review or reference a $skill"
-                    value={row.instruction}
-                    onChange={(e) => change(index, "instruction", e.target.value)}
                   />
                 </label>
                 <button className="btn" onClick={() => setRows(rows.filter((_, i) => i !== index))}>
