@@ -3,7 +3,7 @@
 import { existsSync, cpSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { BrowserWindow, app, ipcMain, nativeTheme, screen, shell } from "electron";
+import { BrowserWindow, app, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
 import { IPC } from "../shared/api";
 import type { ChangeEvent } from "../shared/api";
 import type { GhAuthProblem } from "../shared/ghAuth";
@@ -115,7 +115,7 @@ function logToolPaths(config: AppConfig): void {
     log.info("app", "codex: not found on PATH; using the Codex CLI installed with the SDK in node_modules");
 }
 
-async function createService(): Promise<ReviewService> {
+async function createService(): Promise<ReviewService | undefined> {
   const paths: AppPaths = DEMO ? demoPaths() : resolveAppPaths(process.env, homedir());
   const runtime = join(app.isPackaged ? paths.dataDir : app.getAppPath(), "runtime");
   if (app.isPackaged) {
@@ -157,7 +157,17 @@ async function createService(): Promise<ReviewService> {
     };
     configFile.save(config);
   }
-  const store: Store = new Store(paths.databaseFile);
+  let store: Store;
+  try {
+    store = await Store.open(paths.databaseFile);
+  } catch (error: unknown) {
+    log.error("app", "Could not open the state database", error);
+    dialog.showErrorBox(
+      "ReviewBuddy could not open its database",
+      paths.databaseFile + "\n" + (error instanceof Error ? error.message : String(error)),
+    );
+    return undefined;
+  }
   const github: GitHubClient = createGitHub(config);
   if (DEMO && store.listPrs().length === 0) await seedDemo(store);
   nativeTheme.themeSource = config.theme;
@@ -294,7 +304,8 @@ function createWindow(service: ReviewService): BrowserWindow {
 
 void app.whenReady().then(async () => {
   if (process.platform === "darwin" && !app.isPackaged && existsSync(DEV_ICON)) app.dock?.setIcon(DEV_ICON);
-  const service: ReviewService = await createService();
+  const service = await createService();
+  if (!service) return app.quit();
   registerIpc(service);
   mainWindow = createWindow(service);
   await loginPathReady;

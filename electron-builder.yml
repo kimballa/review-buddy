@@ -6,7 +6,7 @@ directories:
   output: release
   buildResources: build
 # The renderer is fully bundled by electron-vite; only the main-process runtime dependencies
-# (smol-toml and the Codex SDK's JavaScript) ship in node_modules. The SDK's `@openai/codex`
+# (Umzug, smol-toml and the Codex SDK's JavaScript) ship in node_modules. The SDK's `@openai/codex`
 # launcher and its ~370 MB platform binary package are left out: the app runs the user's own
 # installed `codex` (found on PATH or set as [tools] codex_path) via `codexPathOverride`.
 extraResources:

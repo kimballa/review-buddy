@@ -166,7 +166,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("ReviewService", () => {
   it("keeps the template sent, rereads edits and only seeds missing prompts", async () => {
-    const store = new Store(":memory:");
+    const store = await Store.open(":memory:");
     const service = makeService(store);
     const path = join(dir, "on-first-look.md");
     const template = "Custom [PR_URL]\n[PR_DETAILS]\n[PATCH]";
@@ -181,7 +181,7 @@ describe("ReviewService", () => {
   });
 
   it("selects scoped reviewers, isolates specialist threads and resumes the main review", async () => {
-    const store = new Store(":memory:");
+    const store = await Store.open(":memory:");
     const service = makeService(store);
     const global = {
       repo: "",
@@ -231,7 +231,7 @@ describe("ReviewService", () => {
   });
 
   it("combines surviving reviews and skips unselected reviewers", async () => {
-    const store = new Store(":memory:");
+    const store = await Store.open(":memory:");
     const service = makeService(store);
     service.saveReviewers(
       ["Docs", "Security", "Migration"].map((name) => ({
@@ -261,7 +261,7 @@ describe("ReviewService", () => {
   });
 
   it("adds a PR, runs the first look, and applies its classification and proposal", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     expect(await service.addPr("https://github.com/o/r/pull/7")).toEqual({ ok: true, key: "o/r#7" });
     await service.turns.whenIdle("o/r#7");
@@ -286,7 +286,7 @@ describe("ReviewService", () => {
   });
 
   it("follows up on a new head commit using the unreviewed range", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
@@ -312,7 +312,7 @@ describe("ReviewService", () => {
   });
 
   it("moves merged PRs to Done unconditionally and stops polling them", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
@@ -328,7 +328,7 @@ describe("ReviewService", () => {
   });
 
   it("catches up once on an unreviewed head after a restart, including a missed first look", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const first: ReviewService = makeService(store);
     await first.addPr("7");
     await first.turns.whenIdle("o/r#7");
@@ -365,7 +365,7 @@ describe("ReviewService", () => {
   });
 
   it("shares one in-flight poll between overlapping callers", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
@@ -384,7 +384,7 @@ describe("ReviewService", () => {
   });
 
   it("gives the first look the PR description and the reviewer's thread text", async () => {
-    const service: ReviewService = makeService(new Store(":memory:"));
+    const service: ReviewService = makeService(await Store.open(":memory:"));
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
     const prompt: string = agent.prompts[0];
@@ -395,7 +395,7 @@ describe("ReviewService", () => {
   });
 
   it("falls back to the whole-PR patch when the range contains a merge commit", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
@@ -414,7 +414,7 @@ describe("ReviewService", () => {
   });
 
   it("treats repository names case-insensitively when detecting duplicates", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
@@ -433,7 +433,7 @@ describe("ReviewService", () => {
   });
 
   it("records the last completed CI result and keeps it through the next run", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
@@ -462,7 +462,7 @@ describe("ReviewService", () => {
   });
 
   it("shows the gh auth banner per failure episode and clears it after a successful call", async () => {
-    const store: Store = new Store(":memory:");
+    const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");

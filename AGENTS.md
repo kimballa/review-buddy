@@ -111,5 +111,6 @@ rsvg-convert -w 1024 -h 1024 build/icon.svg -o build/icon.png   # brew install l
 - Use the `Tooltip` component, not `title` attributes, for hover text.
 - `data-reduced-motion="true"` on `<html>` turns off every animation and transition; the UI must
   still show its final state without them.
-- Keep changes targeted, and do not add database migration shims: the schema is created fresh.
+- Keep changes targeted. Append SQLite schema changes as forward-only Umzug migrations in
+  `src/main/migrations/` and register them in order in `index.ts`. Keep compatibility logic out of store queries.
 - In the README and other docs, summarize features; do not write laundry lists of every behavior or detail.
