@@ -33,13 +33,14 @@ describe("TurnQueue", () => {
     const queue: TurnQueue = new TurnQueue(runner.run);
     queue.requestFirstLook("pr");
     queue.requestFollowUp("pr", "commit 1");
-    queue.submitMessage("pr", "question A");
+    queue.submitMessage("pr", { id: 1, body: "question A" });
     queue.requestFollowUp("pr", "commit 2");
-    queue.submitMessage("pr", "question B");
-    expect(queue.activity("pr")).toEqual({ running: true, pendingFollowUp: true, queuedMessages: 2 });
+    queue.submitMessage("pr", { id: 3, body: "question B" });
+    expect(queue.activity("pr")).toEqual({ running: true, pendingFollowUp: true, queuedMessageIds: [1, 3] });
 
     runner.release();
     await flush();
+    expect(queue.activity("pr")).toEqual({ running: true, pendingFollowUp: true, queuedMessageIds: [] });
     runner.release();
     await flush();
     runner.release();
@@ -50,14 +51,14 @@ describe("TurnQueue", () => {
       { kind: "chat", messages: ["question A", "question B"] },
       { kind: "followUp", activity: ["commit 1", "commit 2"] },
     ]);
-    expect(queue.activity("pr")).toEqual({ running: false, pendingFollowUp: false, queuedMessages: 0 });
+    expect(queue.activity("pr")).toEqual({ running: false, pendingFollowUp: false, queuedMessageIds: [] });
   });
 
   it("starts a follow-up immediately when idle and keeps PRs independent", async () => {
     const runner = controlledRunner();
     const queue: TurnQueue = new TurnQueue(runner.run);
     queue.requestFollowUp("a", "new comment");
-    queue.submitMessage("b", "hi");
+    queue.submitMessage("b", { id: 1, body: "hi" });
     expect(runner.jobs).toEqual([
       { kind: "followUp", activity: ["new comment"] },
       { kind: "chat", messages: ["hi"] },
@@ -74,7 +75,7 @@ describe("TurnQueue", () => {
       if (job.kind === "firstLook") throw new Error("boom");
     });
     queue.requestFirstLook("pr");
-    queue.submitMessage("pr", "still there?");
+    queue.submitMessage("pr", { id: 1, body: "still there?" });
     await queue.whenIdle("pr");
     expect(jobs.map((job) => job.kind)).toEqual(["firstLook", "chat"]);
   });

@@ -368,9 +368,8 @@ export class ReviewService {
     const body: string = text.trim();
     if (!body || !this.deps.store.getPr(key)) return;
     log.info("agent", `${key} you sent a message (${body.length} chars)`);
-    this.deps.store.addMessage(key, "user", body);
-    this.deps.onChange(key);
-    this.queue.submitMessage(key, body);
+    const message: ConversationMessage = this.deps.store.addMessage(key, "user", body);
+    this.queue.submitMessage(key, message);
   }
 
   /**

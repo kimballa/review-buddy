@@ -48,10 +48,12 @@ function MessageView({
   message,
   agentName,
   fileIndex,
+  queued,
 }: {
   message: ConversationMessage;
   agentName: string;
   fileIndex: PrFileIndex | null;
+  queued: boolean;
 }): ReactElement {
   if (message.role === "activity") {
     return (
@@ -70,6 +72,7 @@ function MessageView({
       <div className="msg-head">
         <span className="who">{message.role === "agent" ? agentName : "You"}</span>
         <span>{timeOf(message.createdAt)}</span>
+        {queued && <span className="msg-queued">Queued</span>}
       </div>
       <Markdown source={message.body} fileIndex={fileIndex} />
     </div>
@@ -166,8 +169,9 @@ export function ConversationPane({
     void window.reviewBuddy.sendMessage(pr.key, text);
   }
 
+  const queuedCount: number = activity?.queuedMessageIds.length ?? 0;
   const status: string = activity?.running
-    ? `${agentName} is working${activity.queuedMessages > 0 ? ` · ${activity.queuedMessages} message(s) queued` : ""}${activity.pendingFollowUp ? " · follow-up pending" : ""}`
+    ? `${agentName} is working${queuedCount > 0 ? ` · ${queuedCount} message(s) queued` : ""}${activity.pendingFollowUp ? " · follow-up pending" : ""}`
     : "";
 
   return (
@@ -237,7 +241,12 @@ export function ConversationPane({
               }}
             >
               <div className="msg-clip">
-                <MessageView message={message} agentName={agentName} fileIndex={fileIndex} />
+                <MessageView
+                  message={message}
+                  agentName={agentName}
+                  fileIndex={fileIndex}
+                  queued={activity?.queuedMessageIds.includes(message.id) ?? false}
+                />
               </div>
             </div>
           );

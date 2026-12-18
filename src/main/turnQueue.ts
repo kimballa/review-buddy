@@ -1,6 +1,6 @@
 // Per-PR agent turn scheduling: one turn at a time, queued user messages, collapsed follow-ups.
 
-import type { AgentActivity } from "../shared/types";
+import type { AgentActivity, ConversationMessage } from "../shared/types";
 import { log } from "./log";
 
 /** Work for one agent turn. */
@@ -17,12 +17,14 @@ const JOB_NAMES: Readonly<Record<TurnJob["kind"], string>> = {
 
 export type TurnRunner = (prKey: string, job: TurnJob) => Promise<void>;
 
+type QueuedMessage = Pick<ConversationMessage, "id" | "body">;
+
 interface PrQueueState {
   running: boolean;
   firstLookPending: boolean;
   followUpPending: boolean;
   activity: string[];
-  messages: string[];
+  messages: QueuedMessage[];
   idleWaiters: Array<() => void>;
 }
 
@@ -103,11 +105,11 @@ export class TurnQueue {
    * Submits a user message; it runs now if idle, otherwise queues behind the current turn.
    *
    * @param prKey PR key.
-   * @param text Message text.
+   * @param message Saved user message.
    */
-  submitMessage(prKey: string, text: string): void {
+  submitMessage(prKey: string, message: QueuedMessage): void {
     const state: PrQueueState = this.state(prKey);
-    state.messages.push(text);
+    state.messages.push(message);
     if (state.running) {
       log.info("agent", `${prKey} message queued behind the running turn (${state.messages.length} queued)`);
     }
@@ -125,7 +127,7 @@ export class TurnQueue {
     return {
       running: state?.running ?? false,
       pendingFollowUp: state?.followUpPending ?? false,
-      queuedMessages: state?.messages.length ?? 0,
+      queuedMessageIds: state?.messages.map((message) => message.id) ?? [],
     };
   }
 
@@ -146,10 +148,7 @@ export class TurnQueue {
    * @returns Keys whose state is running, pending, or queued.
    */
   activeKeys(): string[] {
-    return [...this.states.keys()].filter((key: string) => {
-      const activity: AgentActivity = this.activity(key);
-      return activity.running || activity.pendingFollowUp || activity.queuedMessages > 0;
-    });
+    return [...this.states.keys()].filter((key: string) => this.hasWork(key));
   }
 
   /**
@@ -174,7 +173,7 @@ export class TurnQueue {
       return { kind: "firstLook" };
     }
     if (state.messages.length > 0) {
-      return { kind: "chat", messages: state.messages.splice(0) };
+      return { kind: "chat", messages: state.messages.splice(0).map((message) => message.body) };
     }
     if (state.followUpPending) {
       state.followUpPending = false;

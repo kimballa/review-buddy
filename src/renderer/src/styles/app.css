@@ -869,6 +869,10 @@ body.resizing {
   color: var(--accent-2);
 }
 
+.msg-queued {
+  color: var(--accent);
+}
+
 .msg.activity {
   display: flex;
   gap: 10px;
