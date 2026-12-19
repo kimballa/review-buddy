@@ -116,7 +116,7 @@ export interface TrackedPr {
 export type MessageRole = "user" | "agent" | "activity" | "system";
 
 /** State of a trusted additional reviewer request. */
-export type ReviewerRequestStatus = "pending" | "queued" | "started";
+export type ReviewerRequestStatus = "pending" | "queued" | "running" | "completed" | "retry";
 
 /** One entry in a PR's conversation thread or activity feed. */
 export interface ConversationMessage {
@@ -124,6 +124,8 @@ export interface ConversationMessage {
   template?: string;
   launch?: string;
   reviewerRequest?: ReviewerRequestStatus;
+  /** Originating approval card for a persisted reviewer outcome. */
+  reviewerRequestId?: number;
   /** Database row id; increases with insertion order. */
   id: number;
   /** Key of the PR the message belongs to. */

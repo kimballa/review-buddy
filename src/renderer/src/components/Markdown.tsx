@@ -180,6 +180,15 @@ function AdditionalReviewersCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const labels: Record<ReviewerRequestStatus, string> = {
+    pending: "",
+    queued: "Queued",
+    running: "Running",
+    completed: "Complete",
+    retry: "Retry available",
+  };
+  const canStart = request.status === "pending" || request.status === "retry";
+
   async function start(): Promise<void> {
     setBusy(true);
     setError("");
@@ -202,16 +211,11 @@ function AdditionalReviewersCard({
         ))}
       </ol>
       <div className="question-actions">
-        <button
-          className="btn"
-          type="button"
-          disabled={busy || request.status !== "pending"}
-          onClick={() => void start()}
-        >
-          Start reviewers
+        <button className="btn" type="button" disabled={busy || !canStart} onClick={() => void start()}>
+          {request.status === "retry" ? "Retry reviewers" : "Start reviewers"}
         </button>
         <span className="copy-status" role="status">
-          {error || (request.status === "queued" ? "Queued" : request.status === "started" ? "Started" : "")}
+          {error || labels[request.status]}
         </span>
       </div>
     </div>

@@ -11,7 +11,6 @@ import { composerKeyAction } from "../../../shared/composerKeys";
 import type { ComposerKeyAction } from "../../../shared/composerKeys";
 import { CiIndicator } from "./CiIndicator";
 import { Markdown } from "./Markdown";
-import { PostCommentDialog } from "./PostCommentDialog";
 import { PromptText } from "./PromptText";
 import { useSkillNames } from "../useSkillNames";
 import { PrLink } from "./PrLink";
@@ -36,6 +35,10 @@ export interface ConversationPaneProps {
   agentName: string;
   /** When true, new messages appear without animating in. */
   reducedMotion: boolean;
+  /** Current PR's unsent chat message. */
+  draft: string;
+  setDraft: (draft: string) => void;
+  onPostQuestions: (body: string) => void;
 }
 
 function timeOf(iso: string): string {
@@ -148,10 +151,11 @@ export function ConversationPane({
   activity,
   agentName,
   reducedMotion,
+  draft,
+  setDraft,
+  onPostQuestions,
 }: ConversationPaneProps): ReactElement {
   const [choice, setChoice] = useState({ key: pr.key, name: "" });
-  /** Comment text being edited in the post-comment dialog for `pr`, or undefined when it is closed. */
-  const [commentDraft, setCommentDraft] = useState<{ key: string; body: string } | undefined>(undefined);
   const reviewers = [
     ...new Set(allMessages?.flatMap((message) => (message.reviewer ? [message.reviewer] : []))),
   ];
@@ -160,7 +164,6 @@ export function ConversationPane({
   function select(name: string): void {
     setChoice({ key: pr.key, name });
   }
-  const [draft, setDraft] = useState<string>("");
   // Refetched when the conversation grows so a skill added since the last message still links.
   const skills: ReadonlySet<string> = useSkillNames(allMessages?.length);
   // Changed files for code-reference links, tagged with the PR and head they describe.
@@ -348,7 +351,7 @@ export function ConversationPane({
                   select={select}
                   fileIndex={fileIndex}
                   queued={activity?.queuedMessageIds.includes(message.id) ?? false}
-                  onPostQuestions={(body: string) => setCommentDraft({ key: pr.key, body })}
+                  onPostQuestions={onPostQuestions}
                   skills={skills}
                 />
               </div>
@@ -398,13 +401,6 @@ export function ConversationPane({
           Send
         </button>
       </div>
-      {commentDraft && (
-        <PostCommentDialog
-          prKey={commentDraft.key}
-          initialBody={commentDraft.body}
-          onClose={() => setCommentDraft(undefined)}
-        />
-      )}
     </section>
   );
 }

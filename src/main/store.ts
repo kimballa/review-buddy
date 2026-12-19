@@ -105,6 +105,7 @@ function rowToMessage(row: Row): ConversationMessage {
     role: String(row.role) as MessageRole,
     launch: row.launch ? String(row.launch) : undefined,
     ...(row.reviewer_request && { reviewerRequest: row.reviewer_request as ReviewerRequestStatus }),
+    ...(row.reviewer_request_id && { reviewerRequestId: Number(row.reviewer_request_id) }),
     reviewer: row.reviewer ? String(row.reviewer) : undefined,
     template: row.template ? String(row.template) : undefined,
     body: String(row.body),
@@ -362,11 +363,15 @@ export class Store {
       reviewer,
       launch,
       reviewerRequest,
-    }: Pick<ConversationMessage, "template" | "reviewer" | "launch" | "reviewerRequest"> = {},
+      reviewerRequestId,
+    }: Pick<
+      ConversationMessage,
+      "template" | "reviewer" | "launch" | "reviewerRequest" | "reviewerRequestId"
+    > = {},
   ): ConversationMessage {
     const row = this.db
       .prepare(
-        "INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request, reviewer_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
       .get(
         prKey,
@@ -377,6 +382,7 @@ export class Store {
         launch ?? null,
         template ?? null,
         reviewerRequest ?? null,
+        reviewerRequestId ?? null,
       ) as Row;
     return rowToMessage(row);
   }
@@ -408,10 +414,24 @@ export class Store {
     return result.changes === 1;
   }
 
-  /** Lists approved requests whose review work has not started yet. */
-  queuedReviewerRequests(): Array<{ prKey: string; id: number }> {
+  /** Records approval and its retry boundary together before scheduling reviewer work. */
+  approveReviewerRequest(prKey: string, id: number, from: "pending" | "retry", body: string): boolean {
+    this.db.exec("BEGIN");
+    try {
+      const approved = this.changeReviewerRequest(prKey, id, from, "queued");
+      if (approved) this.addMessage(prKey, "user", body, { reviewerRequestId: id });
+      this.db.exec("COMMIT");
+      return approved;
+    } catch (error: unknown) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** Lists approved requests with unfinished review work. */
+  unfinishedReviewerRequests(): Array<{ prKey: string; id: number }> {
     return this.db
-      .prepare("SELECT pr_key, id FROM messages WHERE reviewer_request = 'queued' ORDER BY id")
+      .prepare("SELECT pr_key, id FROM messages WHERE reviewer_request IN ('queued', 'running') ORDER BY id")
       .all()
       .map((row) => ({ prKey: String(row.pr_key), id: Number(row.id) }));
   }

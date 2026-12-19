@@ -1,6 +1,6 @@
 // Modal for editing and posting a PR comment, such as the agent's questions for the implementer.
 
-import { useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactElement } from "react";
 import type { SaveResult } from "../../../shared/types";
 
@@ -10,6 +10,8 @@ export interface PostCommentDialogProps {
   prKey: string;
   /** Initial comment markdown, which the user may edit freely. */
   initialBody: string;
+  /** Whether the PR is currently in view. Hidden editors keep their unsent drafts. */
+  visible: boolean;
   /** Closes the dialog, whether the comment was posted or the user cancelled. */
   onClose: () => void;
 }
@@ -21,10 +23,21 @@ export interface PostCommentDialogProps {
  * @param props PR key, initial text, and close handler.
  * @returns The dialog overlay.
  */
-export function PostCommentDialog({ prKey, initialBody, onClose }: PostCommentDialogProps): ReactElement {
+export function PostCommentDialog({
+  prKey,
+  initialBody,
+  visible,
+  onClose,
+}: PostCommentDialogProps): ReactElement {
   const [body, setBody] = useState<string>(initialBody);
   const [error, setError] = useState<string>("");
   const [busy, setBusy] = useState<boolean>(false);
+  const titleId = useId();
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useLayoutEffect(() => {
+    if (visible) textareaRef.current?.focus();
+  }, [visible]);
 
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
@@ -38,19 +51,19 @@ export function PostCommentDialog({ prKey, initialBody, onClose }: PostCommentDi
   }
 
   return (
-    <div className="overlay">
+    <div className="overlay" hidden={!visible}>
       <form
         className="dialog post-comment"
         role="dialog"
         aria-modal="true"
-        aria-labelledby="post-comment-title"
+        aria-labelledby={titleId}
         onSubmit={(event) => void submit(event)}
         onKeyDown={(event) => event.key === "Escape" && !busy && onClose()}
       >
-        <h2 id="post-comment-title">Post a comment on the PR</h2>
+        <h2 id={titleId}>Post a comment on the PR</h2>
         <p>This is posted to GitHub under your account. Edit it first if you like.</p>
         <textarea
-          autoFocus
+          ref={textareaRef}
           value={body}
           aria-label="Comment (markdown)"
           onChange={(event) => {

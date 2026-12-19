@@ -7,6 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import { initial } from "../src/main/migrations/initial";
+import { messageReview } from "../src/main/migrations/messageReview";
+import { reviewerRequests } from "../src/main/migrations/reviewerRequests";
 import { Store } from "../src/main/store";
 
 const dirs: string[] = [];
@@ -77,9 +80,33 @@ describe("SQLite migrations", () => {
         .prepare("SELECT name FROM schema_migrations ORDER BY rowid")
         .all()
         .map((row) => row.name),
-    ).toEqual(["001-initial", "002-message-review", "003-reviewer-requests"]);
+    ).toEqual([
+      "001-initial",
+      "002-message-review",
+      "003-reviewer-requests",
+      "004-reviewer-request-progress",
+    ]);
     expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_context'").get()).toBeUndefined();
     check.close();
+  });
+
+  it("makes older started requests retryable without auto-queuing them", async () => {
+    const file = tempDb();
+    const db = new DatabaseSync(file);
+    db.exec("CREATE TABLE schema_migrations (name TEXT PRIMARY KEY)");
+    for (const migration of [initial, messageReview, reviewerRequests]) {
+      await migration.up({ name: migration.name, context: db });
+      db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(migration.name);
+    }
+    db.prepare(
+      "INSERT INTO messages (pr_key, role, body, created_at, reviewer_request) VALUES (?, 'agent', '', '', 'started')",
+    ).run("o/r#1");
+    db.close();
+
+    const store = await Store.open(file);
+    expect(store.listMessages("o/r#1")[0].reviewerRequest).toBe("retry");
+    expect(store.unfinishedReviewerRequests()).toEqual([]);
+    store.close();
   });
 
   it("rolls back schema and ledger together when a migration fails", async () => {

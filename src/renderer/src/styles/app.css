@@ -850,14 +850,6 @@ body.resizing {
   font-size: 18px;
 }
 
-.empty-state .big {
-  font-family: var(--font-mono);
-  font-size: 31px;
-  color: var(--accent);
-  text-shadow: var(--glow);
-  letter-spacing: 0.2em;
-}
-
 .pr-header {
   margin: 14px 18px 0;
   padding: 14px 18px;
@@ -1274,6 +1266,10 @@ body.resizing {
   z-index: 50;
 }
 
+.overlay[hidden] {
+  display: none;
+}
+
 .dialog {
   width: min(520px, 90vw);
   padding: 20px 22px;
@@ -1320,6 +1316,14 @@ body.resizing {
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--accent);
+  text-shadow: var(--glow);
+}
+
+.dialog h2::before {
+  content: "//" / "";
+  margin-inline-end: 0.6em;
+  color: var(--accent-2);
+  text-shadow: var(--glow-2);
 }
 
 .dialog p {

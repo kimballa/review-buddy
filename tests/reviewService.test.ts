@@ -307,9 +307,104 @@ describe("ReviewService", () => {
     }
     await service.turns.whenIdle(key);
     expect(launched()).toEqual(["Tests", "Docs", "UI", "Data model", "API"]);
-    expect(service.messages(key).find(({ id }) => id === request.id)?.reviewerRequest).toBe("started");
+    expect(service.messages(key).find(({ id }) => id === request.id)?.reviewerRequest).toBe("completed");
     expect(service.messages(key).filter(({ role }) => role === "user")).toHaveLength(1);
     store.close();
+  });
+
+  it("retries only failed specialists after the user approves a retry", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    service.saveReviewers(
+      ["Docs", "API"].map((name) => ({
+        repo: "",
+        name,
+        trigger: "as needed",
+        instruction: name + " instructions",
+      })),
+    );
+    const request = store.addMessage(
+      key,
+      "agent",
+      "```reviewbuddy-additional-reviewers\n" + '{"reviewers":["Docs","API"]}' + "\n```",
+      { reviewerRequest: "pending" },
+    );
+    const run = agent.runTurn.bind(agent);
+    let failed = false;
+    agent.runTurn = async (conversation, prompt) => {
+      if (prompt.includes("API instructions") && !failed) {
+        failed = true;
+        throw new Error("Temporary reviewer failure");
+      }
+      return run(conversation, prompt);
+    };
+    const status = () => service.messages(key).find(({ id }) => id === request.id)?.reviewerRequest;
+
+    expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
+    await service.turns.whenIdle(key);
+    expect(status()).toBe("retry");
+
+    expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
+    await service.turns.whenIdle(key);
+    const messages = service.messages(key);
+    expect(status()).toBe("completed");
+    expect(messages.flatMap(({ launch }) => launch ?? [])).toEqual(["Docs", "API", "API"]);
+    expect(
+      messages.filter(({ reviewer, role }) => role === "agent" && reviewer).map(({ reviewer }) => reviewer),
+    ).toEqual(["Docs", "API"]);
+    store.close();
+  });
+
+  it("resumes an approved review after restart without relaunching specialists that replied", async () => {
+    const path = join(dir, "state.sqlite");
+    const store = await Store.open(path);
+    const key = "o/r#7";
+    store.insertPr({
+      repo: "o/r",
+      number: 7,
+      title: "Archived PR",
+      url: "https://github.com/o/r/pull/7",
+      author: "mira",
+      state: "merged",
+    });
+    store.movePr(key, "done", 0);
+    const request = store.addMessage(
+      key,
+      "agent",
+      "```reviewbuddy-additional-reviewers\n" + '{"reviewers":["Docs","API"]}' + "\n```",
+      { reviewerRequest: "running" },
+    );
+    store.addMessage(key, "agent", "The docs already cover the change.", {
+      reviewer: "Docs",
+      reviewerRequestId: request.id,
+    });
+    store.close();
+
+    const reopened = await Store.open(path);
+    const service = makeService(reopened);
+    service.saveReviewers(
+      ["Docs", "API"].map((name) => ({
+        repo: "",
+        name,
+        trigger: "as needed",
+        instruction: name + " instructions",
+      })),
+    );
+    try {
+      service.startPolling();
+      await service.turns.whenIdle(key);
+      const messages = service.messages(key);
+      expect(messages.flatMap(({ launch }) => launch ?? [])).toEqual(["API"]);
+      expect(agent.prompts.at(-1)).toContain("The docs already cover the change.");
+      expect(messages.find(({ id }) => id === request.id)?.reviewerRequest).toBe("completed");
+      expect(messages.filter(({ reviewerRequestId }) => reviewerRequestId === request.id)).toHaveLength(3);
+    } finally {
+      service.stopPolling();
+      reopened.close();
+    }
   });
 
   it("uses the PR repository's paths and applies path proposals to that same repository", async () => {

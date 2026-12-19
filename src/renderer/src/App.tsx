@@ -11,12 +11,12 @@ import type {
   SaveResult,
   SectionId,
   ThemePreference,
-  TrackedPr,
 } from "../../shared/types";
 import { AddPrDialog } from "./components/AddPrDialog";
 import { ConversationPane } from "./components/ConversationPane";
 import { GhAuthBanner } from "./components/GhAuthBanner";
 import { PaneDivider } from "./components/PaneDivider";
+import { PostCommentDialog } from "./components/PostCommentDialog";
 import { PrList } from "./components/PrList";
 import { ProposalsDialog } from "./components/ProposalsDialog";
 import { ReviewersDialog } from "./components/ReviewersDialog";
@@ -50,12 +50,12 @@ const BREAK_MESSAGES: readonly string[] = [
 ];
 
 function EmptyState({
-  showDone,
-  hasActiveReviews,
+  hasVisibleReviews,
+  hasHiddenReviews,
   onAdd,
 }: {
-  showDone: boolean;
-  hasActiveReviews: boolean;
+  hasVisibleReviews: boolean;
+  hasHiddenReviews: boolean;
   onAdd: () => void;
 }): ReactElement {
   const [breakMessage] = useState(() => BREAK_MESSAGES[Math.floor(Math.random() * BREAK_MESSAGES.length)]);
@@ -63,13 +63,13 @@ function EmptyState({
   return (
     <div className="empty-state">
       <div className="empty-state-card">
-        {hasActiveReviews ? (
-          <div className="empty-state-message">Select a review to inspect.</div>
-        ) : showDone ? (
-          <div className="big">NO SIGNAL</div>
-        ) : (
-          <div className="empty-state-message">{breakMessage}</div>
-        )}
+        <div className="empty-state-message">
+          {hasVisibleReviews
+            ? "Select a review to inspect."
+            : hasHiddenReviews
+              ? "No reviews match these filters. Try clearing a filter."
+              : breakMessage}
+        </div>
         <div>
           <button type="button" className="link-button" aria-haspopup="dialog" onClick={onAdd}>
             <strong>Add a PR to inspect</strong>
@@ -94,6 +94,8 @@ export function App(): ReactElement {
   const [repoFilter, setRepoFilter] = useState<string>("all");
   const [showAgents, setShowAgents] = useState(false);
   const [mine, setMine] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [commentEditors, setCommentEditors] = useState<Map<string, string>>(() => new Map());
   const [adding, setAdding] = useState<boolean>(false);
   const [showProposals, setShowProposals] = useState<boolean>(false);
   const [themeOverride, setThemeOverride] = useState<ThemePreference | undefined>(undefined);
@@ -112,8 +114,14 @@ export function App(): ReactElement {
   const reducedMotion: boolean = useReducedMotion(snapshot?.config.prefersReducedMotion ?? null);
 
   const showDone: boolean = snapshot?.config.showDone ?? true;
-  const firstActive = snapshot?.prs.find((pr) => pr.section !== "done");
-  const selected = snapshot?.prs.find((pr) => pr.key === selectedKey && (showDone || pr.section !== "done"));
+  const available = (snapshot?.prs ?? []).filter((pr) => showDone || pr.section !== "done");
+  const visible = available.filter(
+    (pr) =>
+      (!mine || pr.mine) &&
+      (stateFilter === "all" || pr.state === stateFilter) &&
+      (repoFilter === "all" || pr.repo === repoFilter),
+  );
+  const selected = visible.find((pr) => pr.key === selectedKey);
   const effectiveKey = selected?.key;
   const selectedRef = useRef<string | undefined>(undefined);
 
@@ -158,16 +166,6 @@ export function App(): ReactElement {
   const repos: string[] = useMemo(
     () => [...new Set((snapshot?.prs ?? []).map((pr) => pr.repo))].sort(),
     [snapshot],
-  );
-  const visible: TrackedPr[] = useMemo(
-    () =>
-      (snapshot?.prs ?? []).filter(
-        (pr) =>
-          (!mine || pr.mine) &&
-          (stateFilter === "all" || pr.state === stateFilter) &&
-          (repoFilter === "all" || pr.repo === repoFilter),
-      ),
-    [snapshot, stateFilter, repoFilter, mine],
   );
   const sectionSizes: Record<SectionId, number> = useMemo(() => {
     const sizes = Object.fromEntries(SECTION_IDS.map((section) => [section, 0])) as Record<SectionId, number>;
@@ -337,11 +335,35 @@ export function App(): ReactElement {
             activity={snapshot.activity[selected.key]}
             agentName={agentName}
             reducedMotion={reducedMotion}
+            draft={drafts[selected.key] ?? ""}
+            setDraft={(draft) => setDrafts((current) => ({ ...current, [selected.key]: draft }))}
+            onPostQuestions={(body) =>
+              setCommentEditors((editors) => new Map(editors).set(selected.key, body))
+            }
           />
         ) : (
-          <EmptyState showDone={showDone} hasActiveReviews={!!firstActive} onAdd={() => setAdding(true)} />
+          <EmptyState
+            hasVisibleReviews={visible.length > 0}
+            hasHiddenReviews={available.length > 0}
+            onAdd={() => setAdding(true)}
+          />
         )}
       </div>
+      {[...commentEditors].map(([key, body]) => (
+        <PostCommentDialog
+          key={key}
+          prKey={key}
+          initialBody={body}
+          visible={key === effectiveKey}
+          onClose={() =>
+            setCommentEditors((editors) => {
+              const next = new Map(editors);
+              next.delete(key);
+              return next;
+            })
+          }
+        />
+      ))}
       {showAgents && (
         <ReviewersDialog
           agents={snapshot.config.reviewAgents}
