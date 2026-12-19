@@ -29,6 +29,7 @@ function ConfigFields({
   changes: SettingsChanges;
   setChanges: (changes: SettingsChanges) => void;
 }): ReactElement {
+  const repoInputRef = useRef<HTMLInputElement>(null);
   const [newRepo, setNewRepo] = useState("");
   const [repoError, setRepoError] = useState("");
   const current = { ...settings, ...changes };
@@ -213,14 +214,22 @@ function ConfigFields({
           </select>
         </label>
         {textInput("workingDirectory", "Working directory", "Path to a local checkout")}
-        <label className="config-check">
-          <input
-            type="checkbox"
-            checked={current.networkAccess}
-            onChange={(event) => change("networkAccess", event.target.checked)}
-          />
-          Allow network access
-        </label>
+        {current.sandboxMode === "workspace-write" ? (
+          <label className="config-check">
+            <input
+              type="checkbox"
+              checked={current.networkAccess}
+              onChange={(event) => change("networkAccess", event.target.checked)}
+            />
+            Allow shell network access
+          </label>
+        ) : (
+          <small className="config-wide">
+            {current.sandboxMode === "read-only"
+              ? "Read-only restricts shell network access."
+              : "Full access leaves shell networking unrestricted by the sandbox."}
+          </small>
+        )}
         <small className="config-wide">
           Model, reasoning, sandbox, and network changes apply after restart.
         </small>
@@ -248,7 +257,14 @@ function ConfigFields({
                         onChange={(event) => changeRepo(repo, event.target.value.split("\n"))}
                       />
                     </label>
-                    <button type="button" className="btn" onClick={() => changeRepo(repo, null)}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        repoInputRef.current?.focus();
+                        changeRepo(repo, null);
+                      }}
+                    >
                       Remove {repo}
                     </button>
                   </fieldset>
@@ -258,6 +274,7 @@ function ConfigFields({
             <label>
               Add a new repo
               <input
+                ref={repoInputRef}
                 placeholder="owner/repo"
                 list="config-known-repos"
                 value={newRepo}
@@ -322,11 +339,11 @@ export function ConfigDialog({
 
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (busy || !dirty) return;
+    if (busy || !dirty || !result?.ok) return;
     setBusy(true);
     setError("");
     try {
-      const saved = await window.reviewBuddy.saveSettings(changes);
+      const saved = await window.reviewBuddy.saveSettings(result.revision, changes);
       if (saved.ok) onSaved();
       else setError(saved.error);
     } catch {

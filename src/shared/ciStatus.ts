@@ -12,6 +12,7 @@ export interface CheckRunContext {
   status: string;
   /** Conclusion once completed, e.g. SUCCESS, FAILURE, SKIPPED; null while running. */
   conclusion: string | null;
+  workflowRun?: { workflowId: string; event: string; runNumber: number; runAttempt: number };
 }
 
 /** A legacy commit status as returned by the GraphQL statusCheckRollup contexts. */
@@ -59,6 +60,30 @@ function outcomeOf(context: CheckContext): ContextOutcome {
   return FAILING_CONCLUSIONS.has(context.conclusion.toUpperCase()) ? "fail" : "pass";
 }
 
+function latestChecks(contexts: readonly CheckContext[]): CheckContext[] {
+  const latest = new Map<string, NonNullable<CheckRunContext["workflowRun"]>>();
+  const keyed = contexts.map((context) => {
+    const run = context.kind === "CheckRun" ? context.workflowRun : undefined;
+    if (!run) return { context };
+    const key = JSON.stringify([run.workflowId, run.event, context.name]);
+    const previous = latest.get(key);
+    if (
+      !previous ||
+      run.runNumber > previous.runNumber ||
+      (run.runNumber === previous.runNumber && run.runAttempt > previous.runAttempt)
+    ) {
+      latest.set(key, run);
+    }
+    return { context, key, run };
+  });
+  return keyed.flatMap(({ context, key, run }) => {
+    const winner = key ? latest.get(key) : undefined;
+    return !winner || (run?.runNumber === winner.runNumber && run.runAttempt === winner.runAttempt)
+      ? [context]
+      : [];
+  });
+}
+
 /**
  * Rolls check contexts up into one status.
  *
@@ -70,26 +95,27 @@ function outcomeOf(context: CheckContext): ContextOutcome {
  * @returns The rollup and a short description.
  */
 export function rollUpCi(contexts: readonly CheckContext[]): CiRollup {
-  if (contexts.length === 0) {
+  const current = latestChecks(contexts);
+  if (current.length === 0) {
     return { status: "none", detail: "No CI checks" };
   }
   const failing: string[] = [];
   let pending: number = 0;
-  for (const context of contexts) {
+  for (const context of current) {
     const outcome: ContextOutcome = outcomeOf(context);
     if (outcome === "fail") failing.push(context.name);
     if (outcome === "pending") pending += 1;
   }
   const failures: string = `${failing.length} failing: ${failing.join(", ")}`;
   if (pending > 0) {
-    const done: number = contexts.length - pending;
+    const done: number = current.length - pending;
     const soFar: string = failing.length > 0 ? `; ${failures}` : "";
-    return { status: "pending", detail: `${done} of ${contexts.length} checks done${soFar}` };
+    return { status: "pending", detail: `${done} of ${current.length} checks done${soFar}` };
   }
   if (failing.length > 0) {
     return { status: "failing", detail: failures };
   }
-  return { status: "passing", detail: `All ${contexts.length} checks passed` };
+  return { status: "passing", detail: `All ${current.length} checks passed` };
 }
 
 /**

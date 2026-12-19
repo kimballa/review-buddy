@@ -54,7 +54,7 @@ export interface ReviewBuddyApi {
   /** Returns the full queue state. */
   getSnapshot(): Promise<AppSnapshot>;
   getSettings(): Promise<SettingsResult>;
-  saveSettings(changes: SettingsChanges): Promise<SaveResult>;
+  saveSettings(revision: string, changes: SettingsChanges): Promise<SaveResult>;
   /** Adds a PR from a bare number (default repo) or a GitHub PR URL. */
   addPr(input: string): Promise<AddPrResult>;
   /** Moves a PR to `toIndex` within `toSection`, shifting other items. */

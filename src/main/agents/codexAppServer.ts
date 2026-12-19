@@ -12,10 +12,12 @@ type Route = {
   child: boolean;
   name?: string;
   status?: NativeReviewerEvent["status"];
+  statusVersion?: number;
 };
 type Turn = {
   id?: string;
   onReasoning?: (summary: string) => void;
+  pendingReasoning: Map<string, string[]>;
   replies: Map<string, string>;
   completed: Map<string, RecordValue>;
   resolve: (text: string) => void;
@@ -30,6 +32,7 @@ const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
   pendingInit: "Running",
   started: "Running",
   running: "Running",
+  idle: "Idle",
   interrupted: "Interrupted",
   completed: "Complete",
   errored: "Failed",
@@ -108,7 +111,14 @@ export class CodexAppServer {
     this.routes.set(id, { report, child: false });
     if (this.turns.has(id)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
     const final = new Promise<string>((resolve, reject) => {
-      this.turns.set(id, { replies: new Map(), completed: new Map(), resolve, reject, onReasoning });
+      this.turns.set(id, {
+        replies: new Map(),
+        completed: new Map(),
+        pendingReasoning: new Map(),
+        resolve,
+        reject,
+        onReasoning,
+      });
     });
     const start = this.request("turn/start", {
       threadId: id,
@@ -120,6 +130,8 @@ export class CodexAppServer {
       const turn = this.turns.get(id);
       if (turn) {
         turn.id = turnId;
+        for (const summary of turn.pendingReasoning.get(turnId) ?? []) turn.onReasoning?.(summary);
+        turn.pendingReasoning.clear();
         this.finish(turn);
       }
     });
@@ -200,15 +212,6 @@ export class CodexAppServer {
     const route = previous ?? { report: parent.report, child: true };
     route.name = label;
     this.routes.set(id, route);
-    if (!previous) {
-      // Subscribe to the running child without sending it a turn or changing its configuration.
-      void this.request("thread/resume", { threadId: id, excludeTurns: true })
-        .then((result) => {
-          const thread = fields(fields(result).thread);
-          if (thread.id === id) this.childThread(thread, parentId);
-        })
-        .catch(() => undefined);
-    }
     if (!previous || nameChanged || NATIVE_STATUS[String(status)] || typeof text === "string") {
       this.reportChild(route, {
         threadId: id,
@@ -217,10 +220,23 @@ export class CodexAppServer {
         text: typeof text === "string" ? text : undefined,
       });
     }
+    if (!previous) {
+      // Subscribe without starting a turn. A live event observed during attachment is newer.
+      const statusVersion = route.statusVersion;
+      void this.request("thread/resume", { threadId: id, excludeTurns: true })
+        .then((result) => {
+          const thread = fields(fields(result).thread);
+          if (thread.id === id) this.childThread(thread, parentId, route.statusVersion === statusVersion);
+        })
+        .catch(() => undefined);
+    }
   }
 
   private reportChild(route: Route, event: NativeReviewerEvent): void {
-    if (event.status) route.status = event.status;
+    if (event.status) {
+      route.status = event.status;
+      route.statusVersion = (route.statusVersion ?? 0) + 1;
+    }
     route.report(event);
   }
 
@@ -236,14 +252,20 @@ export class CodexAppServer {
     }
   }
 
-  private childThread(thread: RecordValue, knownParentId?: string): void {
+  private childThread(thread: RecordValue, knownParentId?: string, reconcile = true): void {
     const source = fields(fields(fields(thread.source).subAgent).thread_spawn);
     const parent = knownParentId ?? thread.parentThreadId ?? source.parent_thread_id;
     if (typeof parent !== "string" || typeof thread.id !== "string") return;
     const previous = this.routes.get(thread.id);
     const name = thread.agentNickname ?? source.agent_nickname ?? previous?.name ?? thread.name;
-    const active = fields(thread.status).type === "active";
-    this.childAgent(parent, thread.id, active || !previous ? "started" : undefined, name);
+    const snapshot = fields(thread.status).type;
+    const status =
+      snapshot === "idle" && knownParentId && (!previous?.status || previous.status === "Running")
+        ? "idle"
+        : snapshot === "active" || !previous
+          ? "started"
+          : undefined;
+    this.childAgent(parent, thread.id, reconcile ? status : undefined, name);
   }
 
   private notification(method: string, params: RecordValue): void {
@@ -294,8 +316,13 @@ export class CodexAppServer {
         .join("\n\n")
         .trim();
       if (summary) {
-        if (turn && typeof params.turnId === "string" && (!turn.id || params.turnId === turn.id)) {
-          turn.onReasoning?.(summary);
+        if (turn?.onReasoning && typeof params.turnId === "string") {
+          if (params.turnId === turn.id) turn.onReasoning(summary);
+          else if (!turn.id) {
+            const pending = turn.pendingReasoning.get(params.turnId) ?? [];
+            pending.push(summary);
+            turn.pendingReasoning.set(params.turnId, pending);
+          }
         }
         if (route.child) route.report({ threadId: id, reasoningSummary: summary });
       }
@@ -313,6 +340,8 @@ export class CodexAppServer {
       const status = fields(params.status).type;
       if (status === "active" || status === "systemError") {
         this.reportChild(route, { threadId: id, status: status === "active" ? "Running" : "Failed" });
+      } else if (status === "idle" && (!route.status || route.status === "Running")) {
+        this.reportChild(route, { threadId: id, status: "Idle" });
       }
     }
     if (method === "turn/completed") {

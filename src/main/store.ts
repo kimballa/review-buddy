@@ -434,6 +434,25 @@ export class Store {
     return result.changes === 1;
   }
 
+  /** Moves one reviewer from a pending group into its own approved request. */
+  splitReviewerRequest(
+    prKey: string,
+    id: number,
+    remainingBody: string,
+    selectedBody: string,
+    approval: string,
+  ): number | undefined {
+    return this.transaction(() => {
+      const updated = this.db
+        .prepare("UPDATE messages SET body = ? WHERE pr_key = ? AND id = ? AND reviewer_request = 'pending'")
+        .run(remainingBody, prKey, id);
+      if (updated.changes !== 1) return undefined;
+      const request = this.addMessage(prKey, "agent", selectedBody, { reviewerRequest: "queued" });
+      this.addMessage(prKey, "user", approval, { reviewerRequestId: request.id });
+      return request.id;
+    });
+  }
+
   /** Records approval and its retry boundary together before scheduling reviewer work. */
   approveReviewerRequest(prKey: string, id: number, from: "pending" | "retry", body: string): boolean {
     return this.transaction(() => {

@@ -21,7 +21,7 @@ export interface AgentConversation {
 export interface NativeReviewerEvent {
   threadId: string;
   name?: string;
-  status?: "Running" | "Complete" | "Failed" | "Interrupted" | "Stopped";
+  status?: "Running" | "Idle" | "Complete" | "Failed" | "Interrupted" | "Stopped";
   text?: string;
   reasoningSummary?: string;
 }

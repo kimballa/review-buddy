@@ -1691,6 +1691,7 @@ body.resizing {
 }
 
 .reasoning {
+  min-width: 0;
   margin: 4px 0;
   padding: 6px 10px;
   border-inline-start: 2px solid var(--border-strong);
@@ -1706,6 +1707,11 @@ body.resizing {
 
 .reasoning summary {
   font-family: var(--font-mono);
+}
+
+.reasoning pre {
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .reasoning p:last-child {

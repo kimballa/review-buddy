@@ -1,11 +1,22 @@
 // Loads, validates, and writes the hand-editable ReviewBuddy TOML preferences file.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fchmodSync,
+  fstatSync,
+  ftruncateSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { REPO_PATTERN } from "../shared/prInput";
-import type { AgentSandboxMode, SettingsView } from "../shared/settings";
+import type { AgentSandboxMode, SettingsFields, SettingsView } from "../shared/settings";
 import { isCursorPreference, toThemePreference } from "../shared/theme";
 import type { CursorPreference, ProposableConfigKey, Reviewer, ThemePreference } from "../shared/types";
 import { log } from "./log";
@@ -349,9 +360,32 @@ export function settingsView(config: AppConfig, trackedRepos: string[]): Setting
   };
 }
 
-export function applySettings(config: AppConfig, value: unknown): AppConfig {
+export function applySettings(config: AppConfig, value: unknown, baseline: AppConfig = config): AppConfig {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid settings.");
   const fields = table(value);
+  const expected = settingsView(baseline, []);
+  const current = settingsView(config, []);
+  const conflict = "Config changed on disk. Reopen Edit config before saving your changes.";
+  const editable: (keyof SettingsFields)[] = [
+    "cursor",
+    "theme",
+    "prefersReducedMotion",
+    "defaultRepo",
+    "pollIntervalSeconds",
+    "reviewerLogin",
+    "model",
+    "reasoningEffort",
+    "sandboxMode",
+    "workingDirectory",
+    "networkAccess",
+    "ghPath",
+    "codexPath",
+  ];
+  if (
+    editable.some((key) => fields[key] !== undefined && current[key] !== expected[key]) ||
+    (fields.githubToken !== undefined && baseline.agent.githubToken !== config.agent.githubToken)
+  )
+    throw new Error(conflict);
   function editedText(key: string, label: string, current: string): string {
     const field = fields[key];
     if (field === undefined) return current;
@@ -403,6 +437,10 @@ export function applySettings(config: AppConfig, value: unknown): AppConfig {
     }
     for (const [repo, paths] of Object.entries(table(fields.repositories))) {
       if (!REPO_PATTERN.test(repo)) throw new Error("Enter repositories as owner/repo.");
+      const key = repo.toLowerCase();
+      if (JSON.stringify(current.repositories[key]) !== JSON.stringify(expected.repositories[key])) {
+        throw new Error(conflict);
+      }
       if (paths === null) {
         delete personalCodePathsByRepo[repo.toLowerCase()];
       } else {
@@ -440,6 +478,20 @@ export function applySettings(config: AppConfig, value: unknown): AppConfig {
       codexPath: editedText("codexPath", "Codex path", config.tools.codexPath),
     },
   };
+}
+
+/** Settings which affect the executables or the agent's isolation. */
+export function executionSettings(config: AppConfig): string {
+  return JSON.stringify([
+    config.tools.ghPath,
+    config.tools.codexPath,
+    config.agent.sandboxMode,
+    config.agent.networkAccess,
+  ]);
+}
+
+function restrictConfigPermissions(fd: number): void {
+  if (fstatSync(fd).mode & 0o077) fchmodSync(fd, 0o600);
 }
 
 /** Reads and writes the config file at a fixed path. */
@@ -481,16 +533,27 @@ export class ConfigFile {
   }
 
   read(): AppConfig {
+    this.loadError = "";
+    let contents: string;
     try {
-      const config: AppConfig = existsSync(this.path)
-        ? parseConfig(readFileSync(this.path, "utf8"))
-        : defaultConfig();
-      this.loadError = "";
-      return config;
-    } catch (error: unknown) {
-      const reason: string = error instanceof Error ? error.message : String(error);
-      this.loadError = `${this.path} is not valid TOML; fix it before ReviewBuddy can save changes. ${reason}`;
-      throw new Error(this.loadError, { cause: error });
+      if (!existsSync(this.path)) return defaultConfig();
+      const fd = openSync(this.path, "r");
+      try {
+        restrictConfigPermissions(fd);
+        contents = readFileSync(fd, "utf8");
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      this.loadError = `Could not read or secure the config file at ${this.path}.`;
+      throw new Error(this.loadError);
+    }
+    try {
+      return parseConfig(contents);
+    } catch {
+      // TOML parser diagnostics can include literal values from the file.
+      this.loadError = `${this.path} is not valid TOML. Use Edit file to fix it before saving changes.`;
+      throw new Error(this.loadError);
     }
   }
 
@@ -516,7 +579,15 @@ export class ConfigFile {
    */
   save(config: AppConfig): void {
     mkdirSync(dirname(this.path), { recursive: true });
-    writeFileSync(this.path, renderConfig(config), "utf8");
+    const contents = renderConfig(config);
+    const fd = openSync(this.path, constants.O_WRONLY | constants.O_CREAT, 0o600);
+    try {
+      restrictConfigPermissions(fd);
+      ftruncateSync(fd);
+      writeFileSync(fd, contents, "utf8");
+    } finally {
+      closeSync(fd);
+    }
   }
 }
 

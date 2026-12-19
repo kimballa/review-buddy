@@ -1,7 +1,7 @@
 // Right-pane view of one PR: header with summary, the agent conversation and activity feed, and a composer.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ReactElement } from "react";
+import type { KeyboardEvent, ReactElement } from "react";
 import ReactMarkdown from "react-markdown";
 import { isPolledSection } from "../../../shared/sections";
 import { SECTION_TITLES, reviewerConversationId } from "../../../shared/types";
@@ -193,6 +193,8 @@ export function ConversationPane({
   const filesKey: string = `${pr.key}@${pr.headSha}`;
   const fileIndex: PrFileIndex | null = files.key === filesKey ? files.index : null;
   const threadRef = useRef<HTMLDivElement>(null);
+  const followThread = useRef(true);
+  const viewedThread = useRef("");
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const lastId: number = messages?.at(-1)?.id ?? 0;
 
@@ -209,12 +211,19 @@ export function ConversationPane({
   useLayoutEffect(() => {
     const thread: HTMLDivElement | null = threadRef.current;
     if (!thread) return;
+    const view = `${pr.key}:${reviewerId}`;
+    if (viewedThread.current !== view) {
+      viewedThread.current = view;
+      followThread.current = true;
+    }
+    if (!followThread.current) return;
     thread.scrollTop = thread.scrollHeight;
     if (!animatingAppend) return;
     // Keep the bottom pinned while the new message grows, so earlier ones slide up with it.
     const end: number = performance.now() + ENTER_FOLLOW_MS;
     let frame: number = 0;
     const follow = (): void => {
+      if (!followThread.current) return;
       thread.scrollTop = thread.scrollHeight;
       if (performance.now() < end) frame = requestAnimationFrame(follow);
     };
@@ -257,6 +266,34 @@ export function ConversationPane({
     );
   }
 
+  function typeInComposer(event: KeyboardEvent<HTMLElement>): void {
+    const box = composerRef.current;
+    if (
+      !box ||
+      box.disabled ||
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229 ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      [...event.key].length !== 1
+    )
+      return;
+    const target = event.target;
+    if (
+      !(target instanceof HTMLElement) ||
+      target.isContentEditable ||
+      target.closest("input, textarea, select")
+    )
+      return;
+    if (event.key === " " && target.closest("button, summary, a")) return;
+    event.preventDefault();
+    box.focus();
+    box.setRangeText(event.key, box.selectionStart, box.selectionEnd, "end");
+    setDraft(box.value);
+  }
+
   function send(): void {
     const text: string = draft.trim();
     if (!text || reviewer) return;
@@ -271,7 +308,7 @@ export function ConversationPane({
       : "";
 
   return (
-    <section className="content" aria-label={`Conversation for ${pr.key}`}>
+    <section className="content" aria-label={`Conversation for ${pr.key}`} onKeyDown={typeInComposer}>
       <header className="pr-header">
         <h1>{pr.title}</h1>
         <div className="meta">
@@ -371,7 +408,17 @@ export function ConversationPane({
           / {reviewer}
         </div>
       )}
-      <div id="conversation" className="thread" ref={threadRef} aria-live="polite">
+      <div
+        id="conversation"
+        className="thread"
+        ref={threadRef}
+        tabIndex={0}
+        aria-live="polite"
+        onScroll={(event) => {
+          const thread = event.currentTarget;
+          followThread.current = thread.scrollHeight - thread.scrollTop - thread.clientHeight <= 24;
+        }}
+      >
         {messages?.length === 0 && <div className="msg activity">No activity yet.</div>}
         {entries.map(({ message, reasoning }) => {
           if (reasoning) {

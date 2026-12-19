@@ -1,6 +1,6 @@
 // Core application service: queue operations, GitHub polling, agent turns, and config proposals.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { nextLastCiResult } from "../shared/ciStatus";
 import { hunkRanges } from "../shared/codeRefs";
 import { classifyGhError } from "../shared/ghAuth";
@@ -31,7 +31,14 @@ import type {
   TrackedPr,
 } from "../shared/types";
 import type { AgentConversation, AgentReply, NativeReviewerEvent, ReviewAgent } from "./agents/agent";
-import { applyConfigChange, applySettings, settingsView, validateReviewers, reviewersFor } from "./config";
+import {
+  applyConfigChange,
+  applySettings,
+  executionSettings,
+  settingsView,
+  validateReviewers,
+  reviewersFor,
+} from "./config";
 import type { AppConfig, ConfigFile } from "./config";
 import { diffAnchor } from "./github";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
@@ -77,10 +84,17 @@ function refOf(pr: TrackedPr): PrRef {
   return { repo: pr.repo, number: pr.number };
 }
 
+function reviewerRequestBody(reviewers: string[]): string {
+  const body = JSON.stringify({ reviewers }).replaceAll("`", "\\u0060");
+  return ["```" + ADDITIONAL_REVIEWERS_LANG, body, "```"].join("\n");
+}
+
 /** Owns ReviewBuddy's behavior independent of Electron, so it can be driven by tests or a future CLI. */
 export class ReviewService {
   private readonly deps: ReviewServiceDeps;
   private config: AppConfig;
+  private settingsDraft?: { revision: string; config: AppConfig };
+  private savingSettings = false;
   private readonly queue: TurnQueue;
   private readonly runningReviewers = new Map<string, Set<string>>();
   private readonly now: () => Date;
@@ -125,15 +139,52 @@ export class ReviewService {
     try {
       const config = this.deps.configFile.read();
       const repos = this.deps.store.listPrs().map(({ repo }) => repo);
-      return { ok: true, settings: settingsView(config, repos) };
+      const revision = randomUUID();
+      this.settingsDraft = { revision, config };
+      return { ok: true, settings: settingsView(config, repos), revision };
     } catch (error: unknown) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 
-  saveSettings(value: unknown): SaveResult {
+  async saveSettings(
+    revision: unknown,
+    value: unknown,
+    authorizeExecutionChanges: (settings: AppConfig) => Promise<boolean>,
+  ): Promise<SaveResult> {
+    if (this.savingSettings) return { ok: false, error: "Another settings save is in progress." };
+    const draft = this.settingsDraft;
+    if (!draft || draft.revision !== revision) {
+      return { ok: false, error: "Reopen Edit config before saving your changes." };
+    }
+    this.savingSettings = true;
+    try {
+      const preview = this.deps.configFile.read();
+      const proposed = applySettings(preview, value, draft.config);
+      const approvedExecution = executionSettings(proposed);
+      const needsApproval = approvedExecution !== executionSettings(preview);
+      if (needsApproval && !(await authorizeExecutionChanges(proposed))) {
+        return { ok: false, error: "Executable and agent permissions changes were canceled." };
+      }
+      const result = this.persistSettings((fresh) => {
+        const next = applySettings(fresh, value, draft.config);
+        if (needsApproval && executionSettings(next) !== approvedExecution) {
+          throw new Error("Execution settings changed on disk. Reopen Edit config before saving.");
+        }
+        return next;
+      });
+      if (result.ok && this.settingsDraft === draft) this.settingsDraft = undefined;
+      return result;
+    } catch (error: unknown) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      this.savingSettings = false;
+    }
+  }
+
+  private persistSettings(change: (fresh: AppConfig) => AppConfig): SaveResult {
     const before = this.config;
-    const result = this.updateConfig((fresh) => applySettings(fresh, value), "settings");
+    const result = this.updateConfig(change, "settings");
     if (
       result.ok &&
       this.pollTimer &&
@@ -461,7 +512,17 @@ export class ReviewService {
    */
   sendMessage(key: string, text: string): void {
     const body: string = text.trim();
-    if (!body || !this.deps.store.getPr(key)) return;
+    const pr = this.deps.store.getPr(key);
+    if (!body || !pr) return;
+    const named = /^start\s+(?:the\s+)?(.+?)\s+reviewer[.!]?$/i.exec(body)?.[1];
+    if (named) {
+      const result = this.startNamedReviewer(pr, named, body);
+      if (!result.ok) {
+        this.deps.store.addMessage(key, "system", result.error);
+        this.deps.onChange(key);
+      }
+      return;
+    }
     if (/^(start|retry) reviewers$/i.test(body)) {
       const pending = this.messages(key).filter(
         ({ reviewerRequest }) => reviewerRequest === "pending" || reviewerRequest === "retry",
@@ -484,6 +545,40 @@ export class ReviewService {
     log.info("agent", `${key} you sent a message (${body.length} chars)`);
     const message: ConversationMessage = this.deps.store.addMessage(key, "user", body);
     this.queue.submitMessage(key, message);
+  }
+
+  private startNamedReviewer(pr: TrackedPr, name: string, approval: string): SaveResult {
+    const { key } = pr;
+    const matches = this.messages(key).flatMap((request) => {
+      if (request.reviewerRequest !== "pending") return [];
+      const names = parseDirectives(request.body).additionalReviewers ?? [];
+      return names
+        .filter((candidate) => candidate.toLowerCase() === name.toLowerCase())
+        .map((candidate) => ({ request, names, candidate }));
+    });
+    if (matches.length !== 1) {
+      return {
+        ok: false,
+        error: matches.length
+          ? "More than one pending card matches that reviewer. Choose a card."
+          : "No pending card contains a reviewer with that name.",
+      };
+    }
+    const [{ request, names, candidate }] = matches;
+    if (!reviewersFor(this.config.reviewAgents, pr.repo).some(({ name }) => name === candidate)) {
+      return { ok: false, error: "That reviewer is no longer configured for this PR." };
+    }
+    if (names.length === 1) return this.startReviewers(key, request.id);
+    const id = this.deps.store.splitReviewerRequest(
+      key,
+      request.id,
+      reviewerRequestBody(names.filter((name) => name !== candidate)),
+      reviewerRequestBody([candidate]),
+      approval,
+    );
+    if (id === undefined) return { ok: false, error: "That reviewer request is no longer pending." };
+    this.queue.requestReviewers(key, id);
+    return { ok: true };
   }
 
   /** Records explicit approval of the named reviewers in a trusted request. */
@@ -1114,12 +1209,7 @@ export class ReviewService {
     }
     const additional = selected.slice(AUTOMATIC_REVIEWER_LIMIT);
     if (additional.length) {
-      // Keep backticks in reviewer names from being mistaken for a fence terminator.
-      const body = JSON.stringify({ reviewers: additional.map(({ name }) => name) }).replaceAll(
-        "`",
-        "\\u0060",
-      );
-      store.addMessage(key, "agent", ["```" + ADDITIONAL_REVIEWERS_LANG, body, "```"].join("\n"), {
+      store.addMessage(key, "agent", reviewerRequestBody(additional.map(({ name }) => name)), {
         reviewerRequest: "pending",
       });
       onChange(key);

@@ -4,7 +4,7 @@
 // value means "follow the OS"), and saving re-reads the file (keeping hand edits) but refuses to overwrite a file
 // that is not valid TOML.
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -180,4 +180,26 @@ instruction = "Review the docs."
   expect(applySettings(saved, { githubToken: "" }).agent.githubToken).toBe("");
   expect(() => applySettings(saved, { pollIntervalSeconds: 3 })).toThrow("poll interval");
   expect(() => applySettings(saved, { repositories: { invalid: [] } })).toThrow("owner/repo");
+});
+
+it("keeps config files private and omits TOML values from parse errors", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rb-config-mode-"));
+  const path = join(dir, "config.toml");
+  const file = new ConfigFile(path);
+  const config = parseConfig('[agent]\ngithub_token = "sensitive-custom-token"');
+  try {
+    file.save(config);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    chmodSync(path, 0o644);
+    expect(file.read().agent.githubToken).toBe("sensitive-custom-token");
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    chmodSync(path, 0o644);
+    file.save(config);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    writeFileSync(path, '[agent]\ngithub_token = "sensitive-custom-token');
+    expect(() => file.read()).toThrow(/not valid TOML/);
+    expect(file.loadError).not.toContain("sensitive-custom-token");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

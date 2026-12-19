@@ -192,8 +192,39 @@ async function createService(): Promise<ReviewService | undefined> {
 function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.getSnapshot, () => service.snapshot());
   ipcMain.handle(IPC.getSettings, () => service.getSettings());
-  ipcMain.handle(IPC.saveSettings, (_event, value: unknown) => {
-    const result = service.saveSettings(value);
+  ipcMain.handle(IPC.saveSettings, async (event, revision: unknown, value: unknown) => {
+    const window = mainWindow;
+    if (
+      !window ||
+      event.sender !== window.webContents ||
+      event.senderFrame !== window.webContents.mainFrame
+    ) {
+      return { ok: false, error: "Invalid settings request." };
+    }
+    const result = await service.saveSettings(revision, value, async ({ tools, agent }) => {
+      const network =
+        agent.sandboxMode === "danger-full-access"
+          ? "Unrestricted by the sandbox"
+          : agent.sandboxMode === "workspace-write" && agent.networkAccess
+            ? "Allowed"
+            : "Restricted";
+      const { response } = await dialog.showMessageBox(window, {
+        type: "warning",
+        message: "Save these executable paths and agent permissions?",
+        detail: [
+          `GitHub CLI: ${tools.ghPath ? JSON.stringify(tools.ghPath) : "Find gh on PATH"}`,
+          `Codex CLI: ${tools.codexPath ? JSON.stringify(tools.codexPath) : "Find codex on PATH"}`,
+          `Sandbox: ${agent.sandboxMode}`,
+          `Shell network access: ${network}`,
+          "",
+          "These settings take effect after restarting ReviewBuddy.",
+        ].join("\n"),
+        buttons: ["Cancel", "Save settings"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      return response === 1;
+    });
     if (result.ok) nativeTheme.themeSource = service.currentConfig.theme;
     return result;
   });

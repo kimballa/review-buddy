@@ -163,7 +163,10 @@ export type GhRunner = (args: string[]) => Promise<string>;
 
 const CHECK_CONTEXTS: string = `statusCheckRollup { contexts(first: 100) { nodes {
             __typename
-            ... on CheckRun { name status conclusion }
+            ... on CheckRun {
+              name status conclusion
+              checkSuite { workflowRun { event runNumber runAttempt workflow { id } } }
+            }
             ... on StatusContext { context state }
           } } }`;
 
@@ -263,16 +266,25 @@ function clip(value: string, max: number): string {
 }
 
 function checkContexts(commit: Json): CheckContext[] {
-  return nodes(obj(commit.statusCheckRollup).contexts).map((node: Json): CheckContext =>
-    node.__typename === "StatusContext"
-      ? { kind: "StatusContext", name: text(node.context), state: text(node.state) }
-      : {
-          kind: "CheckRun",
-          name: text(node.name),
-          status: text(node.status),
-          conclusion: typeof node.conclusion === "string" ? node.conclusion : null,
-        },
-  );
+  return nodes(obj(commit.statusCheckRollup).contexts).map((node): CheckContext => {
+    if (node.__typename === "StatusContext") {
+      return { kind: "StatusContext", name: text(node.context), state: text(node.state) };
+    }
+    const workflowRun = obj(obj(node.checkSuite).workflowRun);
+    const workflowId = text(obj(workflowRun.workflow).id);
+    const { runNumber, runAttempt } = workflowRun;
+    return {
+      kind: "CheckRun",
+      name: text(node.name),
+      status: text(node.status),
+      conclusion: typeof node.conclusion === "string" ? node.conclusion : null,
+      ...(workflowId &&
+        typeof runNumber === "number" &&
+        typeof runAttempt === "number" && {
+          workflowRun: { workflowId, event: text(workflowRun.event), runNumber, runAttempt },
+        }),
+    };
+  });
 }
 
 /**

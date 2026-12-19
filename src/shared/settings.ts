@@ -31,4 +31,5 @@ export interface SettingsChanges extends Partial<SettingsFields> {
   repositories?: Record<string, string[] | null>;
 }
 
-export type SettingsResult = { ok: true; settings: SettingsView } | Extract<SaveResult, { ok: false }>;
+export type SettingsResult =
+  { ok: true; settings: SettingsView; revision: string } | Extract<SaveResult, { ok: false }>;
