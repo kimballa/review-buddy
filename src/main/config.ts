@@ -5,12 +5,10 @@ import { dirname } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { REPO_PATTERN } from "../shared/prInput";
+import type { AgentSandboxMode, SettingsView } from "../shared/settings";
 import { isCursorPreference, toThemePreference } from "../shared/theme";
 import type { CursorPreference, ProposableConfigKey, Reviewer, ThemePreference } from "../shared/types";
 import { log } from "./log";
-
-/** Codex sandbox modes accepted in `[agent] sandbox_mode`. */
-export type AgentSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
 /** Agent settings from the `[agent]` table. */
 export interface AgentConfig {
@@ -324,6 +322,126 @@ export function applyConfigChange(
   }
 }
 
+export function settingsView(config: AppConfig, trackedRepos: string[]): SettingsView {
+  const { agent, tools, personalCodePathsByRepo: repositories } = config;
+  const knownRepos = new Set(
+    [config.defaultRepo, ...trackedRepos, ...config.reviewAgents.map(({ repo }) => repo)]
+      .map((repo) => repo.trim().toLowerCase())
+      .filter((repo) => REPO_PATTERN.test(repo)),
+  );
+  return {
+    cursor: config.cursor,
+    theme: config.theme,
+    prefersReducedMotion: config.prefersReducedMotion ?? null,
+    defaultRepo: config.defaultRepo,
+    pollIntervalSeconds: config.pollIntervalSeconds,
+    reviewerLogin: config.reviewerLogin,
+    model: agent.model,
+    reasoningEffort: agent.reasoningEffort,
+    sandboxMode: agent.sandboxMode,
+    workingDirectory: agent.workingDirectory,
+    networkAccess: agent.networkAccess,
+    hasGithubToken: !!agent.githubToken,
+    ghPath: tools.ghPath,
+    codexPath: tools.codexPath,
+    repositories,
+    knownRepos: [...knownRepos].sort(),
+  };
+}
+
+export function applySettings(config: AppConfig, value: unknown): AppConfig {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid settings.");
+  const fields = table(value);
+  function editedText(key: string, label: string, current: string): string {
+    const field = fields[key];
+    if (field === undefined) return current;
+    if (typeof field !== "string") throw new Error(label + " must be text.");
+    return field.trim();
+  }
+  const defaultRepo = editedText("defaultRepo", "Default repository", config.defaultRepo);
+  if (fields.defaultRepo !== undefined && defaultRepo && !REPO_PATTERN.test(defaultRepo)) {
+    throw new Error("Enter the default repository as owner/repo.");
+  }
+  const { cursor, theme, prefersReducedMotion, pollIntervalSeconds, sandboxMode, networkAccess } = fields;
+  if (cursor !== undefined && !isCursorPreference(cursor)) throw new Error("Choose a valid cursor.");
+  if (theme !== undefined && theme !== toThemePreference(theme)) throw new Error("Choose a valid theme.");
+  if (
+    prefersReducedMotion !== undefined &&
+    prefersReducedMotion !== null &&
+    typeof prefersReducedMotion !== "boolean"
+  ) {
+    throw new Error("Choose a valid motion preference.");
+  }
+  if (
+    pollIntervalSeconds !== undefined &&
+    (typeof pollIntervalSeconds !== "number" ||
+      !Number.isInteger(pollIntervalSeconds) ||
+      pollIntervalSeconds < 15 ||
+      pollIntervalSeconds > 2_147_483)
+  ) {
+    throw new Error("Enter a whole poll interval between 15 and 2,147,483 seconds.");
+  }
+  if (
+    sandboxMode !== undefined &&
+    sandboxMode !== "read-only" &&
+    sandboxMode !== "workspace-write" &&
+    sandboxMode !== "danger-full-access"
+  ) {
+    throw new Error("Choose a valid sandbox mode.");
+  }
+  if (networkAccess !== undefined && typeof networkAccess !== "boolean")
+    throw new Error("Choose a valid network access setting.");
+
+  const personalCodePathsByRepo = { ...config.personalCodePathsByRepo };
+  if (fields.repositories !== undefined) {
+    if (
+      !fields.repositories ||
+      typeof fields.repositories !== "object" ||
+      Array.isArray(fields.repositories)
+    ) {
+      throw new Error("Invalid repositories.");
+    }
+    for (const [repo, paths] of Object.entries(table(fields.repositories))) {
+      if (!REPO_PATTERN.test(repo)) throw new Error("Enter repositories as owner/repo.");
+      if (paths === null) {
+        delete personalCodePathsByRepo[repo.toLowerCase()];
+      } else {
+        if (!Array.isArray(paths) || paths.some((path: unknown) => typeof path !== "string")) {
+          throw new Error("Enter one personal code path per line.");
+        }
+        personalCodePathsByRepo[repo.toLowerCase()] = paths
+          .map((path: string) => path.trim())
+          .filter(Boolean);
+      }
+    }
+  }
+
+  return {
+    ...config,
+    cursor: cursor ?? config.cursor,
+    theme: theme === undefined ? config.theme : toThemePreference(theme),
+    prefersReducedMotion:
+      prefersReducedMotion === undefined ? config.prefersReducedMotion : (prefersReducedMotion ?? undefined),
+    defaultRepo,
+    pollIntervalSeconds: pollIntervalSeconds ?? config.pollIntervalSeconds,
+    reviewerLogin: editedText("reviewerLogin", "Reviewer login", config.reviewerLogin),
+    personalCodePathsByRepo,
+    agent: {
+      ...config.agent,
+      model: editedText("model", "Model", config.agent.model),
+      reasoningEffort: editedText("reasoningEffort", "Reasoning level", config.agent.reasoningEffort),
+      sandboxMode: sandboxMode ?? config.agent.sandboxMode,
+      workingDirectory: editedText("workingDirectory", "Working directory", config.agent.workingDirectory),
+      networkAccess: networkAccess ?? config.agent.networkAccess,
+      githubToken: editedText("githubToken", "GitHub token", config.agent.githubToken),
+    },
+    tools: {
+      ghPath: editedText("ghPath", "gh path", config.tools.ghPath),
+      codexPath: editedText("codexPath", "Codex path", config.tools.codexPath),
+    },
+  };
+}
+
 /** Reads and writes the config file at a fixed path. */
 export class ConfigFile {
   /** Absolute path of the TOML file. */
@@ -362,9 +480,11 @@ export class ConfigFile {
     }
   }
 
-  private read(): AppConfig {
+  read(): AppConfig {
     try {
-      const config: AppConfig = parseConfig(readFileSync(this.path, "utf8"));
+      const config: AppConfig = existsSync(this.path)
+        ? parseConfig(readFileSync(this.path, "utf8"))
+        : defaultConfig();
       this.loadError = "";
       return config;
     } catch (error: unknown) {
@@ -383,7 +503,7 @@ export class ConfigFile {
    * @throws Error when the file exists but is not valid TOML; the file is left untouched.
    */
   update(change: (fresh: AppConfig) => AppConfig): AppConfig {
-    const fresh: AppConfig = existsSync(this.path) ? this.read() : defaultConfig();
+    const fresh: AppConfig = this.read();
     const next: AppConfig = change(fresh);
     this.save(next);
     return next;

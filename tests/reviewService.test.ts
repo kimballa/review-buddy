@@ -209,6 +209,15 @@ describe("ReviewService", () => {
     expect(new ConfigFile(join(dir, "config.toml")).load().reviewAgents).toEqual(reviewers);
     expect(service.saveReviewers([global, global]).ok).toBe(false);
     service.currentConfig.reviewerLogin = "MIRA";
+    const reviewerStates: Array<string[] | undefined> = [];
+    const run = agent.runTurn.bind(agent);
+    agent.runTurn = async (context, prompt) => {
+      if (context.model === "specialist-model") {
+        reviewerStates.push(service.snapshot().activity[context.prKey].runningReviewers);
+        context.onReasoning?.("Checking the changed paths.");
+      }
+      return run(context, prompt);
+    };
     await service.addPr("o/r#7");
     service.sendMessage("o/r#7", "private steering");
     await service.turns.whenIdle("o/r#7");
@@ -231,8 +240,11 @@ describe("ReviewService", () => {
     expect(messages.some((m) => m.body === "Launching Security...")).toBe(true);
     expect(messages.filter((m) => m.reviewer === "Security").map((m) => m.role)).toEqual([
       "activity",
+      "reasoning",
       "agent",
     ]);
+    expect(reviewerStates).toEqual([["reviewer:Security"]]);
+    expect(service.snapshot().activity["o/r#7"]?.runningReviewers).toBeUndefined();
     store.close();
   });
 
@@ -374,6 +386,8 @@ describe("ReviewService", () => {
     const run = agent.runTurn.bind(agent);
     agent.runTurn = async (context, prompt) => {
       context.onNativeReviewer?.({ threadId: "child-thread", status: "Running" });
+      expect(service.snapshot().activity[context.prKey].runningReviewers).toContain("native:child-thread");
+      context.onNativeReviewer?.({ threadId: "child-thread", reasoningSummary: "Checking the patch." });
       expect(
         service.messages(context.prKey).some(({ launch }) => launch === "Codex · Subagent · thread"),
       ).toBe(true);
@@ -393,10 +407,11 @@ describe("ReviewService", () => {
     expect(native.map(({ role, body }) => [role, body])).toEqual([
       ["activity", "Launching Codex · Safety · thread..."],
       ["activity", "Running"],
+      ["reasoning", "Checking the patch."],
       ["activity", "Complete"],
       ["agent", "Child review"],
     ]);
-    expect(native.slice(1).map(({ reviewer }) => reviewer)).toEqual(Array(3).fill("Codex · Safety · thread"));
+    expect(native.slice(1).map(({ reviewer }) => reviewer)).toEqual(Array(4).fill("Codex · Safety · thread"));
     store.close();
 
     const reopened = await Store.open(path);

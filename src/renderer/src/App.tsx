@@ -13,6 +13,7 @@ import type {
   ThemePreference,
 } from "../../shared/types";
 import { AddPrDialog } from "./components/AddPrDialog";
+import { ConfigDialog } from "./components/ConfigDialog";
 import { ConversationPane } from "./components/ConversationPane";
 import { GhAuthBanner } from "./components/GhAuthBanner";
 import { PaneDivider } from "./components/PaneDivider";
@@ -92,6 +93,7 @@ export function App(): ReactElement {
   const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [] });
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
   const [repoFilter, setRepoFilter] = useState<string>("all");
+  const [showConfig, setShowConfig] = useState(false);
   const [showAgents, setShowAgents] = useState(false);
   const [mine, setMine] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -268,7 +270,7 @@ export function App(): ReactElement {
             }
           }}
         >
-          <button onClick={() => void window.reviewBuddy.openConfigFile()}>Edit config...</button>
+          <button onClick={() => setShowConfig(true)}>Edit config</button>
           <button onClick={() => setShowProposals(true)}>Proposals{proposalBadge}</button>
           <button onClick={() => setShowAgents(true)}>Review agents</button>
           <button onClick={() => void window.reviewBuddy.openPrompts().then(setSaveError)}>
@@ -364,6 +366,15 @@ export function App(): ReactElement {
           }
         />
       ))}
+      {showConfig && (
+        <ConfigDialog
+          onClose={() => setShowConfig(false)}
+          onSaved={() => {
+            setThemeOverride(undefined);
+            setShowConfig(false);
+          }}
+        />
+      )}
       {showAgents && (
         <ReviewersDialog
           agents={snapshot.config.reviewAgents}

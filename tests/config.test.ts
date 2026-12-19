@@ -8,7 +8,15 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ConfigFile, applyConfigChange, defaultConfig, parseConfig, renderConfig } from "../src/main/config";
+import {
+  ConfigFile,
+  applyConfigChange,
+  applySettings,
+  defaultConfig,
+  parseConfig,
+  renderConfig,
+  settingsView,
+} from "../src/main/config";
 import type { AppConfig } from "../src/main/config";
 import { resolveAppPaths } from "../src/main/paths";
 
@@ -134,4 +142,42 @@ describe("ConfigFile.update", () => {
       expect(readFileSync(path, "utf8")).toBe('default_repo = "o/r"\npersonal_code_paths = [\n');
     });
   });
+});
+
+it("merges edited settings without exposing the stored token or losing other config", () => {
+  const config = parseConfig(`
+reviewer_login = "manual"
+show_done = false
+
+[agent]
+github_token = "saved-token"
+
+[repos."o/r"]
+personal_code_paths = ["src/"]
+
+[[repos."o/r".review_agents]]
+name = "Docs"
+trigger = "always"
+instruction = "Review the docs."
+`);
+  const view = settingsView(config, ["O/R", "team/pr"]);
+  expect(view.hasGithubToken).toBe(true);
+  expect(JSON.stringify(view)).not.toContain("saved-token");
+  const edited = applySettings(config, {
+    prefersReducedMotion: true,
+    repositories: { "o/r": null, "new/empty": [] },
+  });
+  const saved = parseConfig(renderConfig(edited));
+  expect(saved).toMatchObject({
+    reviewerLogin: "manual",
+    prefersReducedMotion: true,
+    agent: { githubToken: "saved-token" },
+    personalCodePathsByRepo: { "new/empty": [] },
+    reviewAgents: config.reviewAgents,
+    showDone: false,
+  });
+  expect(saved.personalCodePathsByRepo).not.toHaveProperty(["o/r"]);
+  expect(applySettings(saved, { githubToken: "" }).agent.githubToken).toBe("");
+  expect(() => applySettings(saved, { pollIntervalSeconds: 3 })).toThrow("poll interval");
+  expect(() => applySettings(saved, { repositories: { invalid: [] } })).toThrow("owner/repo");
 });

@@ -15,6 +15,7 @@ type Route = {
 };
 type Turn = {
   id?: string;
+  onReasoning?: (summary: string) => void;
   replies: Map<string, string>;
   completed: Map<string, RecordValue>;
   resolve: (text: string) => void;
@@ -94,6 +95,7 @@ export class CodexAppServer {
     input: string,
     outputSchema: RecordValue | undefined,
     report: Route["report"],
+    onReasoning?: Turn["onReasoning"],
   ): Promise<AgentReply> {
     await this.ready;
     const result = fields(
@@ -106,7 +108,7 @@ export class CodexAppServer {
     this.routes.set(id, { report, child: false });
     if (this.turns.has(id)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
     const final = new Promise<string>((resolve, reject) => {
-      this.turns.set(id, { replies: new Map(), completed: new Map(), resolve, reject });
+      this.turns.set(id, { replies: new Map(), completed: new Map(), resolve, reject, onReasoning });
     });
     const start = this.request("turn/start", {
       threadId: id,
@@ -240,7 +242,8 @@ export class CodexAppServer {
     if (typeof parent !== "string" || typeof thread.id !== "string") return;
     const previous = this.routes.get(thread.id);
     const name = thread.agentNickname ?? source.agent_nickname ?? previous?.name ?? thread.name;
-    this.childAgent(parent, thread.id, previous ? undefined : "started", name);
+    const active = fields(thread.status).type === "active";
+    this.childAgent(parent, thread.id, active || !previous ? "started" : undefined, name);
   }
 
   private notification(method: string, params: RecordValue): void {
@@ -285,11 +288,26 @@ export class CodexAppServer {
         this.childAgent(id, item.agentThreadId, item.kind, path);
       }
     }
+    if (method === "item/completed" && item.type === "reasoning" && Array.isArray(item.summary)) {
+      const summary = item.summary
+        .filter((part): part is string => typeof part === "string")
+        .join("\n\n")
+        .trim();
+      if (summary) {
+        if (turn && typeof params.turnId === "string" && (!turn.id || params.turnId === turn.id)) {
+          turn.onReasoning?.(summary);
+        }
+        if (route.child) route.report({ threadId: id, reasoningSummary: summary });
+      }
+    }
     if (method === "item/completed" && item.type === "agentMessage" && typeof item.text === "string") {
       if (turn && typeof params.turnId === "string" && (!turn.id || params.turnId === turn.id)) {
         turn.replies.set(params.turnId, item.text);
       }
       if (route.child && item.phase !== "commentary") route.report({ threadId: id, text: item.text });
+    }
+    if (method === "turn/started" && route.child) {
+      this.reportChild(route, { threadId: id, status: "Running" });
     }
     if (method === "thread/status/changed" && route.child) {
       const status = fields(params.status).type;

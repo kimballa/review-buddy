@@ -191,6 +191,12 @@ async function createService(): Promise<ReviewService | undefined> {
 
 function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.getSnapshot, () => service.snapshot());
+  ipcMain.handle(IPC.getSettings, () => service.getSettings());
+  ipcMain.handle(IPC.saveSettings, (_event, value: unknown) => {
+    const result = service.saveSettings(value);
+    if (result.ok) nativeTheme.themeSource = service.currentConfig.theme;
+    return result;
+  });
   ipcMain.handle(IPC.addPr, (_event, input: unknown) => service.addPr(String(input ?? "")));
   ipcMain.handle(IPC.movePr, (_event, key: unknown, section: unknown, index: unknown) => {
     const target = toSectionId(section);
@@ -250,9 +256,7 @@ function registerIpc(service: ReviewService): void {
   });
   ipcMain.handle(IPC.openPrompts, () => shell.openPath(service.promptsDir));
   ipcMain.handle(IPC.saveReviewers, (_event, value: unknown) => service.saveReviewers(value));
-  ipcMain.handle(IPC.openConfigFile, async () => {
-    await shell.openPath(service.snapshot().config.configPath);
-  });
+  ipcMain.handle(IPC.openConfigFile, () => shell.openPath(service.snapshot().config.configPath));
   ipcMain.handle(IPC.refreshPr, (_event, key: unknown) => service.syncPr(String(key)));
   ipcMain.handle(IPC.recheckGhAuth, () => service.recheckGhAuth());
 }
