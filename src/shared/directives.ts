@@ -1,12 +1,16 @@
 // Parses the structured `reviewbuddy-*` fenced blocks that agents embed in markdown replies.
 
 import { toSectionId } from "./sections";
-import type { ProposableConfigKey, SectionId } from "./types";
+import { RECOMMENDATIONS } from "./types";
+import type { ProposableConfigKey, Recommendation, SectionId } from "./types";
 
 /** Fence language for a classification directive. */
 export const CLASSIFICATION_LANG: string = "reviewbuddy-classification";
 /** Fence language for a config proposal directive. */
 export const PROPOSAL_LANG: string = "reviewbuddy-config-proposal";
+
+/** Fence language for the questions-for-the-implementer directive. */
+export const QUESTIONS_LANG: string = "reviewbuddy-questions";
 
 /** Agent decision about which section a PR belongs in. */
 export interface ClassificationDirective {
@@ -14,8 +18,10 @@ export interface ClassificationDirective {
   section: SectionId;
   /** Triage tag such as "Trivial" or "Security, auth, permissions"; may be empty. */
   tag: string;
-  /** Why the agent chose this section. */
+  /** Why the agent chose this section and recommendation. */
   reason: string;
+  /** Advice about the whole PR as it stands now, not just the latest push; absent in older replies. */
+  recommendation?: Recommendation;
   /** Replacement PR summary in markdown; empty keeps the existing summary. */
   summary: string;
 }
@@ -30,12 +36,20 @@ export interface ProposalDirective {
   reason: string;
 }
 
+/** Questions the reviewer may want to put to the PR's author; shown as a card the user may post as a PR comment; the agent never posts. */
+export interface QuestionsDirective {
+  /** Concrete questions, in the order the agent asked them; never empty. */
+  questions: string[];
+}
+
 /** Directives found in one agent reply. */
 export interface ParsedDirectives {
   /** Last valid classification in the reply, if any. */
   classification?: ClassificationDirective;
   /** Every valid config proposal in the reply. */
   proposals: ProposalDirective[];
+  /** Last valid questions block in the reply, if any. */
+  questions?: QuestionsDirective;
   /** Number of `reviewbuddy-*` blocks that were malformed or of an unknown kind, and so ignored. */
   rejected: number;
 }
@@ -58,12 +72,35 @@ export function parseClassification(body: string): ClassificationDirective | und
   const record: Record<string, unknown> = data as Record<string, unknown>;
   const section: SectionId | undefined = toSectionId(record.section);
   if (!section) return undefined;
+  const recommendation: Recommendation | undefined = RECOMMENDATIONS.find(
+    (id) => id === record.recommendation,
+  );
   return {
     section,
     tag: asString(record.tag),
     reason: asString(record.reason),
     summary: asString(record.summary),
+    ...(recommendation && { recommendation }),
   };
+}
+
+/**
+ * Validates a questions block body: `{"questions": ["...", "..."]}`. Blank and non-string entries
+ * are dropped.
+ *
+ * @param body JSON text from inside the fence.
+ * @returns The directive, or undefined when the JSON is invalid or no question remains.
+ */
+export function parseQuestions(body: string): QuestionsDirective | undefined {
+  const data: unknown = safeJson(body);
+  if (typeof data !== "object" || data === null) return undefined;
+  const list: unknown = (data as Record<string, unknown>).questions;
+  if (!Array.isArray(list)) return undefined;
+  const questions: string[] = list
+    .filter((item: unknown): item is string => typeof item === "string")
+    .map((item: string) => item.trim())
+    .filter((item: string) => item !== "");
+  return questions.length ? { questions } : undefined;
 }
 
 /**
@@ -103,7 +140,7 @@ export function parseProposal(body: string): ProposalDirective | undefined {
  * Extracts directives from an agent's markdown reply; malformed blocks are ignored.
  *
  * @param markdown Agent reply.
- * @returns The classification (last one wins) and all proposals.
+ * @returns The classification and questions (last one wins) and all proposals.
  */
 export function parseDirectives(markdown: string): ParsedDirectives {
   const result: ParsedDirectives = { proposals: [], rejected: 0 };
@@ -112,6 +149,10 @@ export function parseDirectives(markdown: string): ParsedDirectives {
     if (lang === CLASSIFICATION_LANG) {
       const classification: ClassificationDirective | undefined = parseClassification(body);
       if (classification) result.classification = classification;
+      else result.rejected += 1;
+    } else if (lang === QUESTIONS_LANG) {
+      const questions: QuestionsDirective | undefined = parseQuestions(body);
+      if (questions) result.questions = questions;
       else result.rejected += 1;
     } else if (lang === PROPOSAL_LANG) {
       const proposal: ProposalDirective | undefined = parseProposal(body);

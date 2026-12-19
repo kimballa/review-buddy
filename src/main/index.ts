@@ -32,6 +32,7 @@ import type { AppPaths } from "./paths";
 import { addLogSecret, log } from "./log";
 import { ReviewService } from "./reviewService";
 import { applyLoginShellPath } from "./shellPath";
+import { findSkills, personalSkillRoots } from "./skillFiles";
 import { seedPrompts } from "./skills";
 import { Store } from "./store";
 import { CODEX_MISSING_MESSAGE, checkToolPath, findOnPath, resolveCodexPath } from "./toolPaths";
@@ -115,6 +116,9 @@ function logToolPaths(config: AppConfig): void {
     log.info("app", "codex: not found on PATH; using the Codex CLI installed with the SDK in node_modules");
 }
 
+/** Directories searched for skills: the bundled ones, then the user's own. */
+let skillRoots: string[] = [];
+
 async function createService(): Promise<ReviewService | undefined> {
   const paths: AppPaths = DEMO ? demoPaths() : resolveAppPaths(process.env, homedir());
   const runtime = join(app.isPackaged ? paths.dataDir : app.getAppPath(), "runtime");
@@ -123,6 +127,7 @@ async function createService(): Promise<ReviewService | undefined> {
     cpSync(join(process.resourcesPath, "runtime"), runtime, { recursive: true });
   }
   process.chdir(runtime);
+  skillRoots = [join(runtime, ".agents", "skills"), ...personalSkillRoots(process.env, homedir())];
   const promptsDir = join(paths.dataDir, "prompts");
   seedPrompts(promptsDir);
   const mode: string = DEMO
@@ -206,6 +211,11 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.sendMessage, (_event, key: unknown, text: unknown) => {
     service.sendMessage(String(key), String(text ?? ""));
   });
+  ipcMain.handle(IPC.postComment, (_event, key: unknown, body: unknown) =>
+    typeof key === "string" && typeof body === "string"
+      ? service.postComment(key, body)
+      : { ok: false, error: "Invalid comment request." },
+  );
   ipcMain.handle(IPC.setTheme, (_event, theme: unknown) => {
     const preference = toThemePreference(theme);
     const result = service.setTheme(preference);
@@ -220,6 +230,13 @@ function registerIpc(service: ReviewService): void {
   });
   ipcMain.handle(IPC.openExternal, async (_event, url: unknown) => {
     if (typeof url === "string" && isGithubHttpsUrl(url)) await shell.openExternal(url);
+  });
+  ipcMain.handle(IPC.listSkills, () => [...findSkills(skillRoots).keys()]);
+  ipcMain.handle(IPC.openSkill, async (_event, name: unknown) => {
+    const file: string | undefined = typeof name === "string" ? findSkills(skillRoots).get(name) : undefined;
+    if (!file) return;
+    const failure: string = await shell.openPath(file);
+    if (failure) log.warn("app", `could not open skill ${name}: ${failure}`);
   });
   ipcMain.handle(IPC.openPrompts, () => shell.openPath(service.promptsDir));
   ipcMain.handle(IPC.saveReviewers, (_event, value: unknown) => service.saveReviewers(value));

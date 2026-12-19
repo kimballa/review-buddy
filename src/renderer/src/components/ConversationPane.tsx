@@ -11,6 +11,9 @@ import { composerKeyAction } from "../../../shared/composerKeys";
 import type { ComposerKeyAction } from "../../../shared/composerKeys";
 import { CiIndicator } from "./CiIndicator";
 import { Markdown } from "./Markdown";
+import { PostCommentDialog } from "./PostCommentDialog";
+import { PromptText } from "./PromptText";
+import { useSkillNames } from "../useSkillNames";
 import { PrLink } from "./PrLink";
 import { TagChips } from "./TagChips";
 import { Tooltip } from "./Tooltip";
@@ -50,12 +53,16 @@ function MessageView({
   fileIndex,
   queued,
   select,
+  onPostQuestions,
+  skills,
 }: {
   message: ConversationMessage;
   agentName: string;
   fileIndex: PrFileIndex | null;
   queued: boolean;
   select: (name: string) => void;
+  onPostQuestions: (markdown: string) => void;
+  skills: ReadonlySet<string>;
 }): ReactElement {
   const { launch } = message;
   const [expanded, setExpanded] = useState(false);
@@ -95,7 +102,11 @@ function MessageView({
             </Tooltip>
           )}
         </div>
-        {expanded && <pre className="prompt-panel">{message.template}</pre>}
+        {expanded && (
+          <pre className="prompt-panel">
+            <PromptText text={message.template ?? ""} />
+          </pre>
+        )}
       </>
     );
   }
@@ -109,7 +120,12 @@ function MessageView({
         <span>{timeOf(message.createdAt)}</span>
         {queued && <span className="msg-queued">Queued</span>}
       </div>
-      <Markdown source={message.body} fileIndex={fileIndex} />
+      <Markdown
+        source={message.body}
+        fileIndex={fileIndex}
+        onPostQuestions={message.role === "agent" ? onPostQuestions : undefined}
+        skills={message.role === "user" ? skills : undefined}
+      />
     </div>
   );
 }
@@ -128,6 +144,8 @@ export function ConversationPane({
   reducedMotion,
 }: ConversationPaneProps): ReactElement {
   const [choice, setChoice] = useState({ key: pr.key, name: "" });
+  /** Comment text being edited in the post-comment dialog for `pr`, or undefined when it is closed. */
+  const [commentDraft, setCommentDraft] = useState<{ key: string; body: string } | undefined>(undefined);
   const reviewers = [
     ...new Set(allMessages?.flatMap((message) => (message.reviewer ? [message.reviewer] : []))),
   ];
@@ -137,6 +155,8 @@ export function ConversationPane({
     setChoice({ key: pr.key, name });
   }
   const [draft, setDraft] = useState<string>("");
+  // Refetched when the conversation grows so a skill added since the last message still links.
+  const skills: ReadonlySet<string> = useSkillNames(allMessages?.length);
   // Changed files for code-reference links, tagged with the PR and head they describe.
   const [files, setFiles] = useState<{ key: string; index: PrFileIndex | null }>({ key: "", index: null });
   const filesKey: string = `${pr.key}@${pr.headSha}`;
@@ -322,6 +342,8 @@ export function ConversationPane({
                   select={select}
                   fileIndex={fileIndex}
                   queued={activity?.queuedMessageIds.includes(message.id) ?? false}
+                  onPostQuestions={(body: string) => setCommentDraft({ key: pr.key, body })}
+                  skills={skills}
                 />
               </div>
             </div>
@@ -370,6 +392,13 @@ export function ConversationPane({
           Send
         </button>
       </div>
+      {commentDraft && (
+        <PostCommentDialog
+          prKey={commentDraft.key}
+          initialBody={commentDraft.body}
+          onClose={() => setCommentDraft(undefined)}
+        />
+      )}
     </section>
   );
 }

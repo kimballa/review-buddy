@@ -62,6 +62,9 @@ export interface ReviewServiceDeps {
   now?: () => Date;
 }
 
+/** GitHub's limit on the length of a comment. */
+const MAX_COMMENT_CHARS: number = 65536;
+
 function short(sha: string): string {
   return sha.slice(0, 7);
 }
@@ -388,6 +391,36 @@ export class ReviewService {
     log.info("agent", `${key} you sent a message (${body.length} chars)`);
     const message: ConversationMessage = this.deps.store.addMessage(key, "user", body);
     this.queue.submitMessage(key, message);
+  }
+
+  /**
+   * Posts a comment on a tracked PR as the signed-in `gh` user. This is the only way ReviewBuddy
+   * writes to GitHub, and it runs only for text the user reviewed and confirmed in the UI.
+   *
+   * @param key PR key.
+   * @param text Markdown comment; surrounding whitespace is trimmed.
+   * @returns A user-facing error when the comment was not posted.
+   */
+  async postComment(key: string, text: string): Promise<SaveResult> {
+    const pr: TrackedPr | undefined = this.deps.store.getPr(key);
+    const body: string = text.trim();
+    if (!pr) return { ok: false, error: "That PR is no longer tracked." };
+    if (!body) return { ok: false, error: "The comment is empty." };
+    if (body.length > MAX_COMMENT_CHARS) {
+      return { ok: false, error: `GitHub comments are limited to ${MAX_COMMENT_CHARS} characters.` };
+    }
+    try {
+      await this.deps.github.postComment(refOf(pr), body);
+    } catch (error: unknown) {
+      log.warn("gh", `${key} comment not posted: ${error instanceof Error ? error.message : String(error)}`);
+      await this.noteGhFailure(error, true);
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    this.noteGhSuccess();
+    log.info("gh", `${key} you posted a comment (${body.length} chars)`);
+    this.deps.store.addMessage(key, "activity", "You posted a comment on the PR.");
+    this.deps.onChange(key);
+    return { ok: true };
   }
 
   /**

@@ -142,6 +142,14 @@ export interface GitHubClient {
    * @returns Linear when the head only adds non-merge commits on top of `baseSha`.
    */
   checkIncrement(ref: PrRef, baseSha: string, headSha: string): Promise<IncrementCheck>;
+  /**
+   * Posts a top-level comment on the PR as the signed-in user. Only ever called for text the user
+   * has reviewed and confirmed.
+   *
+   * @param ref PR reference.
+   * @param body Markdown comment text.
+   */
+  postComment(ref: PrRef, body: string): Promise<void>;
   /** Returns the login `gh` is authenticated as. */
   viewerLogin(): Promise<string>;
   /** Checks whether `gh` is installed and signed in (`gh auth status`); never rejects. */
@@ -394,6 +402,12 @@ export class GhCliClient implements GitHubClient {
       "Accept: application/vnd.github.diff",
       `repos/${ref.repo}/compare/${baseSha}...${headSha}`,
     ]);
+  }
+
+  /** @inheritdoc */
+  async postComment(ref: PrRef, body: string): Promise<void> {
+    // `--body=<text>` keeps the body one argument even when it starts with "-", and out of the log summary.
+    await this.run(["pr", "comment", String(ref.number), "--repo", ref.repo, `--body=${body}`]);
   }
 
   /**

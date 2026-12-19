@@ -1,8 +1,8 @@
 // Markdown renderer for agent output: GFM, shiki-highlighted code, and inline directive cards.
 
-import { useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import type { Components, Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { resolveCodeRef } from "../../../shared/codeRefs";
@@ -10,12 +10,15 @@ import type { PrFileIndex } from "../../../shared/codeRefs";
 import {
   CLASSIFICATION_LANG,
   PROPOSAL_LANG,
+  QUESTIONS_LANG,
   parseClassification,
   parseProposal,
+  parseQuestions,
 } from "../../../shared/directives";
-import { SECTION_TITLES } from "../../../shared/types";
+import { RECOMMENDATION_TITLES, SECTION_TITLES } from "../../../shared/types";
 import { highlight } from "../highlighter";
 import { CODE_REF_CLASS, remarkCodeRefs } from "../../../shared/remarkCodeRefs";
+import { SKILL_URL_SCHEME, remarkSkillRefs } from "../../../shared/remarkSkillRefs";
 import { Tooltip } from "./Tooltip";
 
 /** Props for a highlighted code block. */
@@ -52,15 +55,51 @@ function CodeBlock({ code, lang }: CodeBlockProps): ReactElement {
 type PluggableList = NonNullable<Options["remarkPlugins"]>;
 type Pluggable = PluggableList[number];
 
-/** Inline card summarizing a classification or config-proposal directive. */
+/**
+ * Handler for the questions card's "Post as comment" button, given the questions as markdown;
+ * without a provider (e.g. the PR summary) the card shows no button.
+ */
+const PostQuestionsContext = createContext<((markdown: string) => void) | undefined>(undefined);
+
+/** Renders the questions as a markdown bullet list, the starting text of the comment draft. */
+export function questionsMarkdown(questions: readonly string[]): string {
+  return questions.map((question: string) => `- ${question}`).join("\n");
+}
+
+/** Inline card for a classification, questions, or config-proposal directive. */
 function DirectiveCard({ lang, body }: { lang: string; body: string }): ReactElement | null {
+  const postQuestions = useContext(PostQuestionsContext);
   if (lang === CLASSIFICATION_LANG) {
     const directive = parseClassification(body);
     if (!directive) return null;
     return (
-      <div className="card">
-        <div className="card-title">⟐ Classified → {SECTION_TITLES[directive.section]}</div>
+      <div className="card bottom-line">
+        <div className="card-title">
+          {directive.recommendation ? "⟐ Whole PR" : "⟐ Classified"} → {SECTION_TITLES[directive.section]}
+        </div>
+        {directive.recommendation && (
+          <div className="recommendation">{RECOMMENDATION_TITLES[directive.recommendation]}</div>
+        )}
         {directive.tag && <span className="chip">{directive.tag}</span>} {directive.reason}
+      </div>
+    );
+  }
+  if (lang === QUESTIONS_LANG) {
+    const directive = parseQuestions(body);
+    if (!directive) return null;
+    return (
+      <div className="card questions">
+        <div className="card-title">? Questions for the implementer</div>
+        <ol>
+          {directive.questions.map((question: string, index: number) => (
+            <li key={index}>{question}</li>
+          ))}
+        </ol>
+        {postQuestions && (
+          <button className="btn" onClick={() => postQuestions(questionsMarkdown(directive.questions))}>
+            Post as comment…
+          </button>
+        )}
       </div>
     );
   }
@@ -87,7 +126,7 @@ const components: Components = {
     const lang: string | undefined = /language-([\w-]+)/.exec(className ?? "")?.[1];
     const code: string = textOf(children).replace(/\n$/, "");
     if (!lang && !code.includes("\n")) return <code>{children}</code>;
-    if (lang === CLASSIFICATION_LANG || lang === PROPOSAL_LANG) {
+    if (lang === CLASSIFICATION_LANG || lang === PROPOSAL_LANG || lang === QUESTIONS_LANG) {
       return <DirectiveCard lang={lang} body={code} />;
     }
     return <CodeBlock code={code} lang={lang ?? "text"} />;
@@ -95,22 +134,36 @@ const components: Components = {
   // Agent output never loads images: remote URLs could leak data, so show the alt text instead.
   img: ({ alt }) => <span className="mono">[image{alt ? `: ${alt}` : ""}]</span>,
   // Links open in the default browser (the main process accepts only https://github.com URLs).
-  a: ({ href, children, className, title, "aria-label": label }) => (
-    <Tooltip content={title ?? ""}>
-      <a
-        href={href}
-        className={className}
-        aria-label={label}
-        onClick={(event) => {
-          event.preventDefault();
-          if (href) void window.reviewBuddy.openExternal(href);
-        }}
-      >
-        {children}
-        {className?.split(" ").includes(CODE_REF_CLASS) && <ExternalLinkIcon />}
-      </a>
-    </Tooltip>
-  ),
+  a: ({ href, children, className, title, "aria-label": label }) =>
+    href?.startsWith(SKILL_URL_SCHEME) ? (
+      <Tooltip content="Open skill file">
+        <a
+          href="#skill"
+          className={className}
+          onClick={(event) => {
+            event.preventDefault();
+            void window.reviewBuddy.openSkill(href.slice(SKILL_URL_SCHEME.length));
+          }}
+        >
+          {children}
+        </a>
+      </Tooltip>
+    ) : (
+      <Tooltip content={title ?? ""}>
+        <a
+          href={href}
+          className={className}
+          aria-label={label}
+          onClick={(event) => {
+            event.preventDefault();
+            if (href) void window.reviewBuddy.openExternal(href);
+          }}
+        >
+          {children}
+          {className?.split(" ").includes(CODE_REF_CLASS) && <ExternalLinkIcon />}
+        </a>
+      </Tooltip>
+    ),
 };
 
 /** Square-with-outward-arrow icon marking a link that opens GitHub. */
@@ -135,27 +188,38 @@ export interface MarkdownProps {
   source: string;
   /** The PR's changed files; when given, code references such as `service.py:38` link to GitHub. */
   fileIndex?: PrFileIndex | null;
+  /** When given, a questions card offers a button that calls this with the questions as markdown. */
+  onPostQuestions?: (markdown: string) => void;
+  /** When given, invocations of these skills (`/name` or `$name`) link to the skill's file. */
+  skills?: ReadonlySet<string>;
+}
+
+/** Keeps the `skill:` links the skill plugin makes; react-markdown would otherwise drop the scheme. */
+function urlTransform(url: string): string {
+  return url.startsWith(SKILL_URL_SCHEME) ? url : defaultUrlTransform(url);
 }
 
 /**
  * Renders markdown with GitHub-flavored extensions, highlighted code, and directive cards.
  *
- * @param props Markdown source and optional file index for code-reference links.
+ * @param props Markdown source, optional file index for code-reference links, and optional handler
+ *   for posting a questions directive as a PR comment, and optional skill names to link.
  * @returns Rendered markdown.
  */
-export function Markdown({ source, fileIndex }: MarkdownProps): ReactElement {
-  const plugins: PluggableList = useMemo(
-    () =>
-      fileIndex
-        ? [remarkGfm, remarkCodeRefs((ref) => resolveCodeRef(ref, fileIndex)) as unknown as Pluggable]
-        : [remarkGfm],
-    [fileIndex],
-  );
+export function Markdown({ source, fileIndex, onPostQuestions, skills }: MarkdownProps): ReactElement {
+  const plugins: PluggableList = useMemo(() => {
+    const list: PluggableList = [remarkGfm];
+    if (fileIndex) list.push(remarkCodeRefs((ref) => resolveCodeRef(ref, fileIndex)) as unknown as Pluggable);
+    if (skills?.size) list.push(remarkSkillRefs(skills) as unknown as Pluggable);
+    return list;
+  }, [fileIndex, skills]);
   return (
-    <div className="md">
-      <ReactMarkdown remarkPlugins={plugins} components={components}>
-        {source}
-      </ReactMarkdown>
-    </div>
+    <PostQuestionsContext.Provider value={onPostQuestions}>
+      <div className="md">
+        <ReactMarkdown remarkPlugins={plugins} components={components} urlTransform={urlTransform}>
+          {source}
+        </ReactMarkdown>
+      </div>
+    </PostQuestionsContext.Provider>
   );
 }

@@ -140,6 +140,10 @@ Use **Settings → Review agents** to add specialist reviewers. After the first 
 chooses reviewers by trigger and incorporates their findings. Click a reviewer’s name or use the
 conversation menu to read their review. Your draft stays in the main conversation.
 
-Agents return structured `reviewbuddy-classification` and
+When an agent has questions for the implementer, the card offers **Post as comment…**: an editable
+draft opens in a dialog, and **Post comment** sends it with `gh pr comment` under your account, only
+after you confirm.
+
+Agents return structured `reviewbuddy-classification`, `reviewbuddy-questions`, and
 `reviewbuddy-config-proposal` fenced JSON blocks. ReviewBuddy applies them (moves the PR, records a
 reclassification note, queues proposals) and renders them as inline cards.
