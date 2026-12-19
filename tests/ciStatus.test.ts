@@ -55,6 +55,7 @@ describe("rollUpCi", () => {
       detail: "All 1 checks passed",
     });
     expect(rollUpCi([latest, run("FAILURE", 7902, "refs/heads/release")]).status).toBe("failing");
+    expect(rollUpCi([latest, run("CANCELLED", 7902)]).status).toBe("failing");
     expect(rollUpCi([latest, run("FAILURE", 7903)]).status).toBe("failing");
     expect(rollUpCi([latest, run("FAILURE", 1, "refs/heads/main", "another workflow")]).status).toBe(
       "failing",
@@ -62,6 +63,32 @@ describe("rollUpCi", () => {
     expect(rollUpCi([latest, run("FAILURE", 7902, "refs/heads/main", "review", "pull_request")]).status).toBe(
       "failing",
     );
+  });
+
+  it("only removes a cancelled check when the newer run has the same explicit PR ID", () => {
+    function run(conclusion: string, runNumber: number, pullRequestId?: number): CheckContext {
+      return {
+        kind: "CheckRun",
+        name: "test",
+        status: "COMPLETED",
+        conclusion,
+        workflowRun: {
+          workflowId: "test",
+          event: "pull_request",
+          ref: "refs/heads/feature",
+          runNumber,
+          pullRequestId,
+        },
+      };
+    }
+    const latest = run("SUCCESS", 2, 7);
+    expect(rollUpCi([run("CANCELLED", 1, 7), latest])).toEqual({
+      status: "passing",
+      detail: "All 1 checks passed",
+    });
+    expect(rollUpCi([run("CANCELLED", 1, 6), latest]).status).toBe("failing");
+    expect(rollUpCi([run("CANCELLED", 1), latest]).status).toBe("failing");
+    expect(rollUpCi([run("CANCELLED", 1), run("SUCCESS", 2)]).status).toBe("failing");
   });
 
   it("is passing when everything succeeded or was skipped, and none without checks", () => {

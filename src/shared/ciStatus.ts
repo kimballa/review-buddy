@@ -12,7 +12,13 @@ export interface CheckRunContext {
   status: string;
   /** Conclusion once completed, e.g. SUCCESS, FAILURE, SKIPPED; null while running. */
   conclusion: string | null;
-  workflowRun?: { workflowId: string; event: string; ref: string; runNumber: number };
+  workflowRun?: {
+    workflowId: string;
+    event: string;
+    ref?: string;
+    runNumber: number;
+    pullRequestId?: number;
+  };
 }
 
 /** A legacy commit status as returned by the GraphQL statusCheckRollup contexts. */
@@ -65,18 +71,18 @@ function latestChecks(contexts: readonly CheckContext[]): CheckContext[] {
   const keyed = contexts.map((context) => {
     const run = context.kind === "CheckRun" ? context.workflowRun : undefined;
     if (!run) return { context };
-    const key = JSON.stringify([run.workflowId, run.event, run.ref, context.name]);
+    const scope = isPullRequestWorkflow(run.event) ? run.pullRequestId : run.ref;
+    if (!scope) return { context };
+    const key = JSON.stringify([run.workflowId, run.event, scope, context.name]);
     latest.set(key, Math.max(latest.get(key) ?? 0, run.runNumber));
     return { context, key, run };
   });
   return keyed
     .filter(({ context, key, run }) => {
       if (!key || !run || run.runNumber === latest.get(key)) return true;
-      // GitHub filters obsolete job attempts before building the rollup. Separate PRs can share a
-      // source branch and target different bases, so retain their failures across workflow runs.
-      return (
-        isPullRequestWorkflow(run.event) && context.kind === "CheckRun" && context.conclusion !== "CANCELLED"
-      );
+      // A cancellation can be superseded only within a known PR.
+      const cancelled = context.kind === "CheckRun" && context.conclusion?.toUpperCase() === "CANCELLED";
+      return isPullRequestWorkflow(run.event) ? !cancelled : cancelled;
     })
     .map(({ context }) => context);
 }

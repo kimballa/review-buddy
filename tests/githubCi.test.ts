@@ -44,22 +44,34 @@ it("keeps both push checks when different branches run the same workflow on one 
 });
 
 it.each([
-  { oldBranch: "feature", conclusion: "CANCELLED", status: "passing" },
-  { oldBranch: "release", conclusion: "CANCELLED", status: "failing" },
-  { oldBranch: "feature", conclusion: "FAILURE", status: "failing" },
+  { label: "the same PR", oldLinks: [7], newLinks: [7], conclusion: "CANCELLED", status: "passing" },
+  { label: "different PRs", oldLinks: [6], newLinks: [7], conclusion: "CANCELLED", status: "failing" },
+  { label: "no older PR link", oldLinks: [], newLinks: [7], conclusion: "CANCELLED", status: "failing" },
+  {
+    label: "multiple older PR links",
+    oldLinks: [6, 7],
+    newLinks: [7],
+    conclusion: "CANCELLED",
+    status: "failing",
+  },
+  { label: "an older failure", oldLinks: [7], newLinks: [7], conclusion: "FAILURE", status: "failing" },
 ])(
-  "resolves deleted PR branches without erasing independent checks ($oldBranch, $conclusion)",
-  async ({ oldBranch, conclusion, status }) => {
-    const response = payload([check(conclusion, 1, "pull_request"), check("SUCCESS", 2, "pull_request")]);
+  "uses explicit PR links to resolve cancellations ($label)",
+  async ({ oldLinks, newLinks, conclusion, status }) => {
+    const response = payload([
+      check(conclusion, 1, "pull_request", "feature"),
+      check("SUCCESS", 2, "pull_request", "feature"),
+    ]);
     const run = vi.fn(async (args: string[]) => {
       if (args[1] === "graphql") return JSON.stringify(response);
       expect(args[1]).toBe(`repos/owner/repo/actions/runs?head_sha=${sha}&per_page=100`);
       return JSON.stringify({
-        workflow_runs: [oldBranch, "feature"].map((head_branch, index) => ({
+        workflow_runs: [oldLinks, newLinks].map((links, index) => ({
           html_url: `https://github.com/owner/repo/actions/runs/${index + 1}`,
           event: "pull_request",
-          head_branch,
+          head_branch: "feature",
           head_repository: { node_id: "repository" },
+          pull_requests: links.map((id) => ({ id })),
         })),
       });
     });
