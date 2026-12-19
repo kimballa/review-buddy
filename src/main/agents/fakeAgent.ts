@@ -51,7 +51,7 @@ function cannedReply(prKey: string, prompt: string): string {
       JSON.stringify({
         section: "quickGlance",
         tag: "Mechanical",
-        recommendation: "quickLook",
+        recommendation: "quickGlance",
         reason: "Was Review carefully: small corrections implement your feedback; one thread needs a check.",
         summary: "",
       }),

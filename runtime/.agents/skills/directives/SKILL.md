@@ -7,7 +7,7 @@ description: "ReviewBuddy — Output contract: structured blocks ReviewBuddy par
 
 ReviewBuddy reads three kinds of fenced blocks from your replies. Each block contains one JSON object.
 
-Classification (`recommendation` is one of `approve`, `quickLook`, `reviewCarefully`, `reject`,
+Classification (`recommendation` is one of `approve`, `quickGlance`, `reviewCarefully`, `reject`,
 always about the whole PR; see [bottom-line](../bottom-line/SKILL.md). Sections: `untriaged`, `needsReview`, `quickGlance`, `waitingOnAuthor`; only the
 reviewer moves PRs to Done):
 
