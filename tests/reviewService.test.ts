@@ -368,13 +368,16 @@ describe("ReviewService", () => {
   });
 
   it("records native reviewer activity under a child thread without treating it as a parent reply", async () => {
-    const store = await Store.open(":memory:");
+    const path = join(dir, "state.sqlite");
+    const store = await Store.open(path);
     const service = makeService(store);
     const run = agent.runTurn.bind(agent);
     agent.runTurn = async (context, prompt) => {
       context.onNativeReviewer?.({ threadId: "child-thread", name: "Safety", status: "Running" });
       context.onNativeReviewer?.({ threadId: "child-thread", status: "Running" });
       context.onNativeReviewer?.({ threadId: "child-thread", text: "Child review", status: "Complete" });
+      context.onNativeReviewer?.({ threadId: "stopped-child", status: "Running" });
+      context.onNativeReviewer?.({ threadId: "stopped-child", status: "Interrupted" });
       return run(context, prompt);
     };
 
@@ -391,6 +394,19 @@ describe("ReviewService", () => {
     ]);
     expect(native.at(-1)?.reviewer).toBe(native[0].launch);
     store.close();
+
+    const reopened = await Store.open(path);
+    try {
+      const interrupted = reopened
+        .listMessages("o/r#7")
+        .findLast(
+          ({ nativeThreadId, role, reviewer }) =>
+            nativeThreadId === "stopped-child" && role === "activity" && reviewer,
+        );
+      expect(interrupted?.body).toBe("Interrupted");
+    } finally {
+      reopened.close();
+    }
   });
 
   it("rolls back reply, classification, and proposals if finalization is interrupted", async () => {

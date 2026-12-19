@@ -6,13 +6,16 @@ import { CodexAgent } from "../src/main/agents/codexAgent";
 import type { NativeReviewerEvent } from "../src/main/agents/agent";
 import { parseConfig } from "../src/main/config";
 
-it("observes native child activity and keeps the parent result separate", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "rb-app-server-"));
-  writeFileSync(
-    join(cwd, "app-server"),
-    `
+it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as const)(
+  "observes native child activity announced by %s",
+  async (announcement) => {
+    const cwd = mkdtempSync(join(tmpdir(), "rb-app-server-"));
+    writeFileSync(
+      join(cwd, "app-server"),
+      `
     const { createInterface } = require("node:readline");
     const assert = require("node:assert/strict");
+    const announcement = ${JSON.stringify(announcement)};
     const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
     const event = (method, params) => send({ method, params });
     assert(process.argv.includes("sandbox_workspace_write.network_access=false"));
@@ -26,45 +29,85 @@ it("observes native child activity and keeps the parent result separate", async 
         send({ id, result: { thread: { id: "parent" } } });
       }
       if (method === "thread/resume") {
-        assert.equal(params.threadId, "child");
-        send({ id, result: { thread: { id: "child" } } });
-        event("item/completed", { threadId: "child", item: { type: "agentMessage", text: "Child reply" } });
-        event("turn/completed", { threadId: "child", turn: { id: "child-turn", status: "completed" } });
-        event("turn/completed", { threadId: "parent", turn: { id: "older-turn", status: "completed" } });
-        event("item/completed", { threadId: "parent", turnId: "parent-turn", item: { type: "agentMessage", text: "Main reply" } });
-        event("turn/completed", { threadId: "parent", turn: { id: "parent-turn", status: "completed" } });
+        const threadId = params.threadId;
+        assert(threadId === "child" || announcement === "disconnect" && threadId === "unfinished");
+        send({ id, result: { thread: { id: threadId } } });
+        if (threadId === "unfinished") {
+          event("thread/status/changed", { threadId, status: { type: "active" } });
+          process.exitCode = 0;
+          process.stdin.destroy();
+          return;
+        }
+        event("item/completed", { threadId, item: { type: "agentMessage", text: "Child reply" } });
+        event("turn/completed", { threadId, turn: { id: "child-turn", status: "completed" } });
+        if (announcement !== "disconnect") {
+          event("turn/completed", { threadId: "parent", turn: { id: "older-turn", status: "completed" } });
+          event("item/completed", { threadId: "parent", turnId: "parent-turn", item: { type: "agentMessage", text: "Main reply" } });
+          event("turn/completed", { threadId: "parent", turn: { id: "parent-turn", status: "completed" } });
+        }
       }
       if (method === "turn/start") {
         assert.equal(params.threadId, "parent");
         assert.deepEqual(params.outputSchema.properties.reviewers.items.enum, ["Docs"]);
         send({ id, result: { turn: { id: "parent-turn" } } });
-        event("thread/started", { thread: { id: "child", parentThreadId: "parent", agentNickname: "Docs" } });
-        event("thread/started", { thread: { id: "unknown", parentThreadId: "unrelated" } });
+        if (announcement === "thread/started" || announcement === "disconnect") {
+          event("thread/started", { thread: { id: "child", parentThreadId: "parent", agentNickname: "Docs" } });
+          if (announcement === "disconnect") {
+            event("thread/started", { thread: { id: "unfinished", parentThreadId: "parent" } });
+          }
+        } else {
+          event("item/completed", {
+            threadId: "parent",
+            item: {
+              type: "collabToolCall", senderThreadId: "parent", [announcement]: "child",
+              agentStatus: announcement === "receiverThreadId" ? { status: "running" } : undefined,
+            },
+          });
+        }
+        event("item/completed", {
+          threadId: "unrelated",
+          item: { type: "collabToolCall", senderThreadId: "unrelated", newThreadId: "ignore" },
+        });
       }
     });
   `,
-  );
-  const agent = new CodexAgent(parseConfig('model = "fake-model"').agent, cwd, process.execPath);
-  try {
-    const events: NativeReviewerEvent[] = [];
-    const reply = await agent.runTurn(
-      {
-        prKey: "o/r#7",
-        threadId: "",
-        history: [],
-        reviewerNames: ["Docs"],
-        onNativeReviewer: (event) => events.push(event),
-      },
-      "Review",
     );
-    expect(reply).toEqual({ threadId: "parent", text: "Main reply" });
-    expect(events).toEqual([
-      { threadId: "child", name: "Docs", status: "Running" },
-      { threadId: "child", text: "Child reply" },
-      { threadId: "child", status: "Complete" },
-    ]);
-  } finally {
-    agent.close();
-    rmSync(cwd, { recursive: true, force: true });
-  }
-});
+    const agent = new CodexAgent(parseConfig('model = "fake-model"').agent, cwd, process.execPath);
+    try {
+      const events: NativeReviewerEvent[] = [];
+      const turn = agent.runTurn(
+        {
+          prKey: "o/r#7",
+          threadId: "",
+          history: [],
+          reviewerNames: ["Docs"],
+          onNativeReviewer: (event) => events.push(event),
+        },
+        "Review",
+      );
+      if (announcement === "disconnect") {
+        await expect(turn).rejects.toThrow("Codex App Server disconnected.");
+        expect(events.filter(({ threadId }) => threadId === "unfinished").at(-1)).toEqual({
+          threadId: "unfinished",
+          status: "Interrupted",
+        });
+      } else {
+        await expect(turn).resolves.toEqual({ threadId: "parent", text: "Main reply" });
+      }
+      agent.close();
+      expect(events.filter(({ threadId }) => threadId === "child")).toEqual([
+        {
+          threadId: "child",
+          name: announcement === "thread/started" || announcement === "disconnect" ? "Docs" : undefined,
+          status: announcement === "newThreadId" ? undefined : "Running",
+        },
+        { threadId: "child", text: "Child reply" },
+        { threadId: "child", status: "Complete" },
+      ]);
+      expect(events.some(({ threadId }) => threadId === "ignore")).toBe(false);
+    } finally {
+      agent.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);

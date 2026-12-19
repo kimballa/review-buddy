@@ -7,7 +7,12 @@ import type { AgentReply, NativeReviewerEvent } from "./agent";
 
 type RecordValue = Record<string, unknown>;
 type Reject = (reason: Error) => void;
-type Route = { report: (event: NativeReviewerEvent) => void; child: boolean; name?: string };
+type Route = {
+  report: (event: NativeReviewerEvent) => void;
+  child: boolean;
+  name?: string;
+  status?: NativeReviewerEvent["status"];
+};
 type Turn = {
   id?: string;
   replies: Map<string, string>;
@@ -52,7 +57,7 @@ export class CodexAppServer {
     );
     const disconnect = () => this.close();
     this.child.on("error", disconnect);
-    this.child.on("exit", disconnect);
+    this.child.on("close", disconnect);
     this.child.stdin.on("error", disconnect);
     createInterface({ input: this.child.stdout }).on("line", (line) => this.receive(line));
     this.ready = this.request("initialize", {
@@ -75,6 +80,11 @@ export class CodexAppServer {
     for (const { reject } of this.turns.values()) reject(error);
     this.pending.clear();
     this.turns.clear();
+    for (const [threadId, route] of this.routes) {
+      if (route.child && (!route.status || route.status === "Running")) {
+        this.reportChild(route, { threadId, status: "Interrupted" });
+      }
+    }
     this.routes.clear();
   }
 
@@ -146,6 +156,7 @@ export class CodexAppServer {
   }
 
   private receive(line: string): void {
+    if (this.closed) return;
     let message: RecordValue;
     try {
       message = fields(JSON.parse(line));
@@ -181,21 +192,28 @@ export class CodexAppServer {
     const parent = this.routes.get(parentId);
     if (!parent) return;
     const previous = this.routes.get(id);
+    if (previous && !previous.child) return;
     const label = typeof name === "string" && name ? name : previous?.name;
-    const route = { report: parent.report, child: true, name: label };
+    const route = previous ?? { report: parent.report, child: true };
+    route.name = label;
     this.routes.set(id, route);
     if (!previous) {
       // Subscribe to the running child without sending it a turn or changing its configuration.
       void this.request("thread/resume", { threadId: id, excludeTurns: true }).catch(() => undefined);
     }
     if (!previous || NATIVE_STATUS[String(status)] || typeof text === "string") {
-      route.report({
+      this.reportChild(route, {
         threadId: id,
         name: label,
         status: NATIVE_STATUS[String(status)],
         text: typeof text === "string" ? text : undefined,
       });
     }
+  }
+
+  private reportChild(route: Route, event: NativeReviewerEvent): void {
+    if (event.status) route.status = event.status;
+    route.report(event);
   }
 
   private finish(turn: Turn): void {
@@ -217,7 +235,8 @@ export class CodexAppServer {
       const parent = thread.parentThreadId ?? source.parent_thread_id;
       if (typeof parent === "string") {
         const name = thread.agentNickname ?? source.agent_nickname ?? thread.name;
-        this.childAgent(parent, thread.id, "started", name);
+        const status = typeof thread.id === "string" && this.routes.has(thread.id) ? undefined : "started";
+        this.childAgent(parent, thread.id, status, name);
       }
       return;
     }
@@ -241,6 +260,17 @@ export class CodexAppServer {
         );
       }
     }
+    if ((method === "item/started" || method === "item/completed") && item.type === "collabToolCall") {
+      const state = fields(item.agentStatus);
+      const status = typeof item.agentStatus === "string" ? item.agentStatus : state.status;
+      this.childAgent(
+        id,
+        item.newThreadId ?? item.receiverThreadId,
+        status,
+        undefined,
+        status === "completed" ? state.message : undefined,
+      );
+    }
     if ((method === "item/started" || method === "item/completed") && item.type === "subAgentActivity") {
       this.childAgent(id, item.agentThreadId, item.kind, item.agentPath);
     }
@@ -253,7 +283,7 @@ export class CodexAppServer {
     if (method === "thread/status/changed" && route.child) {
       const status = fields(params.status).type;
       if (status === "active" || status === "systemError") {
-        route.report({ threadId: id, status: status === "active" ? "Running" : "Failed" });
+        this.reportChild(route, { threadId: id, status: status === "active" ? "Running" : "Failed" });
       }
     }
     if (method === "turn/completed") {
@@ -264,7 +294,7 @@ export class CodexAppServer {
         this.finish(turn);
       }
       if (route.child) {
-        route.report({
+        this.reportChild(route, {
           threadId: id,
           status: succeeded ? "Complete" : completed.status === "interrupted" ? "Interrupted" : "Failed",
         });
