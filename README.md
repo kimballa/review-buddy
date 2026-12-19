@@ -136,6 +136,10 @@ used for that turn. Open **Settings → Prompts directory** to edit prompts. Rev
 missing files on startup and keeps your changes. Codex runs in the [runtime](runtime/.agents/skills/)
 directory so it can discover the bundled skills alongside your personal skills.
 
+In a hidden prompt (the **…** button), skill invocations such as `/first-look` or `$my-skill` are
+links that open the skill's file in your Markdown editor. Bundled skills and your personal skills
+under `~/.agents/skills` are both found.
+
 Use **Settings → Review agents** to add specialist reviewers. After the first look, ReviewBuddy
 chooses reviewers by trigger and incorporates their findings. Click a reviewer’s name or use the
 conversation menu to read their review. Your draft stays in the main conversation.

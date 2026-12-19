@@ -12,6 +12,7 @@ import type { ComposerKeyAction } from "../../../shared/composerKeys";
 import { CiIndicator } from "./CiIndicator";
 import { Markdown } from "./Markdown";
 import { PostCommentDialog } from "./PostCommentDialog";
+import { PromptText } from "./PromptText";
 import { PrLink } from "./PrLink";
 import { TagChips } from "./TagChips";
 import { Tooltip } from "./Tooltip";
@@ -98,7 +99,11 @@ function MessageView({
             </Tooltip>
           )}
         </div>
-        {expanded && <pre className="prompt-panel">{message.template}</pre>}
+        {expanded && (
+          <pre className="prompt-panel">
+            <PromptText text={message.template ?? ""} />
+          </pre>
+        )}
       </>
     );
   }

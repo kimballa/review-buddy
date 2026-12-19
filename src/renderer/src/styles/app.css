@@ -1433,6 +1433,10 @@ body.resizing {
   cursor: pointer;
   line-height: 1;
 }
+.prompt-panel .skill-ref {
+  color: var(--accent);
+  text-decoration: underline;
+}
 .prompt-panel {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
