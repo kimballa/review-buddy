@@ -16,7 +16,7 @@ import { dirname } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { REPO_PATTERN } from "../shared/prInput";
-import type { AgentSandboxMode, SettingsFields, SettingsView } from "../shared/settings";
+import type { AgentSandboxMode, RepositorySettings, SettingsFields, SettingsView } from "../shared/settings";
 import { isCursorPreference, toThemePreference } from "../shared/theme";
 import type { CursorPreference, ProposableConfigKey, Reviewer, ThemePreference } from "../shared/types";
 import { log } from "./log";
@@ -29,8 +29,6 @@ export interface AgentConfig {
   model: string;
   /** Codex reasoning effort override; empty uses the Codex CLI default. */
   reasoningEffort: string;
-  /** Optional local checkout for the reinvention check. */
-  workingDirectory: string;
   /** Codex sandbox mode for agent turns; `read-only` unless the user opts in to more. */
   sandboxMode: AgentSandboxMode;
   /** Opt-in network access for agent commands (e.g. `gh`); honored by Codex in `workspace-write`. */
@@ -76,8 +74,8 @@ export interface AppConfig {
   showDone: boolean;
   /** Seconds between polls of each active PR; at least 15. */
   pollIntervalSeconds: number;
-  /** Paths the reviewer owns or cares about, keyed by the repository's lowercase owner/name. */
-  personalCodePathsByRepo: Record<string, string[]>;
+  /** Checkout and personal paths keyed by lowercase owner/name. */
+  repositories: Record<string, RepositorySettings>;
   /** Old unscoped paths kept for manual assignment when there is no valid default repo. */
   unassignedPersonalCodePaths: string[];
   /** GitHub login whose review threads are tracked; empty means "whoever `gh` is signed in as". */
@@ -110,7 +108,7 @@ export function defaultConfig(): AppConfig {
     cursor: "bar",
     showDone: true,
     pollIntervalSeconds: DEFAULT_POLL_SECONDS,
-    personalCodePathsByRepo: {},
+    repositories: {},
     unassignedPersonalCodePaths: [],
     reviewerLogin: "",
     prefersReducedMotion: undefined,
@@ -119,7 +117,6 @@ export function defaultConfig(): AppConfig {
       kind: "codex",
       model: "",
       reasoningEffort: "",
-      workingDirectory: "",
       sandboxMode: "read-only",
       networkAccess: false,
       githubToken: "",
@@ -163,14 +160,20 @@ export function parseConfig(text: string): AppConfig {
   const defaultRepo = str(data.default_repo, defaults.defaultRepo);
   const defaultScope = defaultRepo.trim().toLowerCase();
   const legacyPaths = stringList(data.personal_code_paths);
-  const personalCodePathsByRepo: Record<string, string[]> = {};
+  const hasDefaultScope = REPO_PATTERN.test(defaultScope);
+  const repositories: Record<string, RepositorySettings> = {};
   for (const [repo, settings] of Object.entries(table(data.repos))) {
-    const paths = table(settings).personal_code_paths;
-    if (Array.isArray(paths)) personalCodePathsByRepo[repo.toLowerCase()] = stringList(paths);
+    const { personal_code_paths: paths, working_directory: directory } = table(settings);
+    if (!Array.isArray(paths) && typeof directory !== "string") continue;
+    const key = repo.toLowerCase();
+    const isDefault = key === defaultScope;
+    repositories[key] = {
+      personalCodePaths: isDefault && !Array.isArray(paths) ? legacyPaths : stringList(paths),
+      workingDirectory: str(directory, ""),
+    };
   }
-  const canAssignLegacyPaths = REPO_PATTERN.test(defaultScope);
-  if (canAssignLegacyPaths && legacyPaths.length) {
-    personalCodePathsByRepo[defaultScope] ??= legacyPaths;
+  if (hasDefaultScope && legacyPaths.length) {
+    repositories[defaultScope] ??= { personalCodePaths: legacyPaths, workingDirectory: "" };
   }
   const sandbox: unknown = agent.sandbox_mode;
   const window: Record<string, unknown> = table(data.window);
@@ -187,8 +190,8 @@ export function parseConfig(text: string): AppConfig {
       typeof poll === "number" && Number.isFinite(poll)
         ? Math.max(15, Math.round(poll))
         : DEFAULT_POLL_SECONDS,
-    personalCodePathsByRepo,
-    unassignedPersonalCodePaths: canAssignLegacyPaths ? [] : legacyPaths,
+    repositories,
+    unassignedPersonalCodePaths: hasDefaultScope ? [] : legacyPaths,
     reviewerLogin: str(data.reviewer_login, defaults.reviewerLogin),
     // Anything but a boolean (absent, or an empty string) follows the OS.
     prefersReducedMotion: typeof motion === "boolean" ? motion : undefined,
@@ -204,7 +207,6 @@ export function parseConfig(text: string): AppConfig {
       kind: agent.kind === "fake" ? "fake" : "codex",
       model: str(data.model, str(agent.model, "")).trim(),
       reasoningEffort: str(data.reasoning, str(agent.reasoning_effort, "")).trim(),
-      workingDirectory: str(agent.working_directory, ""),
       sandboxMode: sandbox === "workspace-write" || sandbox === "danger-full-access" ? sandbox : "read-only",
       networkAccess: agent.network_access === true,
       githubToken: str(agent.github_token, ""),
@@ -241,8 +243,9 @@ export function renderConfig(config: AppConfig): string {
   const legacyPaths = config.unassignedPersonalCodePaths.length
     ? `\n# Legacy paths awaiting assignment to a repository table.\npersonal_code_paths = ${tomlValue(config.unassignedPersonalCodePaths)}\n`
     : "";
-  const repoPaths = Object.entries(config.personalCodePathsByRepo).map(
-    ([repo, paths]) => `[repos.${tomlValue(repo)}]\npersonal_code_paths = ${tomlValue(paths)}\n`,
+  const repositories = Object.entries(config.repositories).map(
+    ([repo, { personalCodePaths, workingDirectory }]) =>
+      `[repos.${tomlValue(repo)}]\npersonal_code_paths = ${tomlValue(personalCodePaths)}\nworking_directory = ${tomlValue(workingDirectory)}\n`,
   );
   return `# ReviewBuddy preferences. Hand-editable; ReviewBuddy rewrites this file when you change
 # preferences in the app or approve an agent config proposal.
@@ -281,8 +284,6 @@ ${windowBoundsToml(config.window)}maximized = ${config.window.maximized}
 [agent]
 # "codex" (Codex SDK, uses your ~/.codex login) or "fake" (canned replies, no credentials).
 kind = ${tomlValue(config.agent.kind)}
-# Local checkout the agent can inspect (enables the "reimplements something existing" check).
-working_directory = ${tomlValue(config.agent.workingDirectory)}
 # Codex sandbox: "read-only" (default), "workspace-write", or "danger-full-access".
 # ReviewBuddy fetches patches itself, so the agent needs neither writes nor network by default.
 sandbox_mode = ${tomlValue(config.agent.sandboxMode)}
@@ -297,7 +298,7 @@ github_token = ${tomlValue(config.agent.githubToken)}
 # is not bundled with ReviewBuddy). Example: gh_path = "/opt/homebrew/bin/gh". Restart to apply.
 gh_path = ${tomlValue(config.tools.ghPath)}
 codex_path = ${tomlValue(config.tools.codexPath)}
-${[...repoPaths, renderReviewers(config.reviewAgents)].filter(Boolean).join("\n")}
+${[...repositories, renderReviewers(config.reviewAgents)].filter(Boolean).join("\n")}
 `;
 }
 
@@ -321,20 +322,25 @@ export function applyConfigChange(
       return { ...config, defaultRepo: String(value) };
     case "poll_interval_seconds":
       return { ...config, pollIntervalSeconds: Math.max(15, Number(value)) };
-    case "personal_code_paths":
+    case "personal_code_paths": {
       if (!repo || !REPO_PATTERN.test(repo)) throw new Error("The proposal needs an originating repository.");
+      const key = repo.toLowerCase();
       return {
         ...config,
-        personalCodePathsByRepo: {
-          ...config.personalCodePathsByRepo,
-          [repo.toLowerCase()]: Array.isArray(value) ? [...value] : [String(value)],
+        repositories: {
+          ...config.repositories,
+          [key]: {
+            personalCodePaths: Array.isArray(value) ? [...value] : [String(value)],
+            workingDirectory: config.repositories[key]?.workingDirectory ?? "",
+          },
         },
       };
+    }
   }
 }
 
 export function settingsView(config: AppConfig, trackedRepos: string[]): SettingsView {
-  const { agent, tools, personalCodePathsByRepo: repositories } = config;
+  const { agent, tools, repositories } = config;
   const knownRepos = new Set(
     [config.defaultRepo, ...trackedRepos, ...config.reviewAgents.map(({ repo }) => repo)]
       .map((repo) => repo.trim().toLowerCase())
@@ -350,7 +356,6 @@ export function settingsView(config: AppConfig, trackedRepos: string[]): Setting
     model: agent.model,
     reasoningEffort: agent.reasoningEffort,
     sandboxMode: agent.sandboxMode,
-    workingDirectory: agent.workingDirectory,
     networkAccess: agent.networkAccess,
     hasGithubToken: !!agent.githubToken,
     ghPath: tools.ghPath,
@@ -376,7 +381,6 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
     "model",
     "reasoningEffort",
     "sandboxMode",
-    "workingDirectory",
     "networkAccess",
     "ghPath",
     "codexPath",
@@ -426,7 +430,7 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
   if (networkAccess !== undefined && typeof networkAccess !== "boolean")
     throw new Error("Choose a valid network access setting.");
 
-  const personalCodePathsByRepo = { ...config.personalCodePathsByRepo };
+  const repositories = { ...config.repositories };
   if (fields.repositories !== undefined) {
     if (
       !fields.repositories ||
@@ -435,22 +439,28 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
     ) {
       throw new Error("Invalid repositories.");
     }
-    for (const [repo, paths] of Object.entries(table(fields.repositories))) {
+    for (const [repo, settings] of Object.entries(table(fields.repositories))) {
       if (!REPO_PATTERN.test(repo)) throw new Error("Enter repositories as owner/repo.");
       const key = repo.toLowerCase();
       if (JSON.stringify(current.repositories[key]) !== JSON.stringify(expected.repositories[key])) {
         throw new Error(conflict);
       }
-      if (paths === null) {
-        delete personalCodePathsByRepo[repo.toLowerCase()];
-      } else {
-        if (!Array.isArray(paths) || paths.some((path: unknown) => typeof path !== "string")) {
-          throw new Error("Enter one personal code path per line.");
-        }
-        personalCodePathsByRepo[repo.toLowerCase()] = paths
-          .map((path: string) => path.trim())
-          .filter(Boolean);
+      if (settings === null) {
+        delete repositories[key];
+        continue;
       }
+      const { personalCodePaths, workingDirectory } = table(settings);
+      if (
+        !Array.isArray(personalCodePaths) ||
+        personalCodePaths.some((path: unknown) => typeof path !== "string")
+      ) {
+        throw new Error("Enter one personal code path per line.");
+      }
+      if (typeof workingDirectory !== "string") throw new Error("Working directory must be text.");
+      repositories[key] = {
+        personalCodePaths: personalCodePaths.map((path: string) => path.trim()).filter(Boolean),
+        workingDirectory: workingDirectory.trim(),
+      };
     }
   }
 
@@ -463,13 +473,12 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
     defaultRepo,
     pollIntervalSeconds: pollIntervalSeconds ?? config.pollIntervalSeconds,
     reviewerLogin: editedText("reviewerLogin", "Reviewer login", config.reviewerLogin),
-    personalCodePathsByRepo,
+    repositories,
     agent: {
       ...config.agent,
       model: editedText("model", "Model", config.agent.model),
       reasoningEffort: editedText("reasoningEffort", "Reasoning level", config.agent.reasoningEffort),
       sandboxMode: sandboxMode ?? config.agent.sandboxMode,
-      workingDirectory: editedText("workingDirectory", "Working directory", config.agent.workingDirectory),
       networkAccess: networkAccess ?? config.agent.networkAccess,
       githubToken: editedText("githubToken", "GitHub token", config.agent.githubToken),
     },

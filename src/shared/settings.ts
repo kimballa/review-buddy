@@ -12,23 +12,28 @@ export interface SettingsFields {
   model: string;
   reasoningEffort: string;
   sandboxMode: AgentSandboxMode;
-  workingDirectory: string;
   networkAccess: boolean;
   ghPath: string;
   codexPath: string;
 }
 
+export interface RepositorySettings {
+  personalCodePaths: string[];
+  /** Local checkout the review agent can inspect. */
+  workingDirectory: string;
+}
+
 export interface SettingsView extends SettingsFields {
   hasGithubToken: boolean;
-  repositories: Record<string, string[]>;
+  repositories: Record<string, RepositorySettings>;
   knownRepos: string[];
 }
 
 export interface SettingsChanges extends Partial<SettingsFields> {
   /** Omit to keep the current token. An empty string clears it. */
   githubToken?: string;
-  /** Repository changes keyed by owner/repo. Null removes the personal paths table. */
-  repositories?: Record<string, string[] | null>;
+  /** Repository changes keyed by owner/repo. Null removes the checkout and personal paths. */
+  repositories?: Record<string, RepositorySettings | null>;
 }
 
 export type SettingsResult =
