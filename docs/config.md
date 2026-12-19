@@ -10,7 +10,6 @@ Preferences live in `$XDG_CONFIG_HOME/ReviewBuddy/config.toml` (default
 | `default_repo` | `""` | `owner/name` used for bare PR numbers |
 | `theme` | `"system"` | `system`, `light`, or `dark` (also set from the top bar) |
 | `poll_interval_seconds` | `90` | Seconds between polls of each PR in an active section (minimum 15) |
-| `personal_code_paths` | `[]` | Paths you own or care about; given to the triage prompt |
 | `reviewer_login` | `""` | Login whose review threads are counted; empty uses the `gh` account |
 | `prefers_reduced_motion` | unset | `true` turns animations off; `false` keeps them even if your OS asks to reduce motion; unset follows the OS |
 | `[window] list_width` | `288` | Queue column width in pixels (minimum 220; drawn at most 40% of the window) |
@@ -29,6 +28,20 @@ Set the `[tools]` paths only if ReviewBuddy cannot find `gh` or `codex`, or you 
 `~/` is expanded. Run `which gh` or `which codex` in a terminal to find the path, and restart
 ReviewBuddy after changing them. An invalid path shows up in the GitHub banner (for `gh_path`) or
 as a failed agent turn (for `codex_path`).
+
+## Personal code paths
+
+Set paths you own or care about under the corresponding repository. ReviewBuddy uses them in that
+repository's triage prompts. Approved path proposals update the repository that originated the
+proposal.
+
+```toml
+[repos."owner/repo"]
+personal_code_paths = ["src/orders/"]
+```
+
+Older top-level paths carry over to `default_repo` when that repository has no path list. If
+`default_repo` is unset, move the old list into a repository table to use it.
 
 ## Review agents
 

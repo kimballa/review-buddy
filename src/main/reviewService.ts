@@ -160,7 +160,6 @@ export class ReviewService {
         showDone: this.config.showDone,
         listWidth: this.config.window.listWidth,
         pollIntervalSeconds: this.config.pollIntervalSeconds,
-        personalCodePaths: this.config.personalCodePaths,
         agentKind: this.config.agent.kind,
         configPath: this.deps.configFile.path,
         databasePath: this.deps.databasePath,
@@ -603,8 +602,9 @@ export class ReviewService {
     if (!proposal || proposal.status !== "pending") return { ok: true };
     if (approve) {
       const before: number = this.config.pollIntervalSeconds;
+      const repo = this.deps.store.getPr(proposal.prKey)?.repo;
       const result: SaveResult = this.updateConfig(
-        (fresh: AppConfig) => applyConfigChange(fresh, proposal.key, proposal.value),
+        (fresh: AppConfig) => applyConfigChange(fresh, proposal.key, proposal.value, repo),
         `${proposal.key} from approved proposal #${id}`,
       );
       if (!result.ok) {
@@ -812,7 +812,7 @@ export class ReviewService {
       prKey: pr.key,
       prUrl: pr.url,
       title: pr.title,
-      personalCodePaths: this.config.personalCodePaths,
+      personalCodePaths: this.config.personalCodePathsByRepo[pr.repo.toLowerCase()] ?? [],
       workingDirectory: this.config.agent.workingDirectory,
       networkAccess: this.config.agent.networkAccess,
     };

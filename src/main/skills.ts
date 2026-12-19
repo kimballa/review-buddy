@@ -111,7 +111,8 @@ function preamble(context: PromptContext): string {
       .replaceAll("{{reviewer}}", context.reviewer)
       .replaceAll("{{prKey}}", context.prKey)
       .replaceAll("{{prUrl}}", context.prUrl),
-    "The reviewer's personal code paths (changes there deserve more attention):\n" + paths,
+    "The reviewer's personal code paths for this repository (changes there deserve more attention):\n" +
+      paths,
     checkout,
   ].join("\n\n");
 }

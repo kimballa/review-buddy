@@ -67,8 +67,10 @@ export interface AppConfig {
   showDone: boolean;
   /** Seconds between polls of each active PR; at least 15. */
   pollIntervalSeconds: number;
-  /** Paths the reviewer owns or cares about, given to the triage prompt as context. */
-  personalCodePaths: string[];
+  /** Paths the reviewer owns or cares about, keyed by the repository's lowercase owner/name. */
+  personalCodePathsByRepo: Record<string, string[]>;
+  /** Old unscoped paths kept for manual assignment when there is no valid default repo. */
+  unassignedPersonalCodePaths: string[];
   /** GitHub login whose review threads are tracked; empty means "whoever `gh` is signed in as". */
   reviewerLogin: string;
   /**
@@ -99,7 +101,8 @@ export function defaultConfig(): AppConfig {
     cursor: "bar",
     showDone: true,
     pollIntervalSeconds: DEFAULT_POLL_SECONDS,
-    personalCodePaths: [],
+    personalCodePathsByRepo: {},
+    unassignedPersonalCodePaths: [],
     reviewerLogin: "",
     prefersReducedMotion: undefined,
     window: { listWidth: DEFAULT_LIST_WIDTH, maximized: false },
@@ -130,6 +133,12 @@ function table(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item: unknown): item is string => typeof item === "string")
+    : [];
+}
+
 /**
  * Parses TOML text into a configuration, falling back to defaults for missing or invalid keys.
  *
@@ -142,7 +151,18 @@ export function parseConfig(text: string): AppConfig {
   const defaults: AppConfig = defaultConfig();
   const agent: Record<string, unknown> = table(data.agent);
   const poll: unknown = data.poll_interval_seconds;
-  const paths: unknown = data.personal_code_paths;
+  const defaultRepo = str(data.default_repo, defaults.defaultRepo);
+  const defaultScope = defaultRepo.trim().toLowerCase();
+  const legacyPaths = stringList(data.personal_code_paths);
+  const personalCodePathsByRepo: Record<string, string[]> = {};
+  for (const [repo, settings] of Object.entries(table(data.repos))) {
+    const paths = table(settings).personal_code_paths;
+    if (Array.isArray(paths)) personalCodePathsByRepo[repo.toLowerCase()] = stringList(paths);
+  }
+  const canAssignLegacyPaths = REPO_PATTERN.test(defaultScope);
+  if (canAssignLegacyPaths && legacyPaths.length) {
+    personalCodePathsByRepo[defaultScope] ??= legacyPaths;
+  }
   const sandbox: unknown = agent.sandbox_mode;
   const window: Record<string, unknown> = table(data.window);
   const tools: Record<string, unknown> = table(data.tools);
@@ -150,7 +170,7 @@ export function parseConfig(text: string): AppConfig {
   const listWidth: number | undefined = wholeNumber(window.list_width);
   return {
     reviewAgents: parseReviewers(data),
-    defaultRepo: str(data.default_repo, defaults.defaultRepo),
+    defaultRepo,
     theme: toThemePreference(data.theme),
     cursor: isCursorPreference(data.cursor) ? data.cursor : defaults.cursor,
     showDone: typeof data.show_done === "boolean" ? data.show_done : defaults.showDone,
@@ -158,9 +178,8 @@ export function parseConfig(text: string): AppConfig {
       typeof poll === "number" && Number.isFinite(poll)
         ? Math.max(15, Math.round(poll))
         : DEFAULT_POLL_SECONDS,
-    personalCodePaths: Array.isArray(paths)
-      ? paths.filter((item: unknown): item is string => typeof item === "string")
-      : [],
+    personalCodePathsByRepo,
+    unassignedPersonalCodePaths: canAssignLegacyPaths ? [] : legacyPaths,
     reviewerLogin: str(data.reviewer_login, defaults.reviewerLogin),
     // Anything but a boolean (absent, or an empty string) follows the OS.
     prefersReducedMotion: typeof motion === "boolean" ? motion : undefined,
@@ -210,6 +229,12 @@ function windowBoundsToml(window: WindowConfig): string {
  * @returns TOML text that `parseConfig` reads back to an equal configuration.
  */
 export function renderConfig(config: AppConfig): string {
+  const legacyPaths = config.unassignedPersonalCodePaths.length
+    ? `\n# Legacy paths awaiting assignment to a repository table.\npersonal_code_paths = ${tomlValue(config.unassignedPersonalCodePaths)}\n`
+    : "";
+  const repoPaths = Object.entries(config.personalCodePathsByRepo).map(
+    ([repo, paths]) => `[repos.${tomlValue(repo)}]\npersonal_code_paths = ${tomlValue(paths)}\n`,
+  );
   return `# ReviewBuddy preferences. Hand-editable; ReviewBuddy rewrites this file when you change
 # preferences in the app or approve an agent config proposal.
 
@@ -229,10 +254,7 @@ show_done = ${config.showDone}
 
 # Seconds between GitHub polls of each PR in an active section (minimum 15).
 poll_interval_seconds = ${config.pollIntervalSeconds}
-
-# Paths you own or care about; the triage prompt uses them to judge what needs your eyes.
-personal_code_paths = ${tomlValue(config.personalCodePaths)}
-
+${legacyPaths}
 # GitHub login whose review threads are counted; empty uses the account gh is signed in as.
 reviewer_login = ${tomlValue(config.reviewerLogin)}
 
@@ -266,7 +288,7 @@ github_token = ${tomlValue(config.agent.githubToken)}
 # is not bundled with ReviewBuddy). Example: gh_path = "/opt/homebrew/bin/gh". Restart to apply.
 gh_path = ${tomlValue(config.tools.ghPath)}
 codex_path = ${tomlValue(config.tools.codexPath)}
-${renderReviewers(config.reviewAgents)}
+${[...repoPaths, renderReviewers(config.reviewAgents)].filter(Boolean).join("\n")}
 `;
 }
 
@@ -276,12 +298,14 @@ ${renderReviewers(config.reviewAgents)}
  * @param config Current configuration; not mutated.
  * @param key Key to change.
  * @param value New value, already validated for the key by the directive parser.
+ * @param repo Originating repository for a personal code paths proposal.
  * @returns Updated configuration.
  */
 export function applyConfigChange(
   config: AppConfig,
   key: ProposableConfigKey,
   value: string | number | string[],
+  repo?: string,
 ): AppConfig {
   switch (key) {
     case "default_repo":
@@ -289,7 +313,14 @@ export function applyConfigChange(
     case "poll_interval_seconds":
       return { ...config, pollIntervalSeconds: Math.max(15, Number(value)) };
     case "personal_code_paths":
-      return { ...config, personalCodePaths: Array.isArray(value) ? [...value] : [String(value)] };
+      if (!repo || !REPO_PATTERN.test(repo)) throw new Error("The proposal needs an originating repository.");
+      return {
+        ...config,
+        personalCodePathsByRepo: {
+          ...config.personalCodePathsByRepo,
+          [repo.toLowerCase()]: Array.isArray(value) ? [...value] : [String(value)],
+        },
+      };
   }
 }
 

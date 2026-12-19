@@ -312,6 +312,32 @@ describe("ReviewService", () => {
     store.close();
   });
 
+  it("uses the PR repository's paths and applies path proposals to that same repository", async () => {
+    const store = await Store.open(":memory:");
+    const configFile = new ConfigFile(join(dir, "config.toml"));
+    const service = makeService(store);
+    const paths = { "o/r": ["default/"], "other/repo": ["focused/"] };
+    configFile.save({ ...service.currentConfig, personalCodePathsByRepo: paths });
+    service.currentConfig.personalCodePathsByRepo = paths;
+    const key = "other/repo#7";
+
+    expect(await service.addPr(key)).toEqual({ ok: true, key });
+    await service.turns.whenIdle(key);
+    expect(agent.prompts[0]).toContain("- focused/");
+    expect(agent.prompts[0]).not.toContain("- default/");
+    const proposal = store.addProposal(key, "personal_code_paths", ["updated/"], "Focus changed.");
+    expect(service.decideProposal(proposal.id, true)).toEqual({ ok: true });
+    expect(configFile.load().personalCodePathsByRepo).toEqual({
+      "o/r": ["default/"],
+      "other/repo": ["updated/"],
+    });
+
+    service.sendMessage(key, "Summarize the PR");
+    await service.turns.whenIdle(key);
+    expect(agent.prompts.at(-1)).toContain("- updated/");
+    store.close();
+  });
+
   it("adds a PR, runs the first look, and applies its classification and proposal", async () => {
     const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);

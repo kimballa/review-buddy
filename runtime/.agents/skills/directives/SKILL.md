@@ -33,7 +33,7 @@ reviewers only after the user approves.
 ```
 
 Config proposal (optional; only when you notice a preference worth saving). Allowed keys:
-`personal_code_paths` (list of strings, the full new list), `default_repo` (`owner/name`),
+`personal_code_paths` (the full new path list for the current PR’s repository), `default_repo` (`owner/name`),
 `poll_interval_seconds` (number ≥ 15). The reviewer approves or rejects each proposal.
 
 ```reviewbuddy-config-proposal

@@ -32,14 +32,14 @@ describe("resolveAppPaths", () => {
 describe("config TOML", () => {
   it("applies defaults and validates values", () => {
     const config: AppConfig = parseConfig(
-      'theme = "neon"\npoll_interval_seconds = 3\npersonal_code_paths = ["a/", 4]\n[agent]\nkind = "fake"\n',
+      'theme = "neon"\npoll_interval_seconds = 3\n[agent]\nkind = "fake"\n[repos."O/R"]\npersonal_code_paths = ["a/", 4]\n',
     );
     expect(config.theme).toBe("system");
     expect(config.cursor).toBe("bar");
     expect(config.showDone).toBe(true);
     expect(parseConfig('cursor = "invalid"').cursor).toBe("bar");
     expect(config.pollIntervalSeconds).toBe(15);
-    expect(config.personalCodePaths).toEqual(["a/"]);
+    expect(config.personalCodePathsByRepo).toEqual({ "o/r": ["a/"] });
     expect(config.agent.kind).toBe("fake");
     expect(config.agent.sandboxMode).toBe("read-only");
     expect(config.agent.networkAccess).toBe(false);
@@ -59,6 +59,22 @@ describe("config TOML", () => {
     expect(parseConfig(rendered)).toEqual(config);
   });
 
+  it("assigns legacy paths to the default repo and keeps unassigned paths for manual migration", () => {
+    const legacy = 'personal_code_paths = ["legacy/"]\n';
+    const scoped = parseConfig(legacy + 'default_repo = "O/R"\n');
+    expect(scoped.personalCodePathsByRepo).toEqual({ "o/r": ["legacy/"] });
+    expect(renderConfig(scoped)).toContain('[repos."o/r"]\npersonal_code_paths =');
+    expect(renderConfig(scoped).split("[window]")[0]).not.toContain("personal_code_paths");
+    expect(
+      parseConfig(legacy + 'default_repo = "o/r"\n[repos."o/r"]\npersonal_code_paths = []')
+        .personalCodePathsByRepo,
+    ).toEqual({ "o/r": [] });
+
+    const unassigned = parseConfig(legacy);
+    expect(unassigned.personalCodePathsByRepo).toEqual({});
+    expect(parseConfig(renderConfig(unassigned)).unassignedPersonalCodePaths).toEqual(["legacy/"]);
+  });
+
   it("round-trips through renderConfig", () => {
     const config: AppConfig = applyConfigChange(
       {
@@ -73,6 +89,7 @@ describe("config TOML", () => {
       },
       "personal_code_paths",
       ["src/backend/", 'quote"d'],
+      "O/R",
     );
     expect(parseConfig(renderConfig(config))).toEqual(config);
     expect(parseConfig(renderConfig(defaultConfig()))).toEqual(defaultConfig());
@@ -95,10 +112,14 @@ describe("ConfigFile.update", () => {
       file.load();
       writeFileSync(
         path,
-        renderConfig({ ...defaultConfig(), defaultRepo: "o/r", personalCodePaths: ["a/"] }),
+        renderConfig({ ...defaultConfig(), defaultRepo: "o/r", personalCodePathsByRepo: { "o/r": ["a/"] } }),
       );
       const next: AppConfig = file.update((fresh) => ({ ...fresh, theme: "dark" }));
-      expect(next).toMatchObject({ defaultRepo: "o/r", personalCodePaths: ["a/"], theme: "dark" });
+      expect(next).toMatchObject({
+        defaultRepo: "o/r",
+        personalCodePathsByRepo: { "o/r": ["a/"] },
+        theme: "dark",
+      });
       expect(parseConfig(readFileSync(path, "utf8"))).toEqual(next);
     });
   });

@@ -185,8 +185,6 @@ export interface ConfigView {
   listWidth: number;
   /** Seconds between GitHub polls. */
   pollIntervalSeconds: number;
-  /** Paths the user owns or cares about, used as triage context. */
-  personalCodePaths: string[];
   /** Agent implementation in use. */
   agentKind: "codex" | "fake";
   /** Absolute path of the TOML config file. */
