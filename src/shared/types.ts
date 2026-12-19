@@ -15,21 +15,16 @@ export const SECTION_IDS: readonly SectionId[] = [
 ];
 
 /** The agent's bottom-line advice about the whole PR, from least to most attention needed (then reject). */
-export type Recommendation = "approve" | "quickGlance" | "reviewCarefully" | "reject";
+export type Recommendation = "approve" | "quickGlance" | "needsReview" | "reject";
 
 /** All recommendations, for validating agent output. */
-export const RECOMMENDATIONS: readonly Recommendation[] = [
-  "approve",
-  "quickGlance",
-  "reviewCarefully",
-  "reject",
-];
+export const RECOMMENDATIONS: readonly Recommendation[] = ["approve", "quickGlance", "needsReview", "reject"];
 
 /** Human-readable recommendation titles keyed by recommendation id. */
 export const RECOMMENDATION_TITLES: Readonly<Record<Recommendation, string>> = {
   approve: "Approve",
   quickGlance: "Quick glance",
-  reviewCarefully: "Review carefully",
+  needsReview: "Needs review",
   reject: "Reject",
 };
 

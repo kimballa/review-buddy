@@ -7,12 +7,12 @@ description: "ReviewBuddy — Output contract: structured blocks ReviewBuddy par
 
 ReviewBuddy reads three kinds of fenced blocks from your replies. Each block contains one JSON object.
 
-Classification (`recommendation` is one of `approve`, `quickGlance`, `reviewCarefully`, `reject`,
+Classification (`recommendation` is one of `approve`, `quickGlance`, `needsReview`, `reject`,
 always about the whole PR; see [bottom-line](../bottom-line/SKILL.md). Sections: `untriaged`, `needsReview`, `quickGlance`, `waitingOnAuthor`; only the
 reviewer moves PRs to Done):
 
 ```reviewbuddy-classification
-{"section": "needsReview", "tag": "Schema or API endpoints", "recommendation": "reviewCarefully", "reason": "Adds a column and an endpoint; the backfill needs a careful read.", "summary": "One to three sentences on what the PR does."}
+{"section": "needsReview", "tag": "Schema or API endpoints", "recommendation": "needsReview", "reason": "Adds a column and an endpoint; the backfill needs a careful read.", "summary": "One to three sentences on what the PR does."}
 ```
 
 Questions for the implementer (optional; only when you have concrete questions you would ask the

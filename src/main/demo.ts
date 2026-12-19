@@ -85,7 +85,7 @@ const DEMO_PRS: DemoPr[] = [
           JSON.stringify({
             section: "needsReview",
             tag: "Schema or API endpoints",
-            recommendation: "reviewCarefully",
+            recommendation: "needsReview",
             reason: "Adds a DB column and a new REST action; the backfill needs a careful read.",
             summary: "",
           }),

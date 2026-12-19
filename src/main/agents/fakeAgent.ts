@@ -52,7 +52,7 @@ function cannedReply(prKey: string, prompt: string): string {
         section: "quickGlance",
         tag: "Mechanical",
         recommendation: "quickGlance",
-        reason: "Was Review carefully: small corrections implement your feedback; one thread needs a check.",
+        reason: "Was Needs review: small corrections implement your feedback; one thread needs a check.",
         summary: "",
       }),
       "```",
@@ -86,7 +86,7 @@ function cannedReply(prKey: string, prompt: string): string {
       JSON.stringify({
         section: "needsReview",
         tag: "Schema or API endpoints",
-        recommendation: "reviewCarefully",
+        recommendation: "needsReview",
         reason: "Adds a DB column and a new REST action; the backfill needs a careful read.",
         summary:
           "Adds order status tracking: one migration, one new REST action, and a service-layer state machine.",

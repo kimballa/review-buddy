@@ -15,7 +15,7 @@ Pick exactly one `recommendation`:
 
 - `approve`: nothing left that needs the reviewer's judgment; they can approve as is.
 - `quickGlance`: a short glance is enough, for example a few small corrections or one open question.
-- `reviewCarefully`: the PR needs a careful read.
+- `needsReview`: the PR needs a careful read.
 - `reject`: the PR is clearly flawed and should not go forward as it is.
 
 Rules:
@@ -27,5 +27,5 @@ Rules:
   overall, so never phrase it as "this patch looks fine" unless the whole PR does.
 - `reason` is one or two sentences naming what still needs the reviewer, or why nothing does.
 - Keep `section` consistent: `approve` and `quickGlance` belong in the `quickGlance` section,
-  `reviewCarefully` and `reject` in `needsReview`, unless the PR is blocked on the author
+  `needsReview` and `reject` in the `needsReview` section, unless the PR is blocked on the author
   (`waitingOnAuthor`).
