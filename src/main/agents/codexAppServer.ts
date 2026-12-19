@@ -29,6 +29,15 @@ function fields(value: unknown): RecordValue {
   return value && typeof value === "object" ? (value as RecordValue) : {};
 }
 
+class AppServerError extends Error {
+  constructor(
+    message: string,
+    readonly code: unknown,
+  ) {
+    super(message);
+  }
+}
+
 const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
   pendingInit: "Running",
   started: "Running",
@@ -114,7 +123,7 @@ export class CodexAppServer {
     const result = fields(
       await (threadId
         ? this.request("thread/resume", { ...params, threadId, excludeTurns: true })
-        : this.request("thread/start", { ...params, projectId: await this.reviewBuddyProject() })),
+        : this.startThread(params)),
     );
     const id = fields(result.thread).id;
     if (typeof id !== "string") throw new Error("Codex App Server did not return a thread ID.");
@@ -150,6 +159,25 @@ export class CodexAppServer {
       return { text, threadId: id };
     } finally {
       this.turns.delete(id);
+    }
+  }
+
+  private async startThread(params: RecordValue): Promise<unknown> {
+    const projectId = await this.reviewBuddyProject();
+    try {
+      return await this.request("thread/start", { ...params, projectId });
+    } catch (error: unknown) {
+      // Codex checks for the project before creating the thread, so this rejection is safe to retry.
+      if (
+        !projectId ||
+        !(error instanceof AppServerError) ||
+        error.code !== -32600 ||
+        error.message !== `project not found: ${projectId}`
+      ) {
+        throw error;
+      }
+      this.projectId = Promise.resolve(undefined);
+      return this.request("thread/start", params);
     }
   }
 
@@ -231,8 +259,10 @@ export class CodexAppServer {
     if (!request) return;
     this.pending.delete(message.id);
     if (message.error) {
-      const { message: reason } = fields(message.error);
-      request.reject(new Error(typeof reason === "string" ? reason : "Codex App Server request failed."));
+      const { message: reason, code } = fields(message.error);
+      request.reject(
+        new AppServerError(typeof reason === "string" ? reason : "Codex App Server request failed.", code),
+      );
     } else {
       request.resolve(message.result);
     }

@@ -6,6 +6,60 @@ import { CodexAgent } from "../src/main/agents/codexAgent";
 import type { NativeReviewerEvent } from "../src/main/agents/agent";
 import { parseConfig } from "../src/main/config";
 
+it("starts new reviews without a project after the cached Codex project is deleted", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-app-server-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const { createInterface } = require("node:readline");
+    const assert = require("node:assert/strict");
+    const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+    let starts = 0;
+    let created = false;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialize") send({ id, result: {} });
+      if (method === "project/create") {
+        assert.equal(created, false);
+        created = true;
+        send({ id, result: { project: { id: "rb-project" } } });
+      }
+      if (method === "project/read") {
+        send({ id, result: { project: { roots: [{ path: ${JSON.stringify(cwd)} }] } } });
+      }
+      if (method === "thread/start") {
+        starts++;
+        assert.equal(params.projectId, starts <= 3 ? "rb-project" : undefined);
+        assert.equal(params.cwd, ${JSON.stringify(cwd)});
+        assert.equal(params.sandbox, "read-only");
+        if (starts === 2 || starts === 3) {
+          const message = starts === 2 ? "invalid model" : "project not found: rb-project";
+          send({ id, error: { code: -32600, message } });
+          return;
+        }
+        send({ id, result: { thread: { id: "thread-" + starts } } });
+      }
+      if (method === "turn/start") {
+        const turn = { id: "turn", status: "completed" };
+        send({ id, result: { turn } });
+        send({ method: "turn/completed", params: { threadId: params.threadId, turn } });
+      }
+    });
+  `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  const conversation = { prKey: "o/r#7", threadId: "", history: [] };
+  try {
+    await expect(agent.runTurn(conversation, "Review")).resolves.toMatchObject({ threadId: "thread-1" });
+    await expect(agent.runTurn(conversation, "Review")).rejects.toThrow("invalid model");
+    await expect(agent.runTurn(conversation, "Review")).resolves.toMatchObject({ threadId: "thread-4" });
+    await expect(agent.runTurn(conversation, "Review")).resolves.toMatchObject({ threadId: "thread-5" });
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as const)(
   "observes native child activity announced by %s",
   async (announcement) => {
