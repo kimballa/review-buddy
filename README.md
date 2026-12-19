@@ -109,7 +109,7 @@ The Codex agent uses App Server from your installed Codex CLI. ReviewBuddy looks
    to date; check it with `codex --version`.
 2. Run `codex login` once (check with `codex login status`).
 3. Keep `[agent] kind = "codex"` (the default).
-4. Optionally set `working_directory` to a dedicated checkout of the repo you review.
+4. Optionally set `working_directory` under `[repos."owner/repo"]` to a dedicated checkout of that repo.
 
 If ReviewBuddy cannot find `codex`, each agent turn fails with a note in the conversation saying
 so; install it or set `[tools] codex_path` (find it with `which codex`) and restart ReviewBuddy.

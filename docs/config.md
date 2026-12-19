@@ -17,7 +17,6 @@ Preferences live in `$XDG_CONFIG_HOME/ReviewBuddy/config.toml` (default
 | `[window] x`, `y` | unset | Normal window screen position in pixels, saved when you move the window |
 | `[window] maximized` | `false` | Whether the window was last left maximized |
 | `[agent] kind` | `"codex"` | `codex` or `fake` |
-| `[agent] working_directory` | `""` | Local checkout for the agent; enables the "reimplements something existing" check |
 | `[agent] sandbox_mode` | `"read-only"` | Codex sandbox: `read-only`, `workspace-write`, or `danger-full-access` |
 | `[agent] network_access` | `false` | Opt-in network for agent commands such as `gh` (needs `workspace-write`) |
 | `[agent] github_token` | `""` | If set, passed to Codex as `GH_TOKEN`; use a read-only fine-grained token |
@@ -29,15 +28,17 @@ Set the `[tools]` paths only if ReviewBuddy cannot find `gh` or `codex`, or you 
 ReviewBuddy after changing them. An invalid path shows up in the GitHub banner (for `gh_path`) or
 as a failed agent turn (for `codex_path`).
 
-## Personal code paths
+## Repository settings
 
 Set paths you own or care about under the corresponding repository. ReviewBuddy uses them in that
 repository's triage prompts. Approved path proposals update the repository that originated the
-proposal.
+proposal. Set `working_directory` to a local checkout the agent can inspect when it checks for
+existing implementations.
 
 ```toml
 [repos."owner/repo"]
 personal_code_paths = ["src/orders/"]
+working_directory = "/path/to/repo"
 ```
 
 Older top-level paths carry over to `default_repo` when that repository has no path list. If

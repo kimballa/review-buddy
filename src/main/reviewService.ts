@@ -939,13 +939,15 @@ export class ReviewService {
   }
 
   private async promptContext(pr: TrackedPr): Promise<PromptContext> {
+    const reviewer = (await this.reviewerLogin()) || "the reviewer";
+    const repo = this.config.repositories[pr.repo.toLowerCase()];
     return {
-      reviewer: (await this.reviewerLogin()) || "the reviewer",
+      reviewer,
       prKey: pr.key,
       prUrl: pr.url,
       title: pr.title,
-      personalCodePaths: this.config.personalCodePathsByRepo[pr.repo.toLowerCase()] ?? [],
-      workingDirectory: this.config.agent.workingDirectory,
+      personalCodePaths: repo?.personalCodePaths ?? [],
+      workingDirectory: repo?.workingDirectory ?? "",
       networkAccess: this.config.agent.networkAccess,
     };
   }

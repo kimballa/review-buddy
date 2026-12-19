@@ -47,7 +47,7 @@ describe("config TOML", () => {
     expect(config.showDone).toBe(true);
     expect(parseConfig('cursor = "invalid"').cursor).toBe("bar");
     expect(config.pollIntervalSeconds).toBe(15);
-    expect(config.personalCodePathsByRepo).toEqual({ "o/r": ["a/"] });
+    expect(config.repositories).toEqual({ "o/r": { personalCodePaths: ["a/"], workingDirectory: "" } });
     expect(config.agent.kind).toBe("fake");
     expect(config.agent.sandboxMode).toBe("read-only");
     expect(config.agent.networkAccess).toBe(false);
@@ -70,17 +70,26 @@ describe("config TOML", () => {
   it("assigns legacy paths to the default repo and keeps unassigned paths for manual migration", () => {
     const legacy = 'personal_code_paths = ["legacy/"]\n';
     const scoped = parseConfig(legacy + 'default_repo = "O/R"\n');
-    expect(scoped.personalCodePathsByRepo).toEqual({ "o/r": ["legacy/"] });
+    expect(scoped.repositories["o/r"].personalCodePaths).toEqual(["legacy/"]);
     expect(renderConfig(scoped)).toContain('[repos."o/r"]\npersonal_code_paths =');
     expect(renderConfig(scoped).split("[window]")[0]).not.toContain("personal_code_paths");
     expect(
-      parseConfig(legacy + 'default_repo = "o/r"\n[repos."o/r"]\npersonal_code_paths = []')
-        .personalCodePathsByRepo,
-    ).toEqual({ "o/r": [] });
+      parseConfig(legacy + 'default_repo = "o/r"\n[repos."o/r"]\npersonal_code_paths = []').repositories[
+        "o/r"
+      ].personalCodePaths,
+    ).toEqual([]);
 
     const unassigned = parseConfig(legacy);
-    expect(unassigned.personalCodePathsByRepo).toEqual({});
+    expect(unassigned.repositories).toEqual({});
     expect(parseConfig(renderConfig(unassigned)).unassignedPersonalCodePaths).toEqual(["legacy/"]);
+  });
+
+  it("loads a checkout configured without personal code paths", () => {
+    const config = parseConfig('[repos."O/R"]\nworking_directory = "/repo/checkout"');
+    expect(config.repositories).toEqual({
+      "o/r": { personalCodePaths: [], workingDirectory: "/repo/checkout" },
+    });
+    expect(parseConfig(renderConfig(config))).toEqual(config);
   });
 
   it("round-trips through renderConfig", () => {
@@ -120,12 +129,16 @@ describe("ConfigFile.update", () => {
       file.load();
       writeFileSync(
         path,
-        renderConfig({ ...defaultConfig(), defaultRepo: "o/r", personalCodePathsByRepo: { "o/r": ["a/"] } }),
+        renderConfig({
+          ...defaultConfig(),
+          defaultRepo: "o/r",
+          repositories: { "o/r": { personalCodePaths: ["a/"], workingDirectory: "" } },
+        }),
       );
       const next: AppConfig = file.update((fresh) => ({ ...fresh, theme: "dark" }));
       expect(next).toMatchObject({
         defaultRepo: "o/r",
-        personalCodePathsByRepo: { "o/r": ["a/"] },
+        repositories: { "o/r": { personalCodePaths: ["a/"], workingDirectory: "" } },
         theme: "dark",
       });
       expect(parseConfig(readFileSync(path, "utf8"))).toEqual(next);
@@ -154,6 +167,7 @@ github_token = "saved-token"
 
 [repos."o/r"]
 personal_code_paths = ["src/"]
+working_directory = "/remove/checkout"
 
 [[repos."o/r".review_agents]]
 name = "Docs"
@@ -165,21 +179,27 @@ instruction = "Review the docs."
   expect(JSON.stringify(view)).not.toContain("saved-token");
   const edited = applySettings(config, {
     prefersReducedMotion: true,
-    repositories: { "o/r": null, "new/empty": [] },
+    repositories: {
+      "o/r": null,
+      "new/empty": { personalCodePaths: [], workingDirectory: " /new/checkout " },
+    },
   });
   const saved = parseConfig(renderConfig(edited));
   expect(saved).toMatchObject({
     reviewerLogin: "manual",
     prefersReducedMotion: true,
     agent: { githubToken: "saved-token" },
-    personalCodePathsByRepo: { "new/empty": [] },
+    repositories: { "new/empty": { personalCodePaths: [], workingDirectory: "/new/checkout" } },
     reviewAgents: config.reviewAgents,
     showDone: false,
   });
-  expect(saved.personalCodePathsByRepo).not.toHaveProperty(["o/r"]);
+  expect(saved.repositories).not.toHaveProperty(["o/r"]);
   expect(applySettings(saved, { githubToken: "" }).agent.githubToken).toBe("");
   expect(() => applySettings(saved, { pollIntervalSeconds: 3 })).toThrow("poll interval");
   expect(() => applySettings(saved, { repositories: { invalid: [] } })).toThrow("owner/repo");
+  expect(() =>
+    applySettings(saved, { repositories: { "o/r": { personalCodePaths: [], workingDirectory: 1 } } }),
+  ).toThrow("Working directory must be text");
 });
 
 it("keeps config files private and omits TOML values from parse errors", () => {

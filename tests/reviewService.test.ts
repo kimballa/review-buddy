@@ -583,24 +583,29 @@ describe("ReviewService", () => {
     }
   });
 
-  it("uses the PR repository's paths and applies path proposals to that same repository", async () => {
+  it("uses the PR repository's paths and checkout and applies path proposals to that repository", async () => {
     const store = await Store.open(":memory:");
     const configFile = new ConfigFile(join(dir, "config.toml"));
     const service = makeService(store);
-    const paths = { "o/r": ["default/"], "other/repo": ["focused/"] };
-    configFile.save({ ...service.currentConfig, personalCodePathsByRepo: paths });
-    service.currentConfig.personalCodePathsByRepo = paths;
+    const repositories = {
+      "o/r": { personalCodePaths: ["default/"], workingDirectory: "/default/checkout" },
+      "other/repo": { personalCodePaths: ["focused/"], workingDirectory: "/focused/checkout" },
+    };
+    configFile.save({ ...service.currentConfig, repositories });
+    service.currentConfig.repositories = repositories;
     const key = "other/repo#7";
 
     expect(await service.addPr(key)).toEqual({ ok: true, key });
     await service.turns.whenIdle(key);
     expect(agent.prompts[0]).toContain("- focused/");
     expect(agent.prompts[0]).not.toContain("- default/");
+    expect(agent.prompts[0]).toContain("/focused/checkout");
+    expect(agent.prompts[0]).not.toContain("/default/checkout");
     const proposal = store.addProposal(key, "personal_code_paths", ["updated/"], "Focus changed.");
     expect(service.decideProposal(proposal.id, true)).toEqual({ ok: true });
-    expect(configFile.load().personalCodePathsByRepo).toEqual({
-      "o/r": ["default/"],
-      "other/repo": ["updated/"],
+    expect(configFile.load().repositories).toEqual({
+      ...repositories,
+      "other/repo": { ...repositories["other/repo"], personalCodePaths: ["updated/"] },
     });
 
     service.sendMessage(key, "Summarize the PR");

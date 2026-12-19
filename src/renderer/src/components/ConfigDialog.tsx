@@ -1,20 +1,39 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactElement, ReactNode } from "react";
 import { REPO_PATTERN } from "../../../shared/prInput";
-import type { SettingsChanges, SettingsFields, SettingsResult, SettingsView } from "../../../shared/settings";
+import type {
+  RepositorySettings,
+  SettingsChanges,
+  SettingsFields,
+  SettingsResult,
+  SettingsView,
+} from "../../../shared/settings";
 
 function Section({
   name,
   children,
   open,
+  independent,
 }: {
   name: string;
   children: ReactNode;
   open?: boolean;
+  independent?: boolean;
 }): ReactElement {
   return (
-    <details name="config-section" open={open}>
-      <summary>{name}</summary>
+    <details name={independent ? undefined : "config-section"} open={open}>
+      <summary>
+        <svg className="config-chevron" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+          <path
+            d="m6 3 5 5-5 5"
+            fill="none"
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+        {name}
+      </summary>
       <div className="config-fields">{children}</div>
     </details>
   );
@@ -45,20 +64,13 @@ function ConfigFields({
   }
 
   function textInput(
-    key:
-      | "defaultRepo"
-      | "reviewerLogin"
-      | "model"
-      | "reasoningEffort"
-      | "workingDirectory"
-      | "ghPath"
-      | "codexPath",
+    key: "defaultRepo" | "reviewerLogin" | "model" | "reasoningEffort" | "ghPath" | "codexPath",
     label: string,
     placeholder: string,
-    list?: string,
+    { list, wide }: { list?: string; wide?: boolean } = {},
   ): ReactElement {
     return (
-      <label>
+      <label className={wide ? "config-wide" : undefined}>
         {label}
         <input
           value={current[key]}
@@ -70,10 +82,11 @@ function ConfigFields({
     );
   }
 
-  function changeRepo(repo: string, paths: string[] | null): void {
+  function changeRepo(repo: string, settingsForRepo: RepositorySettings | null): void {
     const edits = { ...changes.repositories };
-    if (JSON.stringify(paths) === JSON.stringify(settings.repositories[repo] ?? null)) delete edits[repo];
-    else edits[repo] = paths;
+    if (JSON.stringify(settingsForRepo) === JSON.stringify(settings.repositories[repo] ?? null))
+      delete edits[repo];
+    else edits[repo] = settingsForRepo;
     const next = { ...changes };
     if (Object.keys(edits).length) next.repositories = edits;
     else delete next.repositories;
@@ -89,7 +102,7 @@ function ConfigFields({
       setRepoError("That repository is already listed.");
       return;
     }
-    changeRepo(repoInput, []);
+    changeRepo(repoInput, { personalCodePaths: [], workingDirectory: "" });
     setNewRepo("");
     setRepoError("");
   }
@@ -142,7 +155,7 @@ function ConfigFields({
         </label>
       </Section>
       <Section name="GitHub">
-        {textInput("defaultRepo", "Default repository", "owner/repo", "config-known-repos")}
+        {textInput("defaultRepo", "Default repository", "owner/repo", { list: "config-known-repos" })}
         <label>
           Poll interval (seconds)
           <input
@@ -153,7 +166,7 @@ function ConfigFields({
             onChange={(event) => change("pollIntervalSeconds", event.target.valueAsNumber)}
           />
         </label>
-        {textInput("reviewerLogin", "Reviewer login", "Use signed-in GitHub account")}
+        {textInput("reviewerLogin", "Reviewer login", "Use signed-in GitHub account", { wide: true })}
         <div className="config-wide config-token">
           <label>
             GitHub token
@@ -196,7 +209,9 @@ function ConfigFields({
       </Section>
       <Section name="Agent">
         {textInput("model", "Model", "Codex default")}
-        {textInput("reasoningEffort", "Reasoning level", "Codex default", "config-reasoning-levels")}
+        {textInput("reasoningEffort", "Reasoning level", "Codex default", {
+          list: "config-reasoning-levels",
+        })}
         <datalist id="config-reasoning-levels">
           {["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map((level) => (
             <option key={level} value={level} />
@@ -213,7 +228,6 @@ function ConfigFields({
             <option value="danger-full-access">Full access</option>
           </select>
         </label>
-        {textInput("workingDirectory", "Working directory", "Path to a local checkout")}
         {current.sandboxMode === "workspace-write" ? (
           <label className="config-check">
             <input
@@ -235,41 +249,62 @@ function ConfigFields({
         </small>
       </Section>
       <Section name="Tools">
-        {textInput("ghPath", "gh path", "Find gh on PATH")}
-        {textInput("codexPath", "Codex path", "Find codex on PATH")}
+        {textInput("ghPath", "gh path", "Find gh on PATH", { wide: true })}
+        {textInput("codexPath", "Codex path", "Find codex on PATH", { wide: true })}
         <small className="config-wide">Tool paths apply after restart.</small>
       </Section>
       <Section name="Repositories">
         <div className="config-wide config-repos">
-          {Object.entries(repositories)
-            .sort(([a], [b]) => a.localeCompare(b))
-            .map(
-              ([repo, paths]) =>
-                paths && (
-                  <fieldset key={repo}>
-                    <legend>{repo}</legend>
-                    <label>
-                      Personal code paths
-                      <textarea
-                        rows={3}
-                        placeholder="One path per line"
-                        value={paths.join("\n")}
-                        onChange={(event) => changeRepo(repo, event.target.value.split("\n"))}
+          {Object.entries(repositories).map(
+            ([repo, repoSettings]) =>
+              repoSettings && (
+                <Section name={repo} key={repo} open independent>
+                  <label>
+                    Working directory
+                    <input
+                      placeholder="Path to a local checkout"
+                      value={repoSettings.workingDirectory}
+                      onChange={(event) =>
+                        changeRepo(repo, { ...repoSettings, workingDirectory: event.target.value })
+                      }
+                    />
+                  </label>
+                  <label>
+                    Personal code paths
+                    <textarea
+                      rows={3}
+                      placeholder="One path per line"
+                      value={repoSettings.personalCodePaths.join("\n")}
+                      onChange={(event) =>
+                        changeRepo(repo, {
+                          ...repoSettings,
+                          personalCodePaths: event.target.value.split("\n"),
+                        })
+                      }
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      repoInputRef.current?.focus();
+                      changeRepo(repo, null);
+                    }}
+                  >
+                    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                      <path
+                        d="M2.5 4h11M6 4V2.5h4V4m2 0-.5 9.5h-7L4 4m3 2.5v4.5m2-4.5v4.5"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
                       />
-                    </label>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => {
-                        repoInputRef.current?.focus();
-                        changeRepo(repo, null);
-                      }}
-                    >
-                      Remove {repo}
-                    </button>
-                  </fieldset>
-                ),
-            )}
+                    </svg>
+                    Remove {repo}
+                  </button>
+                </Section>
+              ),
+          )}
           <div className="config-add-repo">
             <label>
               Add a new repo
