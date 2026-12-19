@@ -194,14 +194,20 @@ export class CodexAppServer {
     const previous = this.routes.get(id);
     if (previous && !previous.child) return;
     const label = typeof name === "string" && name ? name : previous?.name;
+    const nameChanged = label !== previous?.name;
     const route = previous ?? { report: parent.report, child: true };
     route.name = label;
     this.routes.set(id, route);
     if (!previous) {
       // Subscribe to the running child without sending it a turn or changing its configuration.
-      void this.request("thread/resume", { threadId: id, excludeTurns: true }).catch(() => undefined);
+      void this.request("thread/resume", { threadId: id, excludeTurns: true })
+        .then((result) => {
+          const thread = fields(fields(result).thread);
+          if (thread.id === id) this.childThread(thread, parentId);
+        })
+        .catch(() => undefined);
     }
-    if (!previous || NATIVE_STATUS[String(status)] || typeof text === "string") {
+    if (!previous || nameChanged || NATIVE_STATUS[String(status)] || typeof text === "string") {
       this.reportChild(route, {
         threadId: id,
         name: label,
@@ -228,16 +234,18 @@ export class CodexAppServer {
     }
   }
 
+  private childThread(thread: RecordValue, knownParentId?: string): void {
+    const source = fields(fields(fields(thread.source).subAgent).thread_spawn);
+    const parent = knownParentId ?? thread.parentThreadId ?? source.parent_thread_id;
+    if (typeof parent !== "string" || typeof thread.id !== "string") return;
+    const previous = this.routes.get(thread.id);
+    const name = thread.agentNickname ?? source.agent_nickname ?? previous?.name ?? thread.name;
+    this.childAgent(parent, thread.id, previous ? undefined : "started", name);
+  }
+
   private notification(method: string, params: RecordValue): void {
     if (method === "thread/started") {
-      const thread = fields(params.thread);
-      const source = fields(fields(fields(thread.source).subAgent).thread_spawn);
-      const parent = thread.parentThreadId ?? source.parent_thread_id;
-      if (typeof parent === "string") {
-        const name = thread.agentNickname ?? source.agent_nickname ?? thread.name;
-        const status = typeof thread.id === "string" && this.routes.has(thread.id) ? undefined : "started";
-        this.childAgent(parent, thread.id, status, name);
-      }
+      this.childThread(fields(params.thread));
       return;
     }
     const id = params.threadId;
@@ -272,7 +280,10 @@ export class CodexAppServer {
       );
     }
     if ((method === "item/started" || method === "item/completed") && item.type === "subAgentActivity") {
-      this.childAgent(id, item.agentThreadId, item.kind, item.agentPath);
+      if (typeof item.agentThreadId === "string") {
+        const path = this.routes.get(item.agentThreadId)?.name ? undefined : item.agentPath;
+        this.childAgent(id, item.agentThreadId, item.kind, path);
+      }
     }
     if (method === "item/completed" && item.type === "agentMessage" && typeof item.text === "string") {
       if (turn && typeof params.turnId === "string" && (!turn.id || params.turnId === turn.id)) {

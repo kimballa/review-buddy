@@ -981,11 +981,17 @@ export class ReviewService {
     const { store, onChange } = this.deps;
     const nativeThreadId = event.threadId;
     const prior = this.messages(key).filter((message) => message.nativeThreadId === nativeThreadId);
+    const previous = prior.find(({ reviewer }) => reviewer)?.reviewer;
     const reviewer =
-      prior.find(({ reviewer }) => reviewer)?.reviewer ??
-      `Codex · ${event.name || "Subagent"} · ${nativeThreadId.slice(-6)}`;
+      !event.name && previous
+        ? previous
+        : `Codex · ${event.name || "Subagent"} · ${nativeThreadId.slice(-6)}`;
     let changed = false;
     store.transaction(() => {
+      if (previous && previous !== reviewer) {
+        store.renameNativeReviewer(key, nativeThreadId, reviewer);
+        changed = true;
+      }
       if (!prior.length) {
         store.addMessage(key, "activity", "Launching " + reviewer + "...", {
           launch: reviewer,

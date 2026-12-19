@@ -406,6 +406,19 @@ export class Store {
     );
   }
 
+  /** Updates a native reviewer's label across its existing activity and replies. */
+  renameNativeReviewer(prKey: string, nativeThreadId: string, label: string): void {
+    this.db
+      .prepare(
+        `UPDATE messages
+         SET body = CASE WHEN launch IS NOT NULL THEN ? ELSE body END,
+             launch = CASE WHEN launch IS NOT NULL THEN ? ELSE NULL END,
+             reviewer = CASE WHEN reviewer IS NOT NULL THEN ? ELSE NULL END
+         WHERE pr_key = ? AND native_thread_id = ?`,
+      )
+      .run("Launching " + label + "...", label, label, prKey, nativeThreadId);
+  }
+
   /** Advances a reviewer request only if it is still in the expected state. */
   changeReviewerRequest(
     prKey: string,

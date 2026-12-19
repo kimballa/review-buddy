@@ -50,6 +50,10 @@ function timeOf(iso: string): string {
   });
 }
 
+function reviewerKey(label: string, nativeThreadId?: string): string {
+  return nativeThreadId ? `native:${nativeThreadId}` : `reviewer:${label}`;
+}
+
 function MessageView({
   message,
   agentName,
@@ -63,7 +67,7 @@ function MessageView({
   agentName: string;
   fileIndex: PrFileIndex | null;
   queued: boolean;
-  select: (name: string) => void;
+  select: (id: string) => void;
   onPostQuestions: (markdown: string) => void;
   skills: ReadonlySet<string>;
 }): ReactElement {
@@ -82,7 +86,7 @@ function MessageView({
                 href="#conversation"
                 onClick={(e) => {
                   e.preventDefault();
-                  select(launch);
+                  select(reviewerKey(launch, message.nativeThreadId));
                 }}
               >
                 {launch}
@@ -155,19 +159,23 @@ export function ConversationPane({
   setDraft,
   onPostQuestions,
 }: ConversationPaneProps): ReactElement {
-  const [choice, setChoice] = useState({ key: pr.key, name: "" });
-  const reviewers = [
-    ...new Set(allMessages?.flatMap((message) => (message.reviewer ? [message.reviewer] : []))),
-  ];
-  const nativeStatuses = new Map(
-    allMessages?.flatMap(({ nativeThreadId, role, reviewer, body }) =>
-      nativeThreadId && role === "activity" && reviewer ? [[reviewer, body] as const] : [],
-    ),
+  const [choice, setChoice] = useState({ key: pr.key, id: "" });
+  const reviewers = new Map<string, string>();
+  const nativeStatuses = new Map<string, string>();
+  for (const { reviewer, nativeThreadId, role, body } of allMessages ?? []) {
+    if (!reviewer) continue;
+    const id = reviewerKey(reviewer, nativeThreadId);
+    reviewers.set(id, reviewer);
+    if (nativeThreadId && role === "activity") nativeStatuses.set(id, body);
+  }
+  const reviewerId = choice.key === pr.key && reviewers.has(choice.id) ? choice.id : "";
+  const reviewer = reviewers.get(reviewerId) ?? "";
+  const messages = allMessages?.filter(
+    (message) =>
+      (message.reviewer ? reviewerKey(message.reviewer, message.nativeThreadId) : "") === reviewerId,
   );
-  const reviewer = choice.key === pr.key && reviewers.includes(choice.name) ? choice.name : "";
-  const messages = allMessages?.filter((message) => (message.reviewer ?? "") === reviewer);
-  function select(name: string): void {
-    setChoice({ key: pr.key, name });
+  function select(id: string): void {
+    setChoice({ key: pr.key, id });
   }
   // Refetched when the conversation grows so a skill added since the last message still links.
   const skills: ReadonlySet<string> = useSkillNames(allMessages?.length);
@@ -282,10 +290,13 @@ export function ConversationPane({
               className="popup"
               onClick={(e) => e.currentTarget.hidePopover()}
             >
-              {["", ...reviewers].map((name) => (
-                <button key={name} aria-pressed={name === reviewer} onClick={() => select(name)}>
-                  {name || "ReviewBuddy (main)"}
-                  {nativeStatuses.has(name) && ` · ${nativeStatuses.get(name)}`}
+              <button aria-pressed={!reviewerId} onClick={() => select("")}>
+                ReviewBuddy (main)
+              </button>
+              {[...reviewers].map(([id, name]) => (
+                <button key={id} aria-pressed={id === reviewerId} onClick={() => select(id)}>
+                  {name}
+                  {nativeStatuses.has(id) && ` · ${nativeStatuses.get(id)}`}
                 </button>
               ))}
             </div>

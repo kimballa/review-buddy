@@ -31,7 +31,14 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
       if (method === "thread/resume") {
         const threadId = params.threadId;
         assert(threadId === "child" || announcement === "disconnect" && threadId === "unfinished");
-        send({ id, result: { thread: { id: threadId } } });
+        send({ id, result: { thread: { id: threadId, agentNickname: announcement === "newThreadId" ? "Docs" : null } } });
+        if (announcement === "receiverThreadId") {
+          event("thread/started", { thread: { id: "child", parentThreadId: "parent", agentNickname: "Docs" } });
+          event("item/completed", {
+            threadId: "parent",
+            item: { type: "subAgentActivity", agentThreadId: "child", agentPath: "reviewer/path", kind: "interacted" },
+          });
+        }
         if (threadId === "unfinished") {
           event("thread/status/changed", { threadId, status: { type: "active" } });
           process.exitCode = 0;
@@ -95,7 +102,16 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
         await expect(turn).resolves.toEqual({ threadId: "parent", text: "Main reply" });
       }
       agent.close();
-      expect(events.filter(({ threadId }) => threadId === "child")).toEqual([
+      const childEvents = events.filter(({ threadId }) => threadId === "child");
+      const announcedWithoutName = announcement === "newThreadId" || announcement === "receiverThreadId";
+      if (announcedWithoutName) {
+        expect(childEvents.filter(({ name }) => name)).toEqual([
+          { threadId: "child", name: "Docs", status: undefined, text: undefined },
+        ]);
+      }
+      expect(
+        childEvents.filter(({ name, status, text }, index) => index === 0 || !name || status || text),
+      ).toEqual([
         {
           threadId: "child",
           name: announcement === "thread/started" || announcement === "disconnect" ? "Docs" : undefined,

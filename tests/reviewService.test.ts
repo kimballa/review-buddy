@@ -373,9 +373,13 @@ describe("ReviewService", () => {
     const service = makeService(store);
     const run = agent.runTurn.bind(agent);
     agent.runTurn = async (context, prompt) => {
-      context.onNativeReviewer?.({ threadId: "child-thread", name: "Safety", status: "Running" });
+      context.onNativeReviewer?.({ threadId: "child-thread", status: "Running" });
+      expect(
+        service.messages(context.prKey).some(({ launch }) => launch === "Codex · Subagent · thread"),
+      ).toBe(true);
       context.onNativeReviewer?.({ threadId: "child-thread", status: "Running" });
       context.onNativeReviewer?.({ threadId: "child-thread", text: "Child review", status: "Complete" });
+      context.onNativeReviewer?.({ threadId: "child-thread", name: "Safety" });
       context.onNativeReviewer?.({ threadId: "stopped-child", status: "Running" });
       context.onNativeReviewer?.({ threadId: "stopped-child", status: "Interrupted" });
       return run(context, prompt);
@@ -392,11 +396,16 @@ describe("ReviewService", () => {
       ["activity", "Complete"],
       ["agent", "Child review"],
     ]);
-    expect(native.at(-1)?.reviewer).toBe(native[0].launch);
+    expect(native.slice(1).map(({ reviewer }) => reviewer)).toEqual(Array(3).fill("Codex · Safety · thread"));
     store.close();
 
     const reopened = await Store.open(path);
     try {
+      expect(
+        reopened
+          .listMessages("o/r#7")
+          .find(({ nativeThreadId, launch }) => nativeThreadId === "child-thread" && launch)?.launch,
+      ).toBe("Codex · Safety · thread");
       const interrupted = reopened
         .listMessages("o/r#7")
         .findLast(
