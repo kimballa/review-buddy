@@ -1,9 +1,10 @@
 // Right-pane view of one PR: header with summary, the agent conversation and activity feed, and a composer.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ReactElement } from "react";
+import type { KeyboardEvent, ReactElement } from "react";
+import ReactMarkdown from "react-markdown";
 import { isPolledSection } from "../../../shared/sections";
-import { SECTION_TITLES } from "../../../shared/types";
+import { SECTION_TITLES, reviewerConversationId } from "../../../shared/types";
 import type { AgentActivity, ConversationMessage, TrackedPr } from "../../../shared/types";
 import { ciIndicator } from "../../../shared/ciStatus";
 import type { PrFileIndex } from "../../../shared/codeRefs";
@@ -50,10 +51,6 @@ function timeOf(iso: string): string {
   });
 }
 
-function reviewerKey(label: string, nativeThreadId?: string): string {
-  return nativeThreadId ? `native:${nativeThreadId}` : `reviewer:${label}`;
-}
-
 function MessageView({
   message,
   agentName,
@@ -86,7 +83,7 @@ function MessageView({
                 href="#conversation"
                 onClick={(e) => {
                   e.preventDefault();
-                  select(reviewerKey(launch, message.nativeThreadId));
+                  select(reviewerConversationId(launch, message.nativeThreadId));
                 }}
               >
                 {launch}
@@ -164,7 +161,7 @@ export function ConversationPane({
   const nativeStatuses = new Map<string, string>();
   for (const { reviewer, nativeThreadId, role, body } of allMessages ?? []) {
     if (!reviewer) continue;
-    const id = reviewerKey(reviewer, nativeThreadId);
+    const id = reviewerConversationId(reviewer, nativeThreadId);
     reviewers.set(id, reviewer);
     if (nativeThreadId && role === "activity") nativeStatuses.set(id, body);
   }
@@ -172,8 +169,20 @@ export function ConversationPane({
   const reviewer = reviewers.get(reviewerId) ?? "";
   const messages = allMessages?.filter(
     (message) =>
-      (message.reviewer ? reviewerKey(message.reviewer, message.nativeThreadId) : "") === reviewerId,
+      (message.reviewer ? reviewerConversationId(message.reviewer, message.nativeThreadId) : "") ===
+      reviewerId,
   );
+  const entries: Array<{ message: ConversationMessage; reasoning?: string[] }> = [];
+  for (const message of messages ?? []) {
+    if (message.role === "reasoning") {
+      const previous = entries.at(-1)?.reasoning;
+      if (previous) previous.push(message.body);
+      else entries.push({ message, reasoning: [message.body] });
+    } else {
+      entries.push({ message });
+    }
+  }
+  const running = reviewerId ? activity?.runningReviewers?.includes(reviewerId) : activity?.running;
   function select(id: string): void {
     setChoice({ key: pr.key, id });
   }
@@ -184,6 +193,8 @@ export function ConversationPane({
   const filesKey: string = `${pr.key}@${pr.headSha}`;
   const fileIndex: PrFileIndex | null = files.key === filesKey ? files.index : null;
   const threadRef = useRef<HTMLDivElement>(null);
+  const followThread = useRef(true);
+  const viewedThread = useRef("");
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const lastId: number = messages?.at(-1)?.id ?? 0;
 
@@ -200,18 +211,25 @@ export function ConversationPane({
   useLayoutEffect(() => {
     const thread: HTMLDivElement | null = threadRef.current;
     if (!thread) return;
+    const view = `${pr.key}:${reviewerId}`;
+    if (viewedThread.current !== view) {
+      viewedThread.current = view;
+      followThread.current = true;
+    }
+    if (!followThread.current) return;
     thread.scrollTop = thread.scrollHeight;
     if (!animatingAppend) return;
     // Keep the bottom pinned while the new message grows, so earlier ones slide up with it.
     const end: number = performance.now() + ENTER_FOLLOW_MS;
     let frame: number = 0;
     const follow = (): void => {
+      if (!followThread.current) return;
       thread.scrollTop = thread.scrollHeight;
       if (performance.now() < end) frame = requestAnimationFrame(follow);
     };
     frame = requestAnimationFrame(follow);
     return () => cancelAnimationFrame(frame);
-  }, [lastId, pr.key, animatingAppend, activity?.running]);
+  }, [lastId, pr.key, reviewerId, animatingAppend, running]);
 
   // Size the composer to its content; CSS caps it at 8 lines.
   useLayoutEffect(() => {
@@ -248,6 +266,35 @@ export function ConversationPane({
     );
   }
 
+  function typeInComposer(event: KeyboardEvent<HTMLElement>): void {
+    const box = composerRef.current;
+    if (
+      !box ||
+      box.disabled ||
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229 ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      [...event.key].length !== 1
+    )
+      return;
+    const target = event.target;
+    if (
+      !(target instanceof HTMLElement) ||
+      target.isContentEditable ||
+      target.closest("input, textarea, select")
+    )
+      return;
+    if (event.key === " " && (threadRef.current?.contains(target) || target.closest("button, summary, a")))
+      return;
+    event.preventDefault();
+    box.focus();
+    box.setRangeText(event.key, box.selectionStart, box.selectionEnd, "end");
+    setDraft(box.value);
+  }
+
   function send(): void {
     const text: string = draft.trim();
     if (!text || reviewer) return;
@@ -256,12 +303,13 @@ export function ConversationPane({
   }
 
   const queuedCount: number = activity?.queuedMessageIds.length ?? 0;
-  const status: string = activity?.running
-    ? `${agentName} is working${queuedCount > 0 ? ` · ${queuedCount} message(s) queued` : ""}${activity.pendingFollowUp ? " · follow-up pending" : ""}`
-    : "";
+  const queueStatus =
+    !reviewerId && activity
+      ? `${queuedCount > 0 ? ` · ${queuedCount} message(s) queued` : ""}${activity.pendingFollowUp ? " · follow-up pending" : ""}`
+      : "";
 
   return (
-    <section className="content" aria-label={`Conversation for ${pr.key}`}>
+    <section className="content" aria-label={`Conversation for ${pr.key}`} onKeyDown={typeInComposer}>
       <header className="pr-header">
         <h1>{pr.title}</h1>
         <div className="meta">
@@ -279,27 +327,6 @@ export function ConversationPane({
           )}
           <TagChips pr={pr} />
           <span className="actions">
-            <Tooltip content="Conversations">
-              <button className="btn" aria-label="Conversations" popoverTarget="conversations">
-                …
-              </button>
-            </Tooltip>
-            <div
-              popover="auto"
-              id="conversations"
-              className="popup"
-              onClick={(e) => e.currentTarget.hidePopover()}
-            >
-              <button aria-pressed={!reviewerId} onClick={() => select("")}>
-                ReviewBuddy (main)
-              </button>
-              {[...reviewers].map(([id, name]) => (
-                <button key={id} aria-pressed={id === reviewerId} onClick={() => select(id)}>
-                  {name}
-                  {nativeStatuses.has(id) && ` · ${nativeStatuses.get(id)}`}
-                </button>
-              ))}
-            </div>
             <Tooltip content={canSync ? "Poll GitHub now" : ""}>
               <button
                 className={`btn sync${syncing ? " busy" : ""}`}
@@ -324,6 +351,41 @@ export function ConversationPane({
               <span className="github-icon" aria-hidden="true" />
               GitHub
             </button>
+            <Tooltip content="Conversations">
+              <button
+                className="btn icon"
+                aria-label="Conversations"
+                popoverTarget="conversations"
+                disabled={reviewers.size === 0}
+              >
+                <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+                  <path
+                    d="M4 4h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-4 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm15 4h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2v3l-4-3h-4a2 2 0 0 1-2-2"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            </Tooltip>
+            <div
+              popover="auto"
+              id="conversations"
+              className="popup"
+              onClick={(e) => e.currentTarget.hidePopover()}
+            >
+              <button aria-pressed={!reviewerId} onClick={() => select("")}>
+                ReviewBuddy (main)
+              </button>
+              {[...reviewers].map(([id, name]) => (
+                <button key={id} aria-pressed={id === reviewerId} onClick={() => select(id)}>
+                  {name}
+                  {nativeStatuses.has(id) && ` · ${nativeStatuses.get(id)}`}
+                </button>
+              ))}
+            </div>
           </span>
         </div>
         {pr.summary && (
@@ -347,9 +409,32 @@ export function ConversationPane({
           / {reviewer}
         </div>
       )}
-      <div id="conversation" className="thread" ref={threadRef} aria-live="polite">
+      <div
+        id="conversation"
+        className="thread"
+        ref={threadRef}
+        tabIndex={0}
+        aria-live="polite"
+        onScroll={(event) => {
+          const thread = event.currentTarget;
+          followThread.current = thread.scrollHeight - thread.scrollTop - thread.clientHeight <= 24;
+        }}
+      >
         {messages?.length === 0 && <div className="msg activity">No activity yet.</div>}
-        {messages?.map((message) => {
+        {entries.map(({ message, reasoning }) => {
+          if (reasoning) {
+            return (
+              <details className="reasoning" key={message.id}>
+                <summary>Reasoning</summary>
+                <ReactMarkdown
+                  allowedElements={["p", "strong", "em", "ul", "ol", "li", "pre", "code", "br"]}
+                  unwrapDisallowed
+                >
+                  {reasoning.join("\n\n")}
+                </ReactMarkdown>
+              </details>
+            );
+          }
           const entering: boolean = message.id > appendedAfter && !settled.has(message.id);
           return (
             <div
@@ -375,9 +460,11 @@ export function ConversationPane({
             </div>
           );
         })}
-        {status && !reviewer && (
+        {running && (
           <div className="status">
-            <span className="thinking">{status}</span>
+            <span className="thinking">
+              {reviewer || agentName} is working{queueStatus}
+            </span>
           </div>
         )}
       </div>

@@ -1689,3 +1689,155 @@ body.resizing {
   background: var(--bg);
   border: 1px solid var(--border-strong);
 }
+
+.reasoning {
+  min-width: 0;
+  margin: 4px 0;
+  padding: 6px 10px;
+  border-inline-start: 2px solid var(--border-strong);
+  color: var(--text-dim);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.reasoning summary,
+.config-sections summary {
+  cursor: pointer;
+}
+
+.reasoning summary {
+  font-family: var(--font-mono);
+}
+
+.reasoning pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.reasoning p:last-child {
+  margin-bottom: 2px;
+}
+
+.config-dialog {
+  width: min(620px, 94vw);
+  max-height: 88vh;
+  color: var(--text);
+}
+
+.config-dialog::backdrop {
+  background: rgba(4, 3, 12, 0.55);
+  backdrop-filter: blur(3px);
+}
+
+.config-dialog form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(88vh - 42px);
+}
+
+.config-sections {
+  margin-top: 12px;
+  overflow: auto;
+}
+
+.config-sections details {
+  border-top: 1px solid var(--border);
+}
+
+.config-sections details:last-child {
+  border-bottom: 1px solid var(--border);
+}
+
+.config-sections summary {
+  padding: 11px 6px;
+  font-weight: 600;
+}
+
+.config-sections details[open] > summary {
+  color: var(--accent);
+}
+
+.config-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 12px;
+  padding: 4px 6px 14px;
+}
+
+.config-fields label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.config-fields select,
+.config-fields textarea {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+}
+
+.config-fields select {
+  height: 36px;
+}
+
+.config-fields textarea {
+  resize: vertical;
+}
+
+.config-fields small {
+  color: var(--text-dim);
+}
+
+.config-wide {
+  grid-column: 1 / -1;
+}
+
+.config-fields .config-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.config-fields .config-check input {
+  width: auto;
+  height: auto;
+}
+
+.config-token,
+.config-add-repo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.config-token label,
+.config-add-repo label {
+  flex: 1 1 200px;
+}
+
+.config-token small {
+  flex-basis: 100%;
+}
+
+.config-repos fieldset {
+  min-width: 0;
+  margin: 0 0 12px;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.config-repos fieldset .btn {
+  margin-top: 6px;
+}
+
+.config-edit-file {
+  margin-inline-end: auto;
+}

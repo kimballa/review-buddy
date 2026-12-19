@@ -4,7 +4,7 @@ import { templateFor } from "./skills";
 import { rollUpCi } from "../shared/ciStatus";
 import type { CheckContext } from "../shared/ciStatus";
 import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
-import type { CiResult, PrRef, PrState, SectionId } from "../shared/types";
+import type { CiResult, MessageRole, PrRef, PrState, SectionId } from "../shared/types";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
 import type { Store } from "./store";
 
@@ -24,7 +24,7 @@ interface DemoPr {
   unresolved: number;
   tag: string;
   summary: string;
-  messages: Array<{ role: "agent" | "user" | "activity"; body: string }>;
+  messages: Array<{ role: MessageRole; body: string }>;
 }
 
 function run(name: string, status: string, conclusion: string | null): CheckContext {
@@ -54,6 +54,10 @@ const DEMO_PRS: DemoPr[] = [
     messages: [
       { role: "activity", body: "Added to the queue (14 files, +612 −88)." },
       { role: "activity", body: "Handed to Codex: first look." },
+      {
+        role: "reasoning",
+        body: "**Checking the migration and transaction boundary**\n\nThe migration backfills existing orders. I’ll check whether the status change and ledger debit commit together.",
+      },
       {
         role: "agent",
         body: [

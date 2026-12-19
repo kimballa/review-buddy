@@ -7,7 +7,16 @@ vi.mock("../src/main/toolPaths", async (importOriginal) => ({
   resolveCodexPath: () => ({ ok: true, source: "sdk" }),
 }));
 
-const startThread = vi.hoisted(() => vi.fn(() => ({ run: async () => ({ finalResponse: "ok" }) })));
+const startThread = vi.hoisted(() =>
+  vi.fn(() => ({
+    runStreamed: async () => ({
+      events: (async function* () {
+        yield { type: "item.completed", item: { type: "reasoning", text: "Checking the diff." } };
+        yield { type: "item.completed", item: { type: "agent_message", text: "ok" } };
+      })(),
+    }),
+  })),
+);
 vi.mock("@openai/codex-sdk", () => ({
   Codex: class {
     startThread = startThread;
@@ -18,7 +27,10 @@ it("inherits each model setting independently without changing later main turns"
   const config = parseConfig('model = "main"\nreasoning = "medium"');
   const agent = new CodexAgent(config.agent, "runtime", process.execPath);
   const context = { prKey: "o/r#1", threadId: "", history: [] };
-  await agent.runTurn({ ...context, model: "other", reasoning: "" }, "review");
+  const onReasoning = vi.fn();
+  const reply = await agent.runTurn({ ...context, model: "other", reasoning: "", onReasoning }, "review");
+  expect(onReasoning).toHaveBeenCalledWith("Checking the diff.");
+  expect(reply.text).toBe("ok");
   await agent.runTurn({ ...context, model: "", reasoning: "high" }, "review");
   await agent.runTurn(context, "main");
   await new CodexAgent(parseConfig("").agent, "runtime", process.execPath).runTurn(context, "defaults");

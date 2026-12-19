@@ -2,7 +2,7 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { rollUpCi } from "../shared/ciStatus";
+import { isPullRequestWorkflow, rollUpCi } from "../shared/ciStatus";
 import type { CheckContext, CiRollup } from "../shared/ciStatus";
 import { classifyGhError, ghErrorDetail } from "../shared/ghAuth";
 import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
@@ -163,13 +163,19 @@ export type GhRunner = (args: string[]) => Promise<string>;
 
 const CHECK_CONTEXTS: string = `statusCheckRollup { contexts(first: 100) { nodes {
             __typename
-            ... on CheckRun { name status conclusion }
+            ... on CheckRun {
+              name status conclusion
+              checkSuite {
+                branch { prefix name repository { id } }
+                workflowRun { url event runNumber workflow { id } }
+              }
+            }
             ... on StatusContext { context state }
           } } }`;
 
 const PR_QUERY: string = `query($owner: String!, $name: String!, $number: Int!, $previousOid: GitObjectID, $hasPrevious: Boolean!) {
   repository(owner: $owner, name: $name) {
-    previous: object(oid: $previousOid) @include(if: $hasPrevious) { ... on Commit { ${CHECK_CONTEXTS} } }
+    previous: object(oid: $previousOid) @include(if: $hasPrevious) { ... on Commit { oid ${CHECK_CONTEXTS} } }
     pullRequest(number: $number) {
       title url state isDraft additions deletions changedFiles body
       author { login }
@@ -262,17 +268,68 @@ function clip(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max)}… (truncated)`;
 }
 
-function checkContexts(commit: Json): CheckContext[] {
-  return nodes(obj(commit.statusCheckRollup).contexts).map((node: Json): CheckContext =>
-    node.__typename === "StatusContext"
-      ? { kind: "StatusContext", name: text(node.context), state: text(node.state) }
-      : {
-          kind: "CheckRun",
-          name: text(node.name),
-          status: text(node.status),
-          conclusion: typeof node.conclusion === "string" ? node.conclusion : null,
+function checkNodes(commit: Json): Json[] {
+  return nodes(obj(commit.statusCheckRollup).contexts);
+}
+
+function workflowOf(
+  node: Json,
+): { workflowId: string; event: string; runNumber: number; url: string } | undefined {
+  const run = obj(obj(node.checkSuite).workflowRun);
+  const workflowId = text(obj(run.workflow).id);
+  const event = text(run.event);
+  const url = text(run.url);
+  if (!workflowId || !event || typeof run.runNumber !== "number") return undefined;
+  return { workflowId, event, url, runNumber: run.runNumber };
+}
+
+function workflowRef(repository: string, prefix: string, name: string): string {
+  return repository && prefix && name ? JSON.stringify([repository, prefix + name]) : "";
+}
+
+function checkRef(node: Json): string {
+  const branch = obj(obj(node.checkSuite).branch);
+  return workflowRef(text(obj(branch.repository).id), text(branch.prefix), text(branch.name));
+}
+
+function needsWorkflowPullRequests(commit: Json): boolean {
+  const candidates = new Map<string, { runs: Set<number>; hasCancellation: boolean }>();
+  for (const node of checkNodes(commit)) {
+    const run = workflowOf(node);
+    if (!run || !run.url || !isPullRequestWorkflow(run.event)) continue;
+    const key = JSON.stringify([run.workflowId, run.event, text(node.name)]);
+    const match = candidates.get(key) ?? { runs: new Set(), hasCancellation: false };
+    match.runs.add(run.runNumber);
+    match.hasCancellation ||= node.conclusion === "CANCELLED";
+    candidates.set(key, match);
+  }
+  return [...candidates.values()].some(({ runs, hasCancellation }) => runs.size > 1 && hasCancellation);
+}
+
+function checkContexts(commit: Json, workflowPullRequests: ReadonlyMap<string, number>): CheckContext[] {
+  return checkNodes(commit).map((node): CheckContext => {
+    if (node.__typename === "StatusContext") {
+      return { kind: "StatusContext", name: text(node.context), state: text(node.state) };
+    }
+    const run = workflowOf(node);
+    const ref = checkRef(node);
+    const pullRequestId = run && workflowPullRequests.get(run.url);
+    return {
+      kind: "CheckRun",
+      name: text(node.name),
+      status: text(node.status),
+      conclusion: typeof node.conclusion === "string" ? node.conclusion : null,
+      ...(run && {
+        workflowRun: {
+          workflowId: run.workflowId,
+          event: run.event,
+          runNumber: run.runNumber,
+          ref,
+          pullRequestId,
         },
-  );
+      }),
+    };
+  });
 }
 
 /**
@@ -280,10 +337,15 @@ function checkContexts(commit: Json): CheckContext[] {
  *
  * @param response Parsed JSON from `gh api graphql` with `PR_QUERY`.
  * @param reviewerLogin Login whose threads are counted (case-insensitive).
+ * @param workflowPullRequests Confirmed PR IDs keyed by workflow run URL.
  * @returns The snapshot.
  * @throws Error when the response has no pull request.
  */
-export function parsePrResponse(response: unknown, reviewerLogin: string): PrSnapshot {
+export function parsePrResponse(
+  response: unknown,
+  reviewerLogin: string,
+  workflowPullRequests: ReadonlyMap<string, number> = new Map(),
+): PrSnapshot {
   const repository: Json = obj(obj(obj(response).data).repository);
   const pr: Json = obj(repository.pullRequest);
   if (!pr.url) throw new Error("GitHub returned no pull request (check the number and your gh access).");
@@ -323,8 +385,10 @@ export function parsePrResponse(response: unknown, reviewerLogin: string): PrSna
     state,
     headSha: text(pr.headRefOid) || text(commit.oid),
     headAuthor: text(obj(commitAuthor.user).login) || text(commitAuthor.name),
-    ci: rollUpCi(checkContexts(commit)),
-    previousHeadCi: repository.previous ? rollUpCi(checkContexts(obj(repository.previous))) : null,
+    ci: rollUpCi(checkContexts(commit, workflowPullRequests)),
+    previousHeadCi: repository.previous
+      ? rollUpCi(checkContexts(obj(repository.previous), workflowPullRequests))
+      : null,
     reviewerThreads,
     reviewerThreadsUnresolved,
     commentCount: Number(obj(pr.comments).totalCount ?? 0) + reviewComments,
@@ -388,8 +452,47 @@ export class GhCliClient implements GitHubClient {
       `hasPrevious=${previousHeadSha ? "true" : "false"}`,
       ...(previousHeadSha ? ["-f", `previousOid=${previousHeadSha}`] : []),
     ]);
-    const login: string = reviewerLogin || (await this.viewerLogin());
-    return parsePrResponse(JSON.parse(stdout), login);
+    const response: unknown = JSON.parse(stdout);
+    const repository = obj(obj(obj(response).data).repository);
+    const pr = obj(repository.pullRequest);
+    const head = obj(nodes(pr.commits)[0]?.commit);
+    const previous = obj(repository.previous);
+    const headPullRequests = this.workflowPullRequests(ref.repo, head);
+    const [login, headLinks, previousLinks] = await Promise.all([
+      reviewerLogin || this.viewerLogin(),
+      headPullRequests,
+      head.oid === previous.oid ? headPullRequests : this.workflowPullRequests(ref.repo, previous),
+    ]);
+    return parsePrResponse(response, login, new Map([...headLinks, ...previousLinks]));
+  }
+
+  private async workflowPullRequests(repo: string, commit: Json): Promise<Map<string, number>> {
+    const pullRequests = new Map<string, number>();
+    const sha = text(commit.oid);
+    if (!sha || !needsWorkflowPullRequests(commit)) return pullRequests;
+    try {
+      const result = obj(
+        JSON.parse(
+          await this.run([
+            "api",
+            `repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`,
+          ]),
+        ),
+      );
+      for (const item of Array.isArray(result.workflow_runs) ? result.workflow_runs : []) {
+        const run = obj(item);
+        const url = text(run.html_url);
+        if (!url || !isPullRequestWorkflow(text(run.event))) continue;
+        // A branch or commit can match several PRs. Use only an explicit, single run association.
+        const links = run.pull_requests;
+        if (!Array.isArray(links) || links.length !== 1) continue;
+        const id = obj(links[0]).id;
+        if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) pullRequests.set(url, id);
+      }
+    } catch {
+      log.warn("gh", `could not resolve workflow pull requests for ${repo}`);
+    }
+    return pullRequests;
   }
 
   /** @inheritdoc */

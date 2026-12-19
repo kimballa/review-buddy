@@ -135,22 +135,35 @@ export class CodexAgent implements ReviewAgent {
         model: model || undefined,
         config: effort ? { model_reasoning_effort: effort } : undefined,
       };
-      return this.server.runTurn(conversation.threadId, options, input, outputSchema, (event) =>
-        conversation.onNativeReviewer?.(event),
+      return this.server.runTurn(
+        conversation.threadId,
+        options,
+        input,
+        outputSchema,
+        (event) => conversation.onNativeReviewer?.(event),
+        conversation.onReasoning,
       );
     }
     const codex = await this.client();
     const thread = conversation.threadId
       ? codex.resumeThread(conversation.threadId, this.threadOptions(conversation))
       : codex.startThread(this.threadOptions(conversation));
-    const turn = await thread.run(input, { outputSchema });
-    return { text: turn.finalResponse, threadId: thread.id ?? conversation.threadId };
+    const { events } = await thread.runStreamed(input, { outputSchema });
+    let text = "";
+    for await (const event of events) {
+      if (event.type === "turn.started") text = "";
+      if (event.type === "turn.failed") throw new Error(event.error.message);
+      if (event.type !== "item.completed") continue;
+      if (event.item.type === "agent_message") text = event.item.text;
+      if (event.item.type === "reasoning") conversation.onReasoning?.(event.item.text);
+    }
+    return { text, threadId: thread.id ?? conversation.threadId };
   }
 }
 
 function withHistory(conversation: AgentConversation, prompt: string): string {
   const prior: string = conversation.history
-    .filter((message) => message.role !== "system")
+    .filter((message) => message.role !== "system" && message.role !== "reasoning")
     .map((message) => `--- ${message.role} (${message.createdAt}) ---\n${message.body}`)
     .join("\n\n");
   return prior ? `Conversation so far:\n\n${prior}\n\n=== New turn ===\n\n${prompt}` : prompt;

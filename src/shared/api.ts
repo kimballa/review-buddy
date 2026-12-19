@@ -10,11 +10,14 @@ import type {
   ThemePreference,
 } from "./types";
 import type { PrFileIndex } from "./codeRefs";
+import type { SettingsChanges, SettingsResult } from "./settings";
 import type { UserTagCheck } from "./userTags";
 
 /** IPC channel names; the main process registers one handler per invoke channel. */
 export const IPC = {
   getSnapshot: "rb:getSnapshot",
+  getSettings: "rb:getSettings",
+  saveSettings: "rb:saveSettings",
   addPr: "rb:addPr",
   movePr: "rb:movePr",
   getMessages: "rb:getMessages",
@@ -50,6 +53,8 @@ export interface ChangeEvent {
 export interface ReviewBuddyApi {
   /** Returns the full queue state. */
   getSnapshot(): Promise<AppSnapshot>;
+  getSettings(): Promise<SettingsResult>;
+  saveSettings(revision: string, changes: SettingsChanges): Promise<SaveResult>;
   /** Adds a PR from a bare number (default repo) or a GitHub PR URL. */
   addPr(input: string): Promise<AddPrResult>;
   /** Moves a PR to `toIndex` within `toSection`, shifting other items. */
@@ -85,7 +90,7 @@ export interface ReviewBuddyApi {
   /** Opens the TOML config file in the OS default editor. */
   openPrompts(): Promise<string>;
   saveReviewers(value: Reviewer[]): Promise<SaveResult>;
-  openConfigFile(): Promise<void>;
+  openConfigFile(): Promise<string>;
   /** Polls one PR immediately. */
   refreshPr(key: string): Promise<void>;
   /** Reruns `gh auth status`; when gh is healthy the auth banner clears and active PRs are polled. */

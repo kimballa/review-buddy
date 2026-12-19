@@ -11,6 +11,7 @@ export interface AgentConversation {
   /** Full stored backscroll, oldest first, for agents that do not keep their own history. */
   history: ConversationMessage[];
   reviewerNames?: string[];
+  onReasoning?: (summary: string) => void;
   onNativeReviewer?: (event: NativeReviewerEvent) => void;
   model?: string;
   reasoning?: string;
@@ -20,8 +21,9 @@ export interface AgentConversation {
 export interface NativeReviewerEvent {
   threadId: string;
   name?: string;
-  status?: "Running" | "Complete" | "Failed" | "Interrupted" | "Stopped";
+  status?: "Running" | "Idle" | "Complete" | "Failed" | "Interrupted" | "Stopped";
   text?: string;
+  reasoningSummary?: string;
 }
 
 /** Result of one agent turn. */

@@ -113,7 +113,7 @@ export interface TrackedPr {
 }
 
 /** Who authored a conversation entry. */
-export type MessageRole = "user" | "agent" | "activity" | "system";
+export type MessageRole = "user" | "agent" | "activity" | "system" | "reasoning";
 
 /** State of a trusted additional reviewer request. */
 export type ReviewerRequestStatus = "pending" | "queued" | "running" | "completed" | "retry";
@@ -166,6 +166,11 @@ export interface ConfigProposal {
   createdAt: string;
 }
 
+/** ID shared by the conversation picker and its live turn state. */
+export function reviewerConversationId(name: string, nativeThreadId?: string): string {
+  return nativeThreadId ? `native:${nativeThreadId}` : `reviewer:${name}`;
+}
+
 /** Whether the agent is working on a PR's conversation. */
 export interface AgentActivity {
   /** True while a turn is in flight. */
@@ -174,6 +179,7 @@ export interface AgentActivity {
   pendingFollowUp: boolean;
   /** IDs of user messages queued behind the running turn. */
   queuedMessageIds: number[];
+  runningReviewers?: string[];
 }
 
 /** User-facing subset of the configuration shown in the renderer. */

@@ -1,0 +1,416 @@
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent, ReactElement, ReactNode } from "react";
+import { REPO_PATTERN } from "../../../shared/prInput";
+import type { SettingsChanges, SettingsFields, SettingsResult, SettingsView } from "../../../shared/settings";
+
+function Section({
+  name,
+  children,
+  open,
+}: {
+  name: string;
+  children: ReactNode;
+  open?: boolean;
+}): ReactElement {
+  return (
+    <details name="config-section" open={open}>
+      <summary>{name}</summary>
+      <div className="config-fields">{children}</div>
+    </details>
+  );
+}
+
+function ConfigFields({
+  settings,
+  changes,
+  setChanges,
+}: {
+  settings: SettingsView;
+  changes: SettingsChanges;
+  setChanges: (changes: SettingsChanges) => void;
+}): ReactElement {
+  const repoInputRef = useRef<HTMLInputElement>(null);
+  const [newRepo, setNewRepo] = useState("");
+  const [repoError, setRepoError] = useState("");
+  const current = { ...settings, ...changes };
+  const repositories = { ...settings.repositories, ...changes.repositories };
+  const knownRepos = [...new Set([...settings.knownRepos, ...Object.keys(settings.repositories)])];
+  const repoInput = newRepo.trim().toLowerCase();
+
+  function change<Key extends keyof SettingsFields>(key: Key, value: SettingsFields[Key]): void {
+    const next = { ...changes };
+    if (value === settings[key]) delete next[key];
+    else next[key] = value;
+    setChanges(next);
+  }
+
+  function textInput(
+    key:
+      | "defaultRepo"
+      | "reviewerLogin"
+      | "model"
+      | "reasoningEffort"
+      | "workingDirectory"
+      | "ghPath"
+      | "codexPath",
+    label: string,
+    placeholder: string,
+    list?: string,
+  ): ReactElement {
+    return (
+      <label>
+        {label}
+        <input
+          value={current[key]}
+          onChange={(event) => change(key, event.target.value)}
+          placeholder={placeholder}
+          list={list}
+        />
+      </label>
+    );
+  }
+
+  function changeRepo(repo: string, paths: string[] | null): void {
+    const edits = { ...changes.repositories };
+    if (JSON.stringify(paths) === JSON.stringify(settings.repositories[repo] ?? null)) delete edits[repo];
+    else edits[repo] = paths;
+    const next = { ...changes };
+    if (Object.keys(edits).length) next.repositories = edits;
+    else delete next.repositories;
+    setChanges(next);
+  }
+
+  function addRepo(): void {
+    if (!REPO_PATTERN.test(repoInput)) {
+      setRepoError("Enter a repository as owner/repo.");
+      return;
+    }
+    if (repositories[repoInput]) {
+      setRepoError("That repository is already listed.");
+      return;
+    }
+    changeRepo(repoInput, []);
+    setNewRepo("");
+    setRepoError("");
+  }
+
+  return (
+    <>
+      <datalist id="config-known-repos">
+        {knownRepos.map((repo) => (
+          <option key={repo} value={repo} />
+        ))}
+      </datalist>
+      <Section name="UI" open>
+        <label>
+          Cursor
+          <select
+            value={current.cursor}
+            onChange={(event) => change("cursor", event.target.value as SettingsFields["cursor"])}
+          >
+            <option value="bar">Bar</option>
+            <option value="block">Block</option>
+            <option value="underscore">Underscore</option>
+          </select>
+        </label>
+        <label>
+          Theme
+          <select
+            value={current.theme}
+            onChange={(event) => change("theme", event.target.value as SettingsFields["theme"])}
+          >
+            <option value="system">Follow system</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
+        <label>
+          Reduced motion
+          <select
+            value={String(current.prefersReducedMotion)}
+            onChange={(event) =>
+              change(
+                "prefersReducedMotion",
+                event.target.value === "null" ? null : event.target.value === "true",
+              )
+            }
+          >
+            <option value="null">Follow system</option>
+            <option value="true">Reduce motion</option>
+            <option value="false">Allow motion</option>
+          </select>
+        </label>
+      </Section>
+      <Section name="GitHub">
+        {textInput("defaultRepo", "Default repository", "owner/repo", "config-known-repos")}
+        <label>
+          Poll interval (seconds)
+          <input
+            type="number"
+            min={15}
+            step={1}
+            value={Number.isNaN(current.pollIntervalSeconds) ? "" : current.pollIntervalSeconds}
+            onChange={(event) => change("pollIntervalSeconds", event.target.valueAsNumber)}
+          />
+        </label>
+        {textInput("reviewerLogin", "Reviewer login", "Use signed-in GitHub account")}
+        <div className="config-wide config-token">
+          <label>
+            GitHub token
+            <input
+              type="password"
+              autoComplete="off"
+              aria-describedby="config-token-help"
+              placeholder={
+                changes.githubToken === ""
+                  ? "Token will be removed"
+                  : settings.hasGithubToken
+                    ? "Token saved"
+                    : "Optional"
+              }
+              value={changes.githubToken ?? ""}
+              onChange={(event) => {
+                const next = { ...changes };
+                if (event.target.value) next.githubToken = event.target.value;
+                else delete next.githubToken;
+                setChanges(next);
+              }}
+            />
+          </label>
+          {settings.hasGithubToken && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                const next = { ...changes };
+                if (changes.githubToken === "") delete next.githubToken;
+                else next.githubToken = "";
+                setChanges(next);
+              }}
+            >
+              {changes.githubToken === "" ? "Keep saved token" : "Remove token"}
+            </button>
+          )}
+          <small id="config-token-help">Used by the agent after restart.</small>
+        </div>
+      </Section>
+      <Section name="Agent">
+        {textInput("model", "Model", "Codex default")}
+        {textInput("reasoningEffort", "Reasoning level", "Codex default", "config-reasoning-levels")}
+        <datalist id="config-reasoning-levels">
+          {["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map((level) => (
+            <option key={level} value={level} />
+          ))}
+        </datalist>
+        <label>
+          Sandbox mode
+          <select
+            value={current.sandboxMode}
+            onChange={(event) => change("sandboxMode", event.target.value as SettingsFields["sandboxMode"])}
+          >
+            <option value="read-only">Read-only</option>
+            <option value="workspace-write">Workspace write</option>
+            <option value="danger-full-access">Full access</option>
+          </select>
+        </label>
+        {textInput("workingDirectory", "Working directory", "Path to a local checkout")}
+        {current.sandboxMode === "workspace-write" ? (
+          <label className="config-check">
+            <input
+              type="checkbox"
+              checked={current.networkAccess}
+              onChange={(event) => change("networkAccess", event.target.checked)}
+            />
+            Allow shell network access
+          </label>
+        ) : (
+          <small className="config-wide">
+            {current.sandboxMode === "read-only"
+              ? "Read-only restricts shell network access."
+              : "Full access leaves shell networking unrestricted by the sandbox."}
+          </small>
+        )}
+        <small className="config-wide">
+          Model, reasoning, sandbox, and network changes apply after restart.
+        </small>
+      </Section>
+      <Section name="Tools">
+        {textInput("ghPath", "gh path", "Find gh on PATH")}
+        {textInput("codexPath", "Codex path", "Find codex on PATH")}
+        <small className="config-wide">Tool paths apply after restart.</small>
+      </Section>
+      <Section name="Repositories">
+        <div className="config-wide config-repos">
+          {Object.entries(repositories)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(
+              ([repo, paths]) =>
+                paths && (
+                  <fieldset key={repo}>
+                    <legend>{repo}</legend>
+                    <label>
+                      Personal code paths
+                      <textarea
+                        rows={3}
+                        placeholder="One path per line"
+                        value={paths.join("\n")}
+                        onChange={(event) => changeRepo(repo, event.target.value.split("\n"))}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        repoInputRef.current?.focus();
+                        changeRepo(repo, null);
+                      }}
+                    >
+                      Remove {repo}
+                    </button>
+                  </fieldset>
+                ),
+            )}
+          <div className="config-add-repo">
+            <label>
+              Add a new repo
+              <input
+                ref={repoInputRef}
+                placeholder="owner/repo"
+                list="config-known-repos"
+                value={newRepo}
+                onChange={(event) => {
+                  setNewRepo(event.target.value);
+                  setRepoError("");
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    addRepo();
+                  }
+                }}
+              />
+            </label>
+            <button type="button" className="btn" onClick={addRepo} disabled={!repoInput}>
+              Add repo
+            </button>
+          </div>
+          {repoError && (
+            <div className="error" role="alert">
+              {repoError}
+            </div>
+          )}
+        </div>
+      </Section>
+    </>
+  );
+}
+
+export function ConfigDialog({
+  onClose,
+  onSaved,
+}: {
+  onClose: () => void;
+  onSaved: () => void;
+}): ReactElement {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [result, setResult] = useState<SettingsResult>();
+  const [changes, setChanges] = useState<SettingsChanges>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const dirty = Object.keys(changes).length > 0;
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    let active = true;
+    void window.reviewBuddy.getSettings().then(
+      (result) => {
+        if (active) setResult(result);
+      },
+      () => {
+        if (active) setResult({ ok: false, error: "Could not load settings." });
+      },
+    );
+    return () => {
+      active = false;
+      element?.close();
+    };
+  }, []);
+
+  async function submit(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (busy || !dirty || !result?.ok) return;
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await window.reviewBuddy.saveSettings(result.revision, changes);
+      if (saved.ok) onSaved();
+      else setError(saved.error);
+    } catch {
+      setError("Could not save settings.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="dialog config-dialog"
+      aria-labelledby="config-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) onClose();
+      }}
+    >
+      <form onSubmit={(event) => void submit(event)} noValidate>
+        <h2 id="config-title">Edit config</h2>
+        <div className="config-sections">
+          {result?.ok && (
+            <ConfigFields settings={result.settings} changes={changes} setChanges={setChanges} />
+          )}
+          {!result && <p>Loading settings…</p>}
+          {result?.ok === false && (
+            <div className="error" role="alert">
+              {result.error}
+            </div>
+          )}
+        </div>
+        {error && (
+          <div className="error" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="buttons">
+          <button
+            type="button"
+            className="btn config-edit-file"
+            onClick={() =>
+              void window.reviewBuddy
+                .openConfigFile()
+                .then(setError, () => setError("Could not open the config file."))
+            }
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <path
+                d="M13 21H5V3h9l4 4v3m-5-7v5h5m-7 12 1-4 7-7 3 3-7 7-4 1Z"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            Edit file
+          </button>
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button type="submit" className="btn primary" disabled={busy || !dirty}>
+            {busy ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}

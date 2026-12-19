@@ -30,7 +30,11 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
       }
       if (method === "thread/resume") {
         const threadId = params.threadId;
-        assert(threadId === "child" || announcement === "disconnect" && threadId === "unfinished");
+        assert(threadId === "child" || announcement === "disconnect" && ["unfinished", "idle-child"].includes(threadId));
+        if (threadId === "idle-child") {
+          send({ id, result: { thread: { id: threadId, status: {type: "idle"} } } });
+          return;
+        }
         send({ id, result: { thread: { id: threadId, agentNickname: announcement === "newThreadId" ? "Docs" : null } } });
         if (announcement === "receiverThreadId") {
           event("thread/started", { thread: { id: "child", parentThreadId: "parent", agentNickname: "Docs" } });
@@ -45,6 +49,10 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
           process.stdin.destroy();
           return;
         }
+        event("item/completed", {
+          threadId,
+          item: { type: "reasoning", summary: ["Child summary"], content: ["Raw reasoning"] },
+        });
         event("item/completed", { threadId, item: { type: "agentMessage", text: "Child reply" } });
         event("turn/completed", { threadId, turn: { id: "child-turn", status: "completed" } });
         if (announcement !== "disconnect") {
@@ -56,10 +64,21 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
       if (method === "turn/start") {
         assert.equal(params.threadId, "parent");
         assert.deepEqual(params.outputSchema.properties.reviewers.items.enum, ["Docs"]);
+        event("item/completed", {
+          threadId: "parent",
+          turnId: "older-turn",
+          item: { type: "reasoning", summary: ["Old turn summary"] },
+        });
+        event("item/completed", {
+          threadId: "parent",
+          turnId: "parent-turn",
+          item: { type: "reasoning", summary: ["Parent summary", "Second part"], content: ["Raw reasoning"] },
+        });
         send({ id, result: { turn: { id: "parent-turn" } } });
         if (announcement === "thread/started" || announcement === "disconnect") {
           event("thread/started", { thread: { id: "child", parentThreadId: "parent", agentNickname: "Docs" } });
           if (announcement === "disconnect") {
+            event("thread/started", { thread: { id: "idle-child", parentThreadId: "parent" } });
             event("thread/started", { thread: { id: "unfinished", parentThreadId: "parent" } });
           }
         } else {
@@ -82,6 +101,7 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
     const agent = new CodexAgent(parseConfig('model = "fake-model"').agent, cwd, process.execPath);
     try {
       const events: NativeReviewerEvent[] = [];
+      const summaries: string[] = [];
       const turn = agent.runTurn(
         {
           prKey: "o/r#7",
@@ -89,11 +109,15 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
           history: [],
           reviewerNames: ["Docs"],
           onNativeReviewer: (event) => events.push(event),
+          onReasoning: (summary) => summaries.push(summary),
         },
         "Review",
       );
       if (announcement === "disconnect") {
         await expect(turn).rejects.toThrow("Codex App Server disconnected.");
+        expect(
+          events.filter(({ threadId }) => threadId === "idle-child").map(({ status }) => status),
+        ).toEqual(["Running", "Idle"]);
         expect(events.filter(({ threadId }) => threadId === "unfinished").at(-1)).toEqual({
           threadId: "unfinished",
           status: "Interrupted",
@@ -117,10 +141,12 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
           name: announcement === "thread/started" || announcement === "disconnect" ? "Docs" : undefined,
           status: announcement === "newThreadId" ? undefined : "Running",
         },
+        { threadId: "child", reasoningSummary: "Child summary" },
         { threadId: "child", text: "Child reply" },
         { threadId: "child", status: "Complete" },
       ]);
       expect(events.some(({ threadId }) => threadId === "ignore")).toBe(false);
+      expect(summaries).toEqual(["Parent summary\n\nSecond part"]);
     } finally {
       agent.close();
       rmSync(cwd, { recursive: true, force: true });

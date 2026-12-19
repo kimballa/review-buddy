@@ -186,6 +186,31 @@ describe("ReviewService", () => {
     store.close();
   });
 
+  it("requires approval for execution settings and detects changes made in the config file", async () => {
+    const store = await Store.open(":memory:");
+    try {
+      const service = makeService(store);
+      const file = new ConfigFile(join(dir, "config.toml"));
+      const draft = service.getSettings();
+      if (!draft.ok) throw new Error(draft.error);
+      const confirm = vi.fn(async () => false);
+      expect((await service.saveSettings(draft.revision, { ghPath: "/tmp/gh" }, confirm)).ok).toBe(false);
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(file.read().tools.ghPath).toBe("");
+      file.update((config) => ({ ...config, theme: "dark", reviewerLogin: "other" }));
+      expect(await service.saveSettings(draft.revision, { theme: "light" }, confirm)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("changed on disk"),
+      });
+      expect(file.read().theme).toBe("dark");
+      expect(await service.saveSettings(draft.revision, { cursor: "block" }, confirm)).toEqual({ ok: true });
+      expect(file.read()).toMatchObject({ theme: "dark", reviewerLogin: "other", cursor: "block" });
+      expect(confirm).toHaveBeenCalledOnce();
+    } finally {
+      store.close();
+    }
+  });
+
   it("selects scoped reviewers, isolates specialist threads and resumes the main review", async () => {
     const store = await Store.open(":memory:");
     const service = makeService(store);
@@ -209,6 +234,15 @@ describe("ReviewService", () => {
     expect(new ConfigFile(join(dir, "config.toml")).load().reviewAgents).toEqual(reviewers);
     expect(service.saveReviewers([global, global]).ok).toBe(false);
     service.currentConfig.reviewerLogin = "MIRA";
+    const reviewerStates: Array<string[] | undefined> = [];
+    const run = agent.runTurn.bind(agent);
+    agent.runTurn = async (context, prompt) => {
+      if (context.model === "specialist-model") {
+        reviewerStates.push(service.snapshot().activity[context.prKey].runningReviewers);
+        context.onReasoning?.("Checking the changed paths.");
+      }
+      return run(context, prompt);
+    };
     await service.addPr("o/r#7");
     service.sendMessage("o/r#7", "private steering");
     await service.turns.whenIdle("o/r#7");
@@ -231,8 +265,11 @@ describe("ReviewService", () => {
     expect(messages.some((m) => m.body === "Launching Security...")).toBe(true);
     expect(messages.filter((m) => m.reviewer === "Security").map((m) => m.role)).toEqual([
       "activity",
+      "reasoning",
       "agent",
     ]);
+    expect(reviewerStates).toEqual([["reviewer:Security"]]);
+    expect(service.snapshot().activity["o/r#7"]?.runningReviewers).toBeUndefined();
     store.close();
   });
 
@@ -266,7 +303,7 @@ describe("ReviewService", () => {
     store.close();
   });
 
-  it.each(["card", "chat"])("starts extra reviewers only after approval through %s", async (approval) => {
+  it.each(["card", "chat", "named"])("starts extra reviewers after %s approval", async (approval) => {
     const store = await Store.open(":memory:");
     const service = makeService(store);
     const key = "o/r#7";
@@ -305,13 +342,24 @@ describe("ReviewService", () => {
     if (approval === "card") {
       expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
       expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
+    } else if (approval === "named") {
+      service.sendMessage(key, "Start the Data Model reviewer.");
+      service.sendMessage(key, "Start the Data Model reviewer.");
+      await service.turns.whenIdle(key);
+      expect(launched()).toEqual(["Tests", "Docs", "UI", "Data model"]);
+      expect(service.messages(key).find(({ id }) => id === request.id)?.body).toContain(
+        '{"reviewers":["API"]}',
+      );
+      expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
     } else {
       service.sendMessage(key, "Start reviewers");
     }
     await service.turns.whenIdle(key);
     expect(launched()).toEqual(["Tests", "Docs", "UI", "Data model", "API"]);
     expect(service.messages(key).find(({ id }) => id === request.id)?.reviewerRequest).toBe("completed");
-    expect(service.messages(key).filter(({ role }) => role === "user")).toHaveLength(1);
+    expect(service.messages(key).filter(({ role }) => role === "user")).toHaveLength(
+      approval === "named" ? 2 : 1,
+    );
     store.close();
   });
 
@@ -374,6 +422,8 @@ describe("ReviewService", () => {
     const run = agent.runTurn.bind(agent);
     agent.runTurn = async (context, prompt) => {
       context.onNativeReviewer?.({ threadId: "child-thread", status: "Running" });
+      expect(service.snapshot().activity[context.prKey].runningReviewers).toContain("native:child-thread");
+      context.onNativeReviewer?.({ threadId: "child-thread", reasoningSummary: "Checking the patch." });
       expect(
         service.messages(context.prKey).some(({ launch }) => launch === "Codex · Subagent · thread"),
       ).toBe(true);
@@ -393,10 +443,11 @@ describe("ReviewService", () => {
     expect(native.map(({ role, body }) => [role, body])).toEqual([
       ["activity", "Launching Codex · Safety · thread..."],
       ["activity", "Running"],
+      ["reasoning", "Checking the patch."],
       ["activity", "Complete"],
       ["agent", "Child review"],
     ]);
-    expect(native.slice(1).map(({ reviewer }) => reviewer)).toEqual(Array(3).fill("Codex · Safety · thread"));
+    expect(native.slice(1).map(({ reviewer }) => reviewer)).toEqual(Array(4).fill("Codex · Safety · thread"));
     store.close();
 
     const reopened = await Store.open(path);
