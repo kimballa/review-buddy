@@ -85,7 +85,9 @@ export async function captureScreenshots(window: BrowserWindow, directory: strin
   await window.webContents.executeJavaScript('document.querySelector("[aria-label=Settings]").click()');
   await sleep(200);
   await shoot(window, directory, "review-buddy-settings.png");
-  await window.webContents.executeJavaScript('document.querySelector("#settings button:last-child").click()');
+  await window.webContents.executeJavaScript(
+    `[...document.querySelectorAll("#settings button")].find((button) => button.textContent === "Review agents").click()`,
+  );
   await sleep(200);
   await window.webContents.executeJavaScript('document.querySelector(".reviewers .buttons button").click()');
   await sleep(200);

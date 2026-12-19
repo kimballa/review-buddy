@@ -2,6 +2,11 @@ import { expect, it, vi } from "vitest";
 import { CodexAgent } from "../src/main/agents/codexAgent";
 import { parseConfig } from "../src/main/config";
 
+vi.mock("../src/main/toolPaths", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/main/toolPaths")>()),
+  resolveCodexPath: () => ({ ok: true, source: "sdk" }),
+}));
+
 const startThread = vi.hoisted(() => vi.fn(() => ({ run: async () => ({ finalResponse: "ok" }) })));
 vi.mock("@openai/codex-sdk", () => ({
   Codex: class {

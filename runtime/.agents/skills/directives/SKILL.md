@@ -5,7 +5,7 @@ description: "ReviewBuddy — Output contract: structured blocks ReviewBuddy par
 
 ## Output contract
 
-ReviewBuddy reads three kinds of fenced blocks from your replies. Each block contains one JSON object.
+ReviewBuddy reads four kinds of fenced blocks from your replies. Each block contains one JSON object.
 
 Classification (`recommendation` is one of `approve`, `quickGlance`, `needsReview`, `reject`,
 always about the whole PR; see [bottom-line](../bottom-line/SKILL.md). Sections: `untriaged`, `needsReview`, `quickGlance`, `waitingOnAuthor`; only the
@@ -24,8 +24,16 @@ question. ReviewBuddy shows them as a card; only the reviewer can post them, aft
 {"questions": ["Is the backfill safe on the production table size?", "Why does retry ignore the 429 case?"]}
 ```
 
+Additional reviewers are shown when [reviewer selection](../select-reviewers/SKILL.md) exceeds
+the three automatic starts. ReviewBuddy builds this card from the selection and starts its listed
+reviewers only after the user approves.
+
+```reviewbuddy-additional-reviewers
+{"reviewers": ["Database locks", "Test coverage"]}
+```
+
 Config proposal (optional; only when you notice a preference worth saving). Allowed keys:
-`personal_code_paths` (list of strings, the full new list), `default_repo` (`owner/name`),
+`personal_code_paths` (the full new path list for the current PR’s repository), `default_repo` (`owner/name`),
 `poll_interval_seconds` (number ≥ 15). The reviewer approves or rejects each proposal.
 
 ```reviewbuddy-config-proposal

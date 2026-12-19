@@ -2,9 +2,12 @@ import type { DatabaseSync } from "node:sqlite";
 import { Umzug } from "umzug";
 import { initial } from "./initial";
 import { messageReview } from "./messageReview";
+import { reviewerDetails } from "./reviewerDetails";
+import { reviewerRequestProgress } from "./reviewerRequestProgress";
+import { reviewerRequests } from "./reviewerRequests";
 
 // Explicit imports keep migrations in the Electron main bundle.
-const migrations = [initial, messageReview];
+const migrations = [initial, messageReview, reviewerRequests, reviewerRequestProgress, reviewerDetails];
 
 /** Hold the SQLite write lock from reading the ledger through committing all pending changes. */
 export async function migrate(db: DatabaseSync): Promise<void> {

@@ -9,7 +9,7 @@ import type { ChangeEvent } from "../shared/api";
 import type { GhAuthProblem } from "../shared/ghAuth";
 import { isGithubHttpsUrl } from "../shared/prInput";
 import { toSectionId } from "../shared/sections";
-import { isCursorPreference, toThemePreference } from "../shared/theme";
+import { toThemePreference } from "../shared/theme";
 import {
   DEFAULT_WINDOW_HEIGHT,
   DEFAULT_WINDOW_WIDTH,
@@ -211,6 +211,11 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.sendMessage, (_event, key: unknown, text: unknown) => {
     service.sendMessage(String(key), String(text ?? ""));
   });
+  ipcMain.handle(IPC.startReviewers, (_event, key: unknown, id: unknown) =>
+    typeof key === "string" && typeof id === "number" && Number.isSafeInteger(id) && id > 0
+      ? service.startReviewers(key, id)
+      : { ok: false, error: "Invalid reviewer request." },
+  );
   ipcMain.handle(IPC.postComment, (_event, key: unknown, body: unknown) =>
     typeof key === "string" && typeof body === "string"
       ? service.postComment(key, body)
@@ -222,8 +227,10 @@ function registerIpc(service: ReviewService): void {
     if (result.ok) nativeTheme.themeSource = preference;
     return result;
   });
-  ipcMain.handle(IPC.setCursor, (_event, cursor: unknown) =>
-    isCursorPreference(cursor) ? service.setCursor(cursor) : { ok: false, error: "Invalid cursor shape." },
+  ipcMain.handle(IPC.setShowDone, (_event, showDone: unknown) =>
+    typeof showDone === "boolean"
+      ? service.setShowDone(showDone)
+      : { ok: false, error: "Invalid Show done preference." },
   );
   ipcMain.handle(IPC.setListWidth, (_event, width: unknown) => {
     return typeof width === "number" && Number.isFinite(width) ? service.setListWidth(width) : { ok: true };
@@ -342,7 +349,7 @@ void app.whenReady().then(async () => {
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow(service);
   });
-  app.on("before-quit", () => service.stopPolling());
+  app.on("before-quit", () => service.close());
 });
 
 app.on("window-all-closed", () => {

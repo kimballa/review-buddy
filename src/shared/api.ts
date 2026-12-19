@@ -5,7 +5,6 @@ import type {
   AddPrResult,
   AppSnapshot,
   ConversationMessage,
-  CursorPreference,
   SaveResult,
   SectionId,
   ThemePreference,
@@ -23,9 +22,10 @@ export const IPC = {
   addUserTag: "rb:addUserTag",
   removeUserTag: "rb:removeUserTag",
   sendMessage: "rb:sendMessage",
+  startReviewers: "rb:startReviewers",
   postComment: "rb:postComment",
   setTheme: "rb:setTheme",
-  setCursor: "rb:setCursor",
+  setShowDone: "rb:setShowDone",
   setListWidth: "rb:setListWidth",
   decideProposal: "rb:decideProposal",
   openExternal: "rb:openExternal",
@@ -64,12 +64,14 @@ export interface ReviewBuddyApi {
   removeUserTag(key: string, tag: string): Promise<void>;
   /** Posts a user message; it is queued if the agent is mid-turn. */
   sendMessage(key: string, text: string): Promise<void>;
+  /** Approves an additional reviewer request in this PR conversation. */
+  startReviewers(key: string, requestId: number): Promise<SaveResult>;
   /** Posts a comment on the PR as the signed-in `gh` user; resolves with an error when it was not posted. */
   postComment(key: string, body: string): Promise<SaveResult>;
   /** Persists the theme preference to the config file; fails while the file is invalid. */
   setTheme(theme: ThemePreference): Promise<SaveResult>;
-  /** Persists the composer cursor shape to the config file. */
-  setCursor(cursor: CursorPreference): Promise<SaveResult>;
+  /** Persists whether the review queue shows the Done section. */
+  setShowDone(showDone: boolean): Promise<SaveResult>;
   /** Persists the queue column width to the config file; fails while the file is invalid. */
   setListWidth(width: number): Promise<SaveResult>;
   /** Approves (applies to config) or rejects a pending proposal; fails while the file is invalid. */

@@ -1,5 +1,6 @@
-// Codex SDK agent: runs turns on the user's own Codex account, lazily loading the SDK.
+// Codex agent: runs turns on the user's own Codex account, lazily loading the SDK.
 
+import { CodexAppServer } from "./codexAppServer";
 import type { AgentConfig } from "../config";
 import { errorText, log } from "../log";
 import { CODEX_MISSING_MESSAGE, resolveCodexPath } from "../toolPaths";
@@ -11,7 +12,7 @@ type CodexInstance = InstanceType<CodexModule["Codex"]>;
 type ThreadOptions = Parameters<CodexInstance["startThread"]>[0];
 
 /**
- * Agent backed by `@openai/codex-sdk`, which drives the local Codex CLI and its `~/.codex` login.
+ * Agent backed by the local Codex App Server, with the SDK fallback when no CLI is on PATH.
  *
  * Turns run without approval prompts, so the sandbox is the safety boundary: by default it is
  * `read-only` with network off, because PR text may contain prompt injection and the prompt already
@@ -25,6 +26,7 @@ export class CodexAgent implements ReviewAgent {
   private readonly runtimeDirectory: string;
   private readonly codexPath: string;
   private codex: CodexInstance | undefined;
+  private server: CodexAppServer | undefined;
 
   /**
    * Creates the agent without loading the SDK; the SDK is imported on the first turn.
@@ -95,12 +97,12 @@ export class CodexAgent implements ReviewAgent {
     return options;
   }
 
+  close(): void {
+    this.server?.close();
+  }
+
   /** @inheritdoc */
   async runTurn(conversation: AgentConversation, prompt: string): Promise<AgentReply> {
-    const codex: CodexInstance = await this.client();
-    const thread = conversation.threadId
-      ? codex.resumeThread(conversation.threadId, this.threadOptions(conversation))
-      : codex.startThread(this.threadOptions(conversation));
     // A resumed Codex thread already holds the backscroll; a new one gets the stored history.
     const input: string = conversation.threadId ? prompt : withHistory(conversation, prompt);
     const outputSchema = conversation.reviewerNames
@@ -113,6 +115,34 @@ export class CodexAgent implements ReviewAgent {
           additionalProperties: false,
         }
       : undefined;
+    const resolved = resolveCodexPath(this.codexPath);
+    if (!resolved.ok) throw new Error(resolved.error);
+    if (resolved.path) {
+      if (!this.server || this.server.closed) {
+        this.server = new CodexAppServer(
+          resolved.path,
+          this.runtimeDirectory,
+          this.config.networkAccess,
+          this.config.githubToken,
+        );
+      }
+      const model = conversation.model || this.config.model;
+      const effort = conversation.reasoning || this.config.reasoningEffort;
+      const options = {
+        cwd: this.runtimeDirectory,
+        sandbox: this.config.sandboxMode,
+        approvalPolicy: "never",
+        model: model || undefined,
+        config: effort ? { model_reasoning_effort: effort } : undefined,
+      };
+      return this.server.runTurn(conversation.threadId, options, input, outputSchema, (event) =>
+        conversation.onNativeReviewer?.(event),
+      );
+    }
+    const codex = await this.client();
+    const thread = conversation.threadId
+      ? codex.resumeThread(conversation.threadId, this.threadOptions(conversation))
+      : codex.startThread(this.threadOptions(conversation));
     const turn = await thread.run(input, { outputSchema });
     return { text: turn.finalResponse, threadId: thread.id ?? conversation.threadId };
   }

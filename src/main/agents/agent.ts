@@ -11,8 +11,17 @@ export interface AgentConversation {
   /** Full stored backscroll, oldest first, for agents that do not keep their own history. */
   history: ConversationMessage[];
   reviewerNames?: string[];
+  onNativeReviewer?: (event: NativeReviewerEvent) => void;
   model?: string;
   reasoning?: string;
+}
+
+/** An observed event from a Codex child thread. */
+export interface NativeReviewerEvent {
+  threadId: string;
+  name?: string;
+  status?: "Running" | "Complete" | "Failed" | "Interrupted" | "Stopped";
+  text?: string;
 }
 
 /** Result of one agent turn. */
@@ -27,6 +36,7 @@ export interface AgentReply {
 export interface ReviewAgent {
   /** Short display name, e.g. "Codex". */
   readonly name: string;
+  close?(): void;
   /**
    * Runs one turn.
    *

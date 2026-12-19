@@ -115,11 +115,21 @@ export interface TrackedPr {
 /** Who authored a conversation entry. */
 export type MessageRole = "user" | "agent" | "activity" | "system";
 
+/** State of a trusted additional reviewer request. */
+export type ReviewerRequestStatus = "pending" | "queued" | "running" | "completed" | "retry";
+
 /** One entry in a PR's conversation thread or activity feed. */
 export interface ConversationMessage {
   reviewer?: string;
   template?: string;
   launch?: string;
+  reviewerRequest?: ReviewerRequestStatus;
+  /** Originating approval card for a persisted reviewer outcome. */
+  reviewerRequestId?: number;
+  /** Fingerprint of the PR revision and patch supplied to a specialist. */
+  reviewerDiff?: string;
+  /** App Server child thread that produced this activity or reply. */
+  nativeThreadId?: string;
   /** Database row id; increases with insertion order. */
   id: number;
   /** Key of the PR the message belongs to. */
@@ -175,12 +185,12 @@ export interface ConfigView {
   theme: ThemePreference;
   /** Saved composer cursor shape. */
   cursor: CursorPreference;
+  /** Whether the review queue shows the Done section. */
+  showDone: boolean;
   /** Saved queue column width in CSS pixels, before clamping to the window. */
   listWidth: number;
   /** Seconds between GitHub polls. */
   pollIntervalSeconds: number;
-  /** Paths the user owns or cares about, used as triage context. */
-  personalCodePaths: string[];
   /** Agent implementation in use. */
   agentKind: "codex" | "fake";
   /** Absolute path of the TOML config file. */

@@ -29,7 +29,7 @@ export function ProposalsDialog({ proposals, onClose, onResult }: ProposalsDialo
         aria-labelledby="proposals-title"
         onKeyDown={(event) => event.key === "Escape" && onClose()}
       >
-        <h2 id="proposals-title">⚙ Config proposals</h2>
+        <h2 id="proposals-title">Config proposals</h2>
         <p>Approving writes the change to your config file.</p>
         {proposals.length === 0 && <p>Nothing pending.</p>}
         {proposals.map((proposal) => (

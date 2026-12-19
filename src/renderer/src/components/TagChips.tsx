@@ -52,7 +52,7 @@ function AddTagDialog({ pr, onClose }: { pr: TrackedPr; onClose: () => void }): 
           if (event.key === "Escape") onClose();
         }}
       >
-        <h2 id="add-tag-title">+ Tag {pr.key}</h2>
+        <h2 id="add-tag-title">Tag {pr.key}</h2>
         <input
           autoFocus
           value={input}

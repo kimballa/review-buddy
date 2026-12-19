@@ -42,7 +42,7 @@ export function AddPrDialog({ defaultRepo, onClose }: AddPrDialogProps): ReactEl
         onSubmit={(event) => void submit(event)}
         onKeyDown={(event) => event.key === "Escape" && onClose()}
       >
-        <h2 id="add-pr-title">+ Track pull requests</h2>
+        <h2 id="add-pr-title">Track pull requests</h2>
         <p>
           Paste a GitHub PR or stack URL, or type a PR number for{" "}
           <span className="mono">{defaultRepo || "(no default_repo set)"}</span>.

@@ -100,8 +100,8 @@ Config keys are documented in [docs/config.md](docs/config.md).
 
 ## Enabling the Codex agent
 
-The Codex agent uses `@openai/codex-sdk` to drive the Codex CLI you have installed: `[tools]
-codex_path` if set, otherwise `codex` on your login shell's `PATH`. It uses your normal Codex home
+The Codex agent uses App Server from your installed Codex CLI. ReviewBuddy looks up
+`[tools] codex_path` first, then `codex` on your login shell's `PATH`. It uses your normal Codex home
 (`~/.codex`), so it shares your login, config, skills, and plugins. Its threads are saved in
 `~/.codex/sessions`. To enable it:
 
@@ -125,9 +125,9 @@ To let the agent query GitHub itself, opt in with `sandbox_mode = "workspace-wri
 agent's `gh` calls use that token instead of your own login. Point `working_directory` at a
 dedicated checkout used only by ReviewBuddy, not your everyday working tree.
 
-The SDK is loaded the first time the agent runs. Without Codex credentials the app still works;
-each failed turn shows up as a warning in that PR's conversation. Set `kind = "fake"` to use
-canned replies.
+ReviewBuddy starts App Server on the first turn. Development installs without Codex on PATH can
+fall back to the SDK. Failed turns show a warning in the PR conversation. Set `kind = "fake"` to
+use canned replies.
 
 ## Customizing reviews
 
@@ -138,7 +138,8 @@ directory so it can discover the bundled skills alongside your personal skills.
 
 Use **Settings → Review agents** to add specialist reviewers. After the first look, ReviewBuddy
 chooses reviewers by trigger and incorporates their findings. Click a reviewer’s name or use the
-conversation menu to read their review. Your draft stays in the main conversation.
+conversation menu to read their review. The menu also shows native Codex child threads and their
+status when ReviewBuddy runs through App Server.
 
 When an agent has questions for the implementer, the card offers **Post as comment…**: an editable
 draft opens in a dialog, and **Post comment** sends it with `gh pr comment` under your account, only

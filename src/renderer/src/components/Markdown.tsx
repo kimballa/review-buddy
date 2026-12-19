@@ -8,14 +8,17 @@ import remarkGfm from "remark-gfm";
 import { resolveCodeRef } from "../../../shared/codeRefs";
 import type { PrFileIndex } from "../../../shared/codeRefs";
 import {
+  ADDITIONAL_REVIEWERS_LANG,
   CLASSIFICATION_LANG,
   PROPOSAL_LANG,
   QUESTIONS_LANG,
+  parseAdditionalReviewers,
   parseClassification,
   parseProposal,
   parseQuestions,
 } from "../../../shared/directives";
 import { RECOMMENDATION_TITLES, SECTION_TITLES } from "../../../shared/types";
+import type { ReviewerRequestStatus, SaveResult } from "../../../shared/types";
 import { highlight } from "../highlighter";
 import { CODE_REF_CLASS, remarkCodeRefs } from "../../../shared/remarkCodeRefs";
 import { SKILL_URL_SCHEME, remarkSkillRefs } from "../../../shared/remarkSkillRefs";
@@ -55,20 +58,24 @@ function CodeBlock({ code, lang }: CodeBlockProps): ReactElement {
 type PluggableList = NonNullable<Options["remarkPlugins"]>;
 type Pluggable = PluggableList[number];
 
-/**
- * Handler for the questions card's "Post as comment" button, given the questions as markdown;
- * without a provider (e.g. the PR summary) the card only offers Copy.
- */
-const PostQuestionsContext = createContext<((markdown: string) => void) | undefined>(undefined);
+interface ReviewerRequestAction {
+  status: ReviewerRequestStatus;
+  onStart: () => Promise<SaveResult>;
+}
+
+const DirectiveActionsContext = createContext<{
+  postQuestions?: (markdown: string) => void;
+  reviewerRequest?: ReviewerRequestAction;
+}>({});
 
 /** Renders the questions as a numbered Markdown list for copying and posting. */
 export function questionsMarkdown(questions: readonly string[]): string {
   return questions.map((question: string, index: number) => `${index + 1}. ${question}`).join("\n");
 }
 
-/** Inline card for a classification, questions, or config-proposal directive. */
+/** Inline card for a structured agent directive. */
 function DirectiveCard({ lang, body }: { lang: string; body: string }): ReactElement | null {
-  const postQuestions = useContext(PostQuestionsContext);
+  const { postQuestions, reviewerRequest } = useContext(DirectiveActionsContext);
   if (lang === CLASSIFICATION_LANG) {
     const directive = parseClassification(body);
     if (!directive) return null;
@@ -88,6 +95,11 @@ function DirectiveCard({ lang, body }: { lang: string; body: string }): ReactEle
     const directive = parseQuestions(body);
     if (!directive) return null;
     return <QuestionsCard questions={directive.questions} onPost={postQuestions} />;
+  }
+  if (lang === ADDITIONAL_REVIEWERS_LANG) {
+    const reviewers = parseAdditionalReviewers(body);
+    if (!reviewers || !reviewerRequest) return null;
+    return <AdditionalReviewersCard reviewers={reviewers} request={reviewerRequest} />;
   }
   const proposal = parseProposal(body);
   if (!proposal) return null;
@@ -158,6 +170,58 @@ function QuestionsCard({
   );
 }
 
+function AdditionalReviewersCard({
+  reviewers,
+  request,
+}: {
+  reviewers: string[];
+  request: ReviewerRequestAction;
+}): ReactElement {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const labels: Record<ReviewerRequestStatus, string> = {
+    pending: "",
+    queued: "Queued",
+    running: "Running",
+    completed: "Complete",
+    retry: "Retry available",
+  };
+  const canStart = request.status === "pending" || request.status === "retry";
+
+  async function start(): Promise<void> {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await request.onStart();
+      if (!result.ok) setError(result.error);
+    } catch {
+      setError("Could not start reviewers.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card questions">
+      <div className="card-title">Additional reviewers</div>
+      <ol>
+        {reviewers.map((name) => (
+          <li key={name}>{name}</li>
+        ))}
+      </ol>
+      <div className="question-actions">
+        <button className="btn" type="button" disabled={busy || !canStart} onClick={() => void start()}>
+          {request.status === "retry" ? "Retry reviewers" : "Start reviewers"}
+        </button>
+        <span className="copy-status" role="status">
+          {error || labels[request.status]}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 function textOf(children: ReactNode): string {
   if (typeof children === "string") return children;
   if (Array.isArray(children)) return children.map(textOf).join("");
@@ -170,7 +234,12 @@ const components: Components = {
     const lang: string | undefined = /language-([\w-]+)/.exec(className ?? "")?.[1];
     const code: string = textOf(children).replace(/\n$/, "");
     if (!lang && !code.includes("\n")) return <code>{children}</code>;
-    if (lang === CLASSIFICATION_LANG || lang === PROPOSAL_LANG || lang === QUESTIONS_LANG) {
+    if (
+      lang === CLASSIFICATION_LANG ||
+      lang === PROPOSAL_LANG ||
+      lang === QUESTIONS_LANG ||
+      lang === ADDITIONAL_REVIEWERS_LANG
+    ) {
       return <DirectiveCard lang={lang} body={code} />;
     }
     return <CodeBlock code={code} lang={lang ?? "text"} />;
@@ -234,6 +303,8 @@ export interface MarkdownProps {
   fileIndex?: PrFileIndex | null;
   /** When given, a questions card offers a button that calls this with the questions as markdown. */
   onPostQuestions?: (markdown: string) => void;
+  /** Approval action for a reviewer request generated by ReviewBuddy. */
+  reviewerRequest?: ReviewerRequestAction;
   /** When given, invocations of these skills (`/name` or `$name`) link to the skill's file. */
   skills?: ReadonlySet<string>;
 }
@@ -250,7 +321,13 @@ function urlTransform(url: string): string {
  *   for posting a questions directive as a PR comment, and optional skill names to link.
  * @returns Rendered markdown.
  */
-export function Markdown({ source, fileIndex, onPostQuestions, skills }: MarkdownProps): ReactElement {
+export function Markdown({
+  source,
+  fileIndex,
+  onPostQuestions,
+  reviewerRequest,
+  skills,
+}: MarkdownProps): ReactElement {
   const plugins: PluggableList = useMemo(() => {
     const list: PluggableList = [remarkGfm];
     if (fileIndex) list.push(remarkCodeRefs((ref) => resolveCodeRef(ref, fileIndex)) as unknown as Pluggable);
@@ -258,12 +335,12 @@ export function Markdown({ source, fileIndex, onPostQuestions, skills }: Markdow
     return list;
   }, [fileIndex, skills]);
   return (
-    <PostQuestionsContext.Provider value={onPostQuestions}>
+    <DirectiveActionsContext.Provider value={{ postQuestions: onPostQuestions, reviewerRequest }}>
       <div className="md">
         <ReactMarkdown remarkPlugins={plugins} components={components} urlTransform={urlTransform}>
           {source}
         </ReactMarkdown>
       </div>
-    </PostQuestionsContext.Provider>
+    </DirectiveActionsContext.Provider>
   );
 }

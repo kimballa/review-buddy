@@ -18,6 +18,7 @@ import type {
   PrState,
   ProposableConfigKey,
   ProposalStatus,
+  ReviewerRequestStatus,
   SectionId,
   TrackedPr,
 } from "../shared/types";
@@ -103,6 +104,10 @@ function rowToMessage(row: Row): ConversationMessage {
     prKey: String(row.pr_key),
     role: String(row.role) as MessageRole,
     launch: row.launch ? String(row.launch) : undefined,
+    ...(row.reviewer_request && { reviewerRequest: row.reviewer_request as ReviewerRequestStatus }),
+    ...(row.reviewer_request_id && { reviewerRequestId: Number(row.reviewer_request_id) }),
+    ...(row.reviewer_diff && { reviewerDiff: String(row.reviewer_diff) }),
+    ...(row.native_thread_id && { nativeThreadId: String(row.native_thread_id) }),
     reviewer: row.reviewer ? String(row.reviewer) : undefined,
     template: row.template ? String(row.template) : undefined,
     body: String(row.body),
@@ -308,17 +313,12 @@ export class Store {
     const order: SectionOrder = moveInOrder(this.readOrder(), key, toSection, toIndex);
     const update = this.db.prepare("UPDATE prs SET section = ?, position = ? WHERE key = ?");
     const now: string = this.timestamp();
-    this.db.exec("BEGIN");
-    try {
+    this.transaction(() => {
       for (const section of SECTION_IDS) {
         order[section].forEach((itemKey: string, index: number) => update.run(section, index, itemKey));
       }
       this.db.prepare("UPDATE prs SET updated_at = ? WHERE key = ?").run(now, key);
-      this.db.exec("COMMIT");
-    } catch (error: unknown) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    });
   }
 
   /**
@@ -355,13 +355,42 @@ export class Store {
     prKey: string,
     role: MessageRole,
     body: string,
-    { template, reviewer, launch }: Pick<ConversationMessage, "template" | "reviewer" | "launch"> = {},
+    {
+      template,
+      reviewer,
+      launch,
+      reviewerRequest,
+      reviewerRequestId,
+      reviewerDiff,
+      nativeThreadId,
+    }: Pick<
+      ConversationMessage,
+      | "template"
+      | "reviewer"
+      | "launch"
+      | "reviewerRequest"
+      | "reviewerRequestId"
+      | "reviewerDiff"
+      | "nativeThreadId"
+    > = {},
   ): ConversationMessage {
     const row = this.db
       .prepare(
-        "INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request, reviewer_request_id, reviewer_diff, native_thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(prKey, role, body, this.timestamp(), reviewer ?? null, launch ?? null, template ?? null) as Row;
+      .get(
+        prKey,
+        role,
+        body,
+        this.timestamp(),
+        reviewer ?? null,
+        launch ?? null,
+        template ?? null,
+        reviewerRequest ?? null,
+        reviewerRequestId ?? null,
+        reviewerDiff ?? null,
+        nativeThreadId ?? null,
+      ) as Row;
     return rowToMessage(row);
   }
 
@@ -375,6 +404,64 @@ export class Store {
     return (this.db.prepare("SELECT * FROM messages WHERE pr_key = ? ORDER BY id").all(prKey) as Row[]).map(
       rowToMessage,
     );
+  }
+
+  /** Updates a native reviewer's label across its existing activity and replies. */
+  renameNativeReviewer(prKey: string, nativeThreadId: string, label: string): void {
+    this.db
+      .prepare(
+        `UPDATE messages
+         SET body = CASE WHEN launch IS NOT NULL THEN ? ELSE body END,
+             launch = CASE WHEN launch IS NOT NULL THEN ? ELSE NULL END,
+             reviewer = CASE WHEN reviewer IS NOT NULL THEN ? ELSE NULL END
+         WHERE pr_key = ? AND native_thread_id = ?`,
+      )
+      .run("Launching " + label + "...", label, label, prKey, nativeThreadId);
+  }
+
+  /** Advances a reviewer request only if it is still in the expected state. */
+  changeReviewerRequest(
+    prKey: string,
+    id: number,
+    from: ReviewerRequestStatus,
+    to: ReviewerRequestStatus,
+  ): boolean {
+    const result = this.db
+      .prepare(
+        "UPDATE messages SET reviewer_request = ? WHERE pr_key = ? AND id = ? AND reviewer_request = ?",
+      )
+      .run(to, prKey, id, from);
+    return result.changes === 1;
+  }
+
+  /** Records approval and its retry boundary together before scheduling reviewer work. */
+  approveReviewerRequest(prKey: string, id: number, from: "pending" | "retry", body: string): boolean {
+    return this.transaction(() => {
+      const approved = this.changeReviewerRequest(prKey, id, from, "queued");
+      if (approved) this.addMessage(prKey, "user", body, { reviewerRequestId: id });
+      return approved;
+    });
+  }
+
+  /** Commits synchronous store changes as a unit, including callers that nest writes. */
+  transaction<T>(write: () => T): T {
+    this.db.exec("SAVEPOINT reviewbuddy_write");
+    try {
+      const result = write();
+      this.db.exec("RELEASE reviewbuddy_write");
+      return result;
+    } catch (error: unknown) {
+      this.db.exec("ROLLBACK TO reviewbuddy_write; RELEASE reviewbuddy_write");
+      throw error;
+    }
+  }
+
+  /** Lists approved requests with unfinished review work. */
+  unfinishedReviewerRequests(): Array<{ prKey: string; id: number }> {
+    return this.db
+      .prepare("SELECT pr_key, id FROM messages WHERE reviewer_request IN ('queued', 'running') ORDER BY id")
+      .all()
+      .map((row) => ({ prKey: String(row.pr_key), id: Number(row.id) }));
   }
 
   /**

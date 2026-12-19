@@ -1,0 +1,315 @@
+// One local Codex App Server connection shared by ReviewBuddy's Codex turns.
+import { spawn } from "node:child_process";
+import type { ChildProcessByStdio } from "node:child_process";
+import { createInterface } from "node:readline";
+import type { Readable, Writable } from "node:stream";
+import type { AgentReply, NativeReviewerEvent } from "./agent";
+
+type RecordValue = Record<string, unknown>;
+type Reject = (reason: Error) => void;
+type Route = {
+  report: (event: NativeReviewerEvent) => void;
+  child: boolean;
+  name?: string;
+  status?: NativeReviewerEvent["status"];
+};
+type Turn = {
+  id?: string;
+  replies: Map<string, string>;
+  completed: Map<string, RecordValue>;
+  resolve: (text: string) => void;
+  reject: Reject;
+};
+
+function fields(value: unknown): RecordValue {
+  return value && typeof value === "object" ? (value as RecordValue) : {};
+}
+
+const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
+  pendingInit: "Running",
+  started: "Running",
+  running: "Running",
+  interrupted: "Interrupted",
+  completed: "Complete",
+  errored: "Failed",
+  shutdown: "Stopped",
+};
+
+export class CodexAppServer {
+  private readonly child: ChildProcessByStdio<Writable, Readable, null>;
+  private readonly ready: Promise<unknown>;
+  private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: Reject }>();
+  private readonly turns = new Map<string, Turn>();
+  private readonly routes = new Map<string, Route>();
+  private nextId = 0;
+  closed = false;
+
+  constructor(path: string, cwd: string, networkAccess: boolean, githubToken: string) {
+    const env = githubToken ? { ...process.env, GH_TOKEN: githubToken } : process.env;
+    this.child = spawn(
+      path,
+      ["app-server", "-c", `sandbox_workspace_write.network_access=${networkAccess}`],
+      {
+        cwd,
+        env,
+        stdio: ["pipe", "pipe", "ignore"],
+      },
+    );
+    const disconnect = () => this.close();
+    this.child.on("error", disconnect);
+    this.child.on("close", disconnect);
+    this.child.stdin.on("error", disconnect);
+    createInterface({ input: this.child.stdout }).on("line", (line) => this.receive(line));
+    this.ready = this.request("initialize", {
+      clientInfo: { name: "reviewbuddy", title: "ReviewBuddy", version: "1" },
+      capabilities: { experimentalApi: true, requestAttestation: false },
+    })
+      .then(() => this.write({ method: "initialized" }))
+      .catch((error: unknown) => {
+        this.close();
+        throw error;
+      });
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.child.kill();
+    const error = new Error("Codex App Server disconnected.");
+    for (const { reject } of this.pending.values()) reject(error);
+    for (const { reject } of this.turns.values()) reject(error);
+    this.pending.clear();
+    this.turns.clear();
+    for (const [threadId, route] of this.routes) {
+      if (route.child && (!route.status || route.status === "Running")) {
+        this.reportChild(route, { threadId, status: "Interrupted" });
+      }
+    }
+    this.routes.clear();
+  }
+
+  async runTurn(
+    threadId: string,
+    options: RecordValue,
+    input: string,
+    outputSchema: RecordValue | undefined,
+    report: Route["report"],
+  ): Promise<AgentReply> {
+    await this.ready;
+    const result = fields(
+      await (threadId
+        ? this.request("thread/resume", { ...options, threadId, excludeTurns: true })
+        : this.request("thread/start", options)),
+    );
+    const id = fields(result.thread).id;
+    if (typeof id !== "string") throw new Error("Codex App Server did not return a thread ID.");
+    this.routes.set(id, { report, child: false });
+    if (this.turns.has(id)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
+    const final = new Promise<string>((resolve, reject) => {
+      this.turns.set(id, { replies: new Map(), completed: new Map(), resolve, reject });
+    });
+    const start = this.request("turn/start", {
+      threadId: id,
+      input: [{ type: "text", text: input, text_elements: [] }],
+      outputSchema,
+    }).then((result) => {
+      const turnId = fields(fields(result).turn).id;
+      if (typeof turnId !== "string") throw new Error("Codex App Server did not return a turn ID.");
+      const turn = this.turns.get(id);
+      if (turn) {
+        turn.id = turnId;
+        this.finish(turn);
+      }
+    });
+    try {
+      const [, text] = await Promise.all([start, final]);
+      return { text, threadId: id };
+    } finally {
+      this.turns.delete(id);
+    }
+  }
+
+  private write(message: RecordValue): void {
+    this.child.stdin.write(JSON.stringify(message) + "\n");
+  }
+
+  private request(method: string, params: RecordValue): Promise<unknown> {
+    if (this.closed) return Promise.reject(new Error("Codex App Server disconnected."));
+    const id = ++this.nextId;
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Codex App Server did not answer ${method}.`));
+      }, 30000);
+      this.pending.set(id, {
+        resolve: (result) => {
+          clearTimeout(timeout);
+          resolve(result);
+        },
+        reject: (error) => {
+          clearTimeout(timeout);
+          reject(error);
+        },
+      });
+      this.write({ id, method, params });
+    });
+  }
+
+  private receive(line: string): void {
+    if (this.closed) return;
+    let message: RecordValue;
+    try {
+      message = fields(JSON.parse(line));
+    } catch {
+      return;
+    }
+    if (typeof message.method === "string") {
+      if (typeof message.id === "string" || typeof message.id === "number") {
+        // This client never grants tool, command, or permission requests.
+        this.write({
+          id: message.id,
+          error: { code: -32601, message: "ReviewBuddy does not handle interactive requests." },
+        });
+      } else {
+        this.notification(message.method, fields(message.params));
+      }
+      return;
+    }
+    if (typeof message.id !== "number") return;
+    const request = this.pending.get(message.id);
+    if (!request) return;
+    this.pending.delete(message.id);
+    if (message.error) {
+      const { message: reason } = fields(message.error);
+      request.reject(new Error(typeof reason === "string" ? reason : "Codex App Server request failed."));
+    } else {
+      request.resolve(message.result);
+    }
+  }
+
+  private childAgent(parentId: string, id: unknown, status: unknown, name?: unknown, text?: unknown): void {
+    if (typeof id !== "string" || id === parentId) return;
+    const parent = this.routes.get(parentId);
+    if (!parent) return;
+    const previous = this.routes.get(id);
+    if (previous && !previous.child) return;
+    const label = typeof name === "string" && name ? name : previous?.name;
+    const nameChanged = label !== previous?.name;
+    const route = previous ?? { report: parent.report, child: true };
+    route.name = label;
+    this.routes.set(id, route);
+    if (!previous) {
+      // Subscribe to the running child without sending it a turn or changing its configuration.
+      void this.request("thread/resume", { threadId: id, excludeTurns: true })
+        .then((result) => {
+          const thread = fields(fields(result).thread);
+          if (thread.id === id) this.childThread(thread, parentId);
+        })
+        .catch(() => undefined);
+    }
+    if (!previous || nameChanged || NATIVE_STATUS[String(status)] || typeof text === "string") {
+      this.reportChild(route, {
+        threadId: id,
+        name: label,
+        status: NATIVE_STATUS[String(status)],
+        text: typeof text === "string" ? text : undefined,
+      });
+    }
+  }
+
+  private reportChild(route: Route, event: NativeReviewerEvent): void {
+    if (event.status) route.status = event.status;
+    route.report(event);
+  }
+
+  private finish(turn: Turn): void {
+    if (!turn.id) return;
+    const completed = turn.completed.get(turn.id);
+    if (!completed) return;
+    if (completed.status === "completed") {
+      turn.resolve(turn.replies.get(turn.id) ?? "");
+    } else {
+      const reason = fields(completed.error).message;
+      turn.reject(new Error(typeof reason === "string" ? reason : `Codex turn ${String(completed.status)}.`));
+    }
+  }
+
+  private childThread(thread: RecordValue, knownParentId?: string): void {
+    const source = fields(fields(fields(thread.source).subAgent).thread_spawn);
+    const parent = knownParentId ?? thread.parentThreadId ?? source.parent_thread_id;
+    if (typeof parent !== "string" || typeof thread.id !== "string") return;
+    const previous = this.routes.get(thread.id);
+    const name = thread.agentNickname ?? source.agent_nickname ?? previous?.name ?? thread.name;
+    this.childAgent(parent, thread.id, previous ? undefined : "started", name);
+  }
+
+  private notification(method: string, params: RecordValue): void {
+    if (method === "thread/started") {
+      this.childThread(fields(params.thread));
+      return;
+    }
+    const id = params.threadId;
+    if (typeof id !== "string") return;
+    const route = this.routes.get(id);
+    if (!route) return;
+    const turn = this.turns.get(id);
+    const item = fields(params.item);
+    if ((method === "item/started" || method === "item/completed") && item.type === "collabAgentToolCall") {
+      const states = fields(item.agentsStates);
+      const ids: unknown[] = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : [];
+      for (const childId of ids) {
+        const state = fields(states[String(childId)]);
+        this.childAgent(
+          id,
+          childId,
+          state.status,
+          undefined,
+          state.status === "completed" ? state.message : undefined,
+        );
+      }
+    }
+    if ((method === "item/started" || method === "item/completed") && item.type === "collabToolCall") {
+      const state = fields(item.agentStatus);
+      const status = typeof item.agentStatus === "string" ? item.agentStatus : state.status;
+      this.childAgent(
+        id,
+        item.newThreadId ?? item.receiverThreadId,
+        status,
+        undefined,
+        status === "completed" ? state.message : undefined,
+      );
+    }
+    if ((method === "item/started" || method === "item/completed") && item.type === "subAgentActivity") {
+      if (typeof item.agentThreadId === "string") {
+        const path = this.routes.get(item.agentThreadId)?.name ? undefined : item.agentPath;
+        this.childAgent(id, item.agentThreadId, item.kind, path);
+      }
+    }
+    if (method === "item/completed" && item.type === "agentMessage" && typeof item.text === "string") {
+      if (turn && typeof params.turnId === "string" && (!turn.id || params.turnId === turn.id)) {
+        turn.replies.set(params.turnId, item.text);
+      }
+      if (route.child && item.phase !== "commentary") route.report({ threadId: id, text: item.text });
+    }
+    if (method === "thread/status/changed" && route.child) {
+      const status = fields(params.status).type;
+      if (status === "active" || status === "systemError") {
+        this.reportChild(route, { threadId: id, status: status === "active" ? "Running" : "Failed" });
+      }
+    }
+    if (method === "turn/completed") {
+      const completed = fields(params.turn);
+      const succeeded = completed.status === "completed";
+      if (turn && typeof completed.id === "string" && (!turn.id || completed.id === turn.id)) {
+        turn.completed.set(completed.id, completed);
+        this.finish(turn);
+      }
+      if (route.child) {
+        this.reportChild(route, {
+          threadId: id,
+          status: succeeded ? "Complete" : completed.status === "interrupted" ? "Interrupted" : "Failed",
+        });
+      }
+    }
+  }
+}

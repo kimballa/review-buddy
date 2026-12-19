@@ -11,7 +11,6 @@ import { composerKeyAction } from "../../../shared/composerKeys";
 import type { ComposerKeyAction } from "../../../shared/composerKeys";
 import { CiIndicator } from "./CiIndicator";
 import { Markdown } from "./Markdown";
-import { PostCommentDialog } from "./PostCommentDialog";
 import { PromptText } from "./PromptText";
 import { useSkillNames } from "../useSkillNames";
 import { PrLink } from "./PrLink";
@@ -36,6 +35,10 @@ export interface ConversationPaneProps {
   agentName: string;
   /** When true, new messages appear without animating in. */
   reducedMotion: boolean;
+  /** Current PR's unsent chat message. */
+  draft: string;
+  setDraft: (draft: string) => void;
+  onPostQuestions: (body: string) => void;
 }
 
 function timeOf(iso: string): string {
@@ -45,6 +48,10 @@ function timeOf(iso: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function reviewerKey(label: string, nativeThreadId?: string): string {
+  return nativeThreadId ? `native:${nativeThreadId}` : `reviewer:${label}`;
 }
 
 function MessageView({
@@ -60,7 +67,7 @@ function MessageView({
   agentName: string;
   fileIndex: PrFileIndex | null;
   queued: boolean;
-  select: (name: string) => void;
+  select: (id: string) => void;
   onPostQuestions: (markdown: string) => void;
   skills: ReadonlySet<string>;
 }): ReactElement {
@@ -79,7 +86,7 @@ function MessageView({
                 href="#conversation"
                 onClick={(e) => {
                   e.preventDefault();
-                  select(launch);
+                  select(reviewerKey(launch, message.nativeThreadId));
                 }}
               >
                 {launch}
@@ -124,6 +131,12 @@ function MessageView({
         source={message.body}
         fileIndex={fileIndex}
         onPostQuestions={message.role === "agent" ? onPostQuestions : undefined}
+        reviewerRequest={
+          message.reviewerRequest && {
+            status: message.reviewerRequest,
+            onStart: () => window.reviewBuddy.startReviewers(message.prKey, message.id),
+          }
+        }
         skills={message.role === "user" ? skills : undefined}
       />
     </div>
@@ -142,19 +155,28 @@ export function ConversationPane({
   activity,
   agentName,
   reducedMotion,
+  draft,
+  setDraft,
+  onPostQuestions,
 }: ConversationPaneProps): ReactElement {
-  const [choice, setChoice] = useState({ key: pr.key, name: "" });
-  /** Comment text being edited in the post-comment dialog for `pr`, or undefined when it is closed. */
-  const [commentDraft, setCommentDraft] = useState<{ key: string; body: string } | undefined>(undefined);
-  const reviewers = [
-    ...new Set(allMessages?.flatMap((message) => (message.reviewer ? [message.reviewer] : []))),
-  ];
-  const reviewer = choice.key === pr.key && reviewers.includes(choice.name) ? choice.name : "";
-  const messages = allMessages?.filter((message) => (message.reviewer ?? "") === reviewer);
-  function select(name: string): void {
-    setChoice({ key: pr.key, name });
+  const [choice, setChoice] = useState({ key: pr.key, id: "" });
+  const reviewers = new Map<string, string>();
+  const nativeStatuses = new Map<string, string>();
+  for (const { reviewer, nativeThreadId, role, body } of allMessages ?? []) {
+    if (!reviewer) continue;
+    const id = reviewerKey(reviewer, nativeThreadId);
+    reviewers.set(id, reviewer);
+    if (nativeThreadId && role === "activity") nativeStatuses.set(id, body);
   }
-  const [draft, setDraft] = useState<string>("");
+  const reviewerId = choice.key === pr.key && reviewers.has(choice.id) ? choice.id : "";
+  const reviewer = reviewers.get(reviewerId) ?? "";
+  const messages = allMessages?.filter(
+    (message) =>
+      (message.reviewer ? reviewerKey(message.reviewer, message.nativeThreadId) : "") === reviewerId,
+  );
+  function select(id: string): void {
+    setChoice({ key: pr.key, id });
+  }
   // Refetched when the conversation grows so a skill added since the last message still links.
   const skills: ReadonlySet<string> = useSkillNames(allMessages?.length);
   // Changed files for code-reference links, tagged with the PR and head they describe.
@@ -268,9 +290,13 @@ export function ConversationPane({
               className="popup"
               onClick={(e) => e.currentTarget.hidePopover()}
             >
-              {["", ...reviewers].map((name) => (
-                <button key={name} aria-pressed={name === reviewer} onClick={() => select(name)}>
-                  {name || "ReviewBuddy (main)"}
+              <button aria-pressed={!reviewerId} onClick={() => select("")}>
+                ReviewBuddy (main)
+              </button>
+              {[...reviewers].map(([id, name]) => (
+                <button key={id} aria-pressed={id === reviewerId} onClick={() => select(id)}>
+                  {name}
+                  {nativeStatuses.has(id) && ` · ${nativeStatuses.get(id)}`}
                 </button>
               ))}
             </div>
@@ -342,7 +368,7 @@ export function ConversationPane({
                   select={select}
                   fileIndex={fileIndex}
                   queued={activity?.queuedMessageIds.includes(message.id) ?? false}
-                  onPostQuestions={(body: string) => setCommentDraft({ key: pr.key, body })}
+                  onPostQuestions={onPostQuestions}
                   skills={skills}
                 />
               </div>
@@ -392,13 +418,6 @@ export function ConversationPane({
           Send
         </button>
       </div>
-      {commentDraft && (
-        <PostCommentDialog
-          prKey={commentDraft.key}
-          initialBody={commentDraft.body}
-          onClose={() => setCommentDraft(undefined)}
-        />
-      )}
     </section>
   );
 }
