@@ -393,14 +393,6 @@ body.resizing {
   z-index: 1;
   pointer-events: none;
 }
-.cursor-setting {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-}
-
 #settings button {
   display: flex;
   align-items: center;
@@ -471,7 +463,7 @@ body.resizing {
 
 /* ---------- Queue list ---------- */
 
-:is(.queue, .content, .empty-state) {
+:is(.queue, .content) {
   margin: 10px;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -485,7 +477,7 @@ body.resizing {
   padding: 8px 8px 40px;
 }
 
-:is(.content, .empty-state) {
+.content {
   margin-left: 5px;
 }
 
@@ -836,14 +828,30 @@ body.resizing {
 
 .empty-state {
   display: grid;
-  place-content: center;
+  place-items: center;
+  min-width: 0;
+  padding: 20px;
+}
+
+.empty-state-card {
+  display: grid;
   gap: 10px;
+  padding: 16px 20px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--panel-shadow);
   text-align: center;
   color: var(--text-dim);
-  font-family: var(--font-mono);
+}
+
+.empty-state-message {
+  color: var(--text);
+  font-size: 18px;
 }
 
 .empty-state .big {
+  font-family: var(--font-mono);
   font-size: 31px;
   color: var(--accent);
   text-shadow: var(--glow);
@@ -1211,6 +1219,15 @@ body.resizing {
 .app[data-cursor="block"] .composer textarea {
   caret-shape: block;
   caret-color: var(--accent);
+}
+
+.app[data-cursor="block"] .composer textarea:focus:placeholder-shown {
+  letter-spacing: 0.3em;
+}
+
+.app[data-cursor="block"] .composer textarea:focus::placeholder {
+  letter-spacing: normal;
+  padding-inline-start: calc(1ch + 2px);
 }
 
 .app[data-cursor="underscore"] .composer textarea {

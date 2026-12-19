@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactElement } from "react";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth } from "../../shared/layout";
-import { isCursorPreference } from "../../shared/theme";
 import { SECTION_IDS } from "../../shared/types";
 import type {
   AppSnapshot,
@@ -41,6 +40,47 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string }> = [
   { value: "dark", label: "DARK" },
 ];
 
+const BREAK_MESSAGES: readonly string[] = [
+  "Go take a break. You’ve earned it.",
+  "Go touch grass.",
+  "Actually write some code for once.",
+  "Go refill your coffee.",
+  "Take a lap. The queue can wait.",
+  "Look at something that isn’t a diff.",
+];
+
+function EmptyState({
+  showDone,
+  hasActiveReviews,
+  onAdd,
+}: {
+  showDone: boolean;
+  hasActiveReviews: boolean;
+  onAdd: () => void;
+}): ReactElement {
+  const [breakMessage] = useState(() => BREAK_MESSAGES[Math.floor(Math.random() * BREAK_MESSAGES.length)]);
+
+  return (
+    <div className="empty-state">
+      <div className="empty-state-card">
+        {hasActiveReviews ? (
+          <div className="empty-state-message">Select a review to inspect.</div>
+        ) : showDone ? (
+          <div className="big">NO SIGNAL</div>
+        ) : (
+          <div className="empty-state-message">{breakMessage}</div>
+        )}
+        <div>
+          <button type="button" className="link-button" aria-haspopup="dialog" onClick={onAdd}>
+            <strong>Add a PR to inspect</strong>
+          </button>{" "}
+          to get started
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /**
  * Renders the whole app and keeps it in sync with main-process change events.
  *
@@ -54,7 +94,6 @@ export function App(): ReactElement {
   const [repoFilter, setRepoFilter] = useState<string>("all");
   const [showAgents, setShowAgents] = useState(false);
   const [mine, setMine] = useState(false);
-  const [showDone, setShowDone] = useState<boolean>(true);
   const [adding, setAdding] = useState<boolean>(false);
   const [showProposals, setShowProposals] = useState<boolean>(false);
   const [themeOverride, setThemeOverride] = useState<ThemePreference | undefined>(undefined);
@@ -72,9 +111,10 @@ export function App(): ReactElement {
   useAppliedTheme(themeOverride ?? snapshot?.config.theme ?? "system");
   const reducedMotion: boolean = useReducedMotion(snapshot?.config.prefersReducedMotion ?? null);
 
-  // The explicit selection, or the first active PR once data arrives.
-  const effectiveKey: string | undefined =
-    selectedKey ?? (snapshot?.prs.find((pr) => pr.section !== "done") ?? snapshot?.prs[0])?.key;
+  const showDone: boolean = snapshot?.config.showDone ?? true;
+  const firstActive = snapshot?.prs.find((pr) => pr.section !== "done");
+  const selected = snapshot?.prs.find((pr) => pr.key === selectedKey && (showDone || pr.section !== "done"));
+  const effectiveKey = selected?.key;
   const selectedRef = useRef<string | undefined>(undefined);
 
   const loadMessages = useCallback((key: string | undefined): void => {
@@ -83,7 +123,16 @@ export function App(): ReactElement {
 
   useEffect(() => {
     const load = (): void => {
-      void window.reviewBuddy.getSnapshot().then(setSnapshot);
+      void window.reviewBuddy.getSnapshot().then((next: AppSnapshot) => {
+        setSnapshot(next);
+        // Remember the initial selection so completing it closes the pane without opening another PR.
+        setSelectedKey(
+          (current) =>
+            current ??
+            next.prs.find((pr) => pr.section !== "done")?.key ??
+            (next.config.showDone ? next.prs[0]?.key : undefined),
+        );
+      });
       loadMessages(selectedRef.current);
     };
     load();
@@ -127,7 +176,6 @@ export function App(): ReactElement {
   }, [snapshot]);
 
   if (!snapshot) return <div className="app" />;
-  const selected: TrackedPr | undefined = snapshot.prs.find((pr) => pr.key === effectiveKey);
   // Undefined until the selected PR's conversation has loaded.
   const messages: ConversationMessage[] | undefined =
     conversation.key === effectiveKey ? conversation.messages : undefined;
@@ -187,7 +235,13 @@ export function App(): ReactElement {
           mine
         </label>
         <label className="toggle">
-          <input type="checkbox" checked={showDone} onChange={(event) => setShowDone(event.target.checked)} />
+          <input
+            type="checkbox"
+            checked={showDone}
+            onChange={(event) =>
+              void window.reviewBuddy.setShowDone(event.target.checked).then(showSaveResult)
+            }
+          />
           show done
         </label>
         <span className="spacer" />
@@ -216,28 +270,12 @@ export function App(): ReactElement {
             }
           }}
         >
-          <label className="cursor-setting">
-            Cursor
-            <select
-              className="select"
-              value={snapshot.config.cursor}
-              onChange={(event) => {
-                const cursor: string = event.target.value;
-                if (isCursorPreference(cursor))
-                  void window.reviewBuddy.setCursor(cursor).then(showSaveResult);
-              }}
-            >
-              <option value="bar">Bar</option>
-              <option value="block">Block</option>
-              <option value="underscore">Underscore</option>
-            </select>
-          </label>
           <button onClick={() => void window.reviewBuddy.openConfigFile()}>Edit config...</button>
+          <button onClick={() => setShowProposals(true)}>Proposals{proposalBadge}</button>
+          <button onClick={() => setShowAgents(true)}>Review agents</button>
           <button onClick={() => void window.reviewBuddy.openPrompts().then(setSaveError)}>
             Prompts directory
           </button>
-          <button onClick={() => setShowProposals(true)}>Proposals{proposalBadge}</button>
-          <button onClick={() => setShowAgents(true)}>Review agents</button>
         </div>
         <div className="segmented" role="group" aria-label="Theme">
           {THEME_OPTIONS.map((option) => (
@@ -301,10 +339,7 @@ export function App(): ReactElement {
             reducedMotion={reducedMotion}
           />
         ) : (
-          <div className="empty-state">
-            <div className="big">NO SIGNAL</div>
-            <div>Press + to track a pull request.</div>
-          </div>
+          <EmptyState showDone={showDone} hasActiveReviews={!!firstActive} onAdd={() => setAdding(true)} />
         )}
       </div>
       {showAgents && (

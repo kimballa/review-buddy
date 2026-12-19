@@ -36,6 +36,7 @@ describe("config TOML", () => {
     );
     expect(config.theme).toBe("system");
     expect(config.cursor).toBe("bar");
+    expect(config.showDone).toBe(true);
     expect(parseConfig('cursor = "invalid"').cursor).toBe("bar");
     expect(config.pollIntervalSeconds).toBe(15);
     expect(config.personalCodePaths).toEqual(["a/"]);
@@ -65,6 +66,7 @@ describe("config TOML", () => {
         defaultRepo: "o/r",
         theme: "dark",
         cursor: "underscore",
+        showDone: false,
         prefersReducedMotion: true,
         window: { listWidth: 300, width: 1400, height: 900, x: -20, y: 40, maximized: true },
         tools: { ghPath: "/opt/homebrew/bin/gh", codexPath: "~/bin/codex" },

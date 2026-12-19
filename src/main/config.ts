@@ -63,6 +63,8 @@ export interface AppConfig {
   theme: ThemePreference;
   /** Text cursor shape in the chat composer. */
   cursor: CursorPreference;
+  /** Whether the review queue shows the Done section. */
+  showDone: boolean;
   /** Seconds between polls of each active PR; at least 15. */
   pollIntervalSeconds: number;
   /** Paths the reviewer owns or cares about, given to the triage prompt as context. */
@@ -95,6 +97,7 @@ export function defaultConfig(): AppConfig {
     defaultRepo: "",
     theme: "system",
     cursor: "bar",
+    showDone: true,
     pollIntervalSeconds: DEFAULT_POLL_SECONDS,
     personalCodePaths: [],
     reviewerLogin: "",
@@ -150,6 +153,7 @@ export function parseConfig(text: string): AppConfig {
     defaultRepo: str(data.default_repo, defaults.defaultRepo),
     theme: toThemePreference(data.theme),
     cursor: isCursorPreference(data.cursor) ? data.cursor : defaults.cursor,
+    showDone: typeof data.show_done === "boolean" ? data.show_done : defaults.showDone,
     pollIntervalSeconds:
       typeof poll === "number" && Number.isFinite(poll)
         ? Math.max(15, Math.round(poll))
@@ -207,7 +211,7 @@ function windowBoundsToml(window: WindowConfig): string {
  */
 export function renderConfig(config: AppConfig): string {
   return `# ReviewBuddy preferences. Hand-editable; ReviewBuddy rewrites this file when you change
-# the theme, window size, or queue width in the app or approve an agent config proposal.
+# preferences in the app or approve an agent config proposal.
 
 # Optional Codex overrides; empty strings use your Codex CLI defaults.
 model = ${tomlValue(config.agent.model)}
@@ -220,6 +224,8 @@ default_repo = ${tomlValue(config.defaultRepo)}
 theme = ${tomlValue(config.theme)}
 # Composer text cursor: "bar", "block", or "underscore".
 cursor = ${tomlValue(config.cursor)}
+# Show the Done section in the review queue.
+show_done = ${config.showDone}
 
 # Seconds between GitHub polls of each PR in an active section (minimum 15).
 poll_interval_seconds = ${config.pollIntervalSeconds}

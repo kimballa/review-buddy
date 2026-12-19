@@ -175,6 +175,8 @@ export interface ConfigView {
   theme: ThemePreference;
   /** Saved composer cursor shape. */
   cursor: CursorPreference;
+  /** Whether the review queue shows the Done section. */
+  showDone: boolean;
   /** Saved queue column width in CSS pixels, before clamping to the window. */
   listWidth: number;
   /** Seconds between GitHub polls. */

@@ -21,7 +21,6 @@ import type {
   CiResult,
   ConfigProposal,
   ConversationMessage,
-  CursorPreference,
   PrRef,
   SaveResult,
   SectionId,
@@ -155,6 +154,7 @@ export class ReviewService {
         defaultRepo: this.config.defaultRepo,
         theme: this.config.theme,
         cursor: this.config.cursor,
+        showDone: this.config.showDone,
         listWidth: this.config.window.listWidth,
         pollIntervalSeconds: this.config.pollIntervalSeconds,
         personalCodePaths: this.config.personalCodePaths,
@@ -479,11 +479,15 @@ export class ReviewService {
     return result;
   }
 
-  /** Persists the composer cursor shape. */
-  setCursor(cursor: CursorPreference): SaveResult {
+  /**
+   * Persists whether the review queue shows the Done section.
+   *
+   * @param showDone Whether to show completed reviews.
+   */
+  setShowDone(showDone: boolean): SaveResult {
     const result: SaveResult = this.updateConfig(
-      (fresh: AppConfig) => ({ ...fresh, cursor }),
-      `cursor = ${cursor}`,
+      (fresh: AppConfig) => ({ ...fresh, showDone }),
+      `show_done = ${showDone}`,
     );
     this.deps.onChange();
     return result;
