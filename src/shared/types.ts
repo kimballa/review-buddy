@@ -49,6 +49,9 @@ export type CiResult = "passing" | "failing";
 /** Light/dark preference stored in the config file; `system` follows the OS. */
 export type ThemePreference = "system" | "light" | "dark";
 
+/** Text cursor shape in the chat composer. */
+export type CursorPreference = "bar" | "block" | "underscore";
+
 /** Concrete theme applied to the UI after resolving a preference. */
 export type ResolvedTheme = "light" | "dark";
 
@@ -170,6 +173,8 @@ export interface ConfigView {
   defaultRepo: string;
   /** Theme preference. */
   theme: ThemePreference;
+  /** Saved composer cursor shape. */
+  cursor: CursorPreference;
   /** Saved queue column width in CSS pixels, before clamping to the window. */
   listWidth: number;
   /** Seconds between GitHub polls. */

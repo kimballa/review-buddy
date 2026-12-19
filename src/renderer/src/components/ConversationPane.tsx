@@ -388,7 +388,7 @@ export function ConversationPane({
             setDraft(textarea.value);
           }}
         />
-        <button className="btn primary" onClick={send} disabled={!!reviewer || !draft.trim()}>
+        <button className="btn primary magenta" onClick={send} disabled={!!reviewer || !draft.trim()}>
           Send
         </button>
       </div>

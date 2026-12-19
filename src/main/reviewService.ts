@@ -21,6 +21,7 @@ import type {
   CiResult,
   ConfigProposal,
   ConversationMessage,
+  CursorPreference,
   PrRef,
   SaveResult,
   SectionId,
@@ -153,6 +154,7 @@ export class ReviewService {
         reviewAgents: this.config.reviewAgents,
         defaultRepo: this.config.defaultRepo,
         theme: this.config.theme,
+        cursor: this.config.cursor,
         listWidth: this.config.window.listWidth,
         pollIntervalSeconds: this.config.pollIntervalSeconds,
         personalCodePaths: this.config.personalCodePaths,
@@ -238,31 +240,71 @@ export class ReviewService {
   }
 
   /**
-   * Adds a PR from dialog input, fetches it, and starts the first-look turn.
+   * Adds PRs from dialog input and starts a first-look turn for each new PR.
    *
-   * @param input Bare number or GitHub PR URL.
+   * @param input Bare number or GitHub PR or stack URL.
    * @returns The new key, or a user-facing error.
    */
   async addPr(input: string): Promise<AddPrResult> {
     const parsed: PrInputResult = parsePrInput(input, this.config.defaultRepo);
     if (!parsed.ok) return parsed;
-    const key: string = prKey(parsed.ref);
+    return parsed.stack ? this.addStack(parsed.ref) : this.addPrRef(parsed.ref);
+  }
+
+  private async addStack({ repo, number }: PrRef): Promise<AddPrResult> {
+    let numbers: number[];
+    try {
+      numbers = await this.deps.github.fetchStack(repo, number);
+      this.noteGhSuccess();
+    } catch (error: unknown) {
+      await this.noteGhFailure(error, true);
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+
+    let addedKey: string | undefined;
+    let trackedKey: string | undefined;
+    let added: number = 0;
+    const failures: string[] = [];
+    for (const prNumber of new Set(numbers)) {
+      const ref: PrRef = { repo, number: prNumber };
+      const tracked: TrackedPr | undefined = this.findTracked(prKey(ref));
+      if (tracked) {
+        trackedKey ??= tracked.key;
+        continue;
+      }
+      const result: AddPrResult = await this.addPrRef(ref);
+      if (result.ok) {
+        addedKey ??= result.key;
+        added += 1;
+      } else {
+        failures.push(`#${prNumber}: ${result.error}`);
+      }
+    }
+    if (failures.length) {
+      return { ok: false, error: `Added ${added} PR(s). Could not add ${failures.join("; ")}` };
+    }
+    const key: string | undefined = addedKey ?? trackedKey;
+    return key ? { ok: true, key } : { ok: false, error: "This stack has no pull requests." };
+  }
+
+  private async addPrRef(ref: PrRef): Promise<AddPrResult> {
+    const key: string = prKey(ref);
     const duplicate: AddPrResult = { ok: false, error: `${key} is already in the queue.` };
-    if (this.adding.has(key) || this.isTracked(key)) return duplicate;
+    if (this.adding.has(key) || this.findTracked(key)) return duplicate;
     this.adding.add(key);
     let snap: PrSnapshot;
     try {
-      snap = await this.deps.github.fetchPr(parsed.ref, await this.reviewerLogin());
+      snap = await this.deps.github.fetchPr(ref, await this.reviewerLogin());
       this.noteGhSuccess();
       this.deps.store.insertPr({
-        ...parsed.ref,
+        ...ref,
         title: snap.title,
         url: snap.url,
         author: snap.author,
         state: snap.state,
       });
     } catch (error: unknown) {
-      if (this.isTracked(key)) return duplicate;
+      if (this.findTracked(key)) return duplicate;
       log.warn("app", `could not add ${key}: ${error instanceof Error ? error.message : String(error)}`);
       await this.noteGhFailure(error, true);
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -285,8 +327,8 @@ export class ReviewService {
   }
 
   /** Case-insensitive lookup, so rows stored before keys were lowercased still count as duplicates. */
-  private isTracked(key: string): boolean {
-    return this.deps.store.listPrs().some((pr: TrackedPr) => pr.key.toLowerCase() === key);
+  private findTracked(key: string): TrackedPr | undefined {
+    return this.deps.store.listPrs().find((pr: TrackedPr) => pr.key.toLowerCase() === key);
   }
 
   /**
@@ -432,6 +474,16 @@ export class ReviewService {
     const result: SaveResult = this.updateConfig(
       (fresh: AppConfig) => ({ ...fresh, theme }),
       `theme = ${theme}`,
+    );
+    this.deps.onChange();
+    return result;
+  }
+
+  /** Persists the composer cursor shape. */
+  setCursor(cursor: CursorPreference): SaveResult {
+    const result: SaveResult = this.updateConfig(
+      (fresh: AppConfig) => ({ ...fresh, cursor }),
+      `cursor = ${cursor}`,
     );
     this.deps.onChange();
     return result;

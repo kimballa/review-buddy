@@ -11,26 +11,31 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #07060f;
-  --bg-glow-a: rgba(255, 43, 214, 0.16);
-  --bg-glow-b: rgba(0, 240, 255, 0.12);
-  --grid: rgba(0, 240, 255, 0.045);
-  --scanline: rgba(255, 255, 255, 0.022);
-  --panel: rgba(15, 13, 31, 0.74);
-  --panel-strong: rgba(22, 19, 45, 0.92);
-  --border: rgba(0, 240, 255, 0.2);
-  --border-strong: rgba(0, 240, 255, 0.55);
+  --radius: 6px;
+  --panel-shadow: inset 0 1px 0 #dae4ff13, 0 2px 2px #03050f66, 0 7px 18px #02061175;
+  --card-shadow: inset 0 1px 0 #dee4ff12, 0 3px 6px #04071365;
+  --button-shadow: inset 0 1px 0 #e5ebff16, 0 2px 0 #030611b5, 0 4px 6px #03061150;
+  --bg: #0b0e21;
+  --bg-glow-a: #654b9c80;
+  --bg-glow-b: #106a6970;
+  --grid: #7ec8f313;
+  --scanline: transparent;
+  --panel: #16142e94;
+  --panel-strong: #18223bf2;
+  --border: #a4b6ec32;
+  --border-strong: #bbcaff60;
   --text: #e9e6ff;
-  --text-dim: #9690c2;
-  --text-faint: #5f5a87;
-  --accent: #00f0ff;
-  --accent-2: #ff2bd6;
+  --text-dim: #aeb9d3;
+  --text-faint: #858fac;
+  --accent: #6bf1e6;
+  --accent-2: #f58bd8;
+  --magenta-fill: #f64ccf;
   --accent-3: #fcee0a;
   --accent-ink: #07060f;
-  --glow: 0 0 14px rgba(0, 240, 255, 0.45);
-  --glow-2: 0 0 14px rgba(255, 43, 214, 0.5);
-  --row: rgba(20, 17, 42, 0.66);
-  --row-hover: rgba(30, 26, 62, 0.82);
+  --glow: 0 0 8px #6bf1e650;
+  --glow-2: 0 0 8px #f58bd850;
+  --row: #17213ba6;
+  --row-hover: #253251d9;
   --row-selected: linear-gradient(100deg, rgba(255, 43, 214, 0.24), rgba(0, 240, 255, 0.1) 70%);
   --user-bubble: rgba(255, 43, 214, 0.12);
   --code-bg: rgba(5, 4, 14, 0.85);
@@ -102,6 +107,19 @@ body {
     28px 28px;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+}
+
+:root[data-theme="dark"] body {
+  background-image:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px),
+    radial-gradient(ellipse at 100% 0%, var(--bg-glow-a), transparent 77%),
+    radial-gradient(ellipse at 0% 100%, var(--bg-glow-b), transparent 84%);
+  background-size:
+    22px 22px,
+    22px 22px,
+    100% 100%,
+    100% 100%;
 }
 
 /* CRT scanlines over everything; purely decorative. */
@@ -285,6 +303,45 @@ body.resizing {
   filter: brightness(1.1);
 }
 
+:root[data-theme="dark"] .btn {
+  border-radius: var(--radius);
+  border-color: #bbcaff49;
+  background: linear-gradient(#a6baf125, #7897d613);
+  box-shadow: var(--button-shadow);
+  clip-path: none;
+  color: var(--text);
+}
+
+:root[data-theme="dark"] .btn.primary {
+  color: var(--accent);
+  background: linear-gradient(#6bf1e638, #6bf1e61a), #101e30;
+  border-color: #6bf1e66e;
+}
+
+:root[data-theme="dark"] .btn:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  filter: brightness(1.15);
+}
+
+:root[data-theme="dark"] .btn:not(:disabled):active {
+  box-shadow: inset 0 1px 3px #03061185;
+}
+
+:root[data-theme="dark"] :is(.btn.primary.magenta, .segmented button[aria-pressed="true"]) {
+  background: var(--magenta-fill);
+  border-color: var(--magenta-fill);
+  color: var(--accent-ink);
+}
+
+:root[data-theme="dark"] .btn.primary.magenta {
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+}
+
+:root[data-theme="dark"] .btn.primary.magenta:focus-visible {
+  outline-color: var(--accent-ink);
+  outline-offset: -4px;
+}
+
 .btn.icon {
   width: 30px;
   padding: 0;
@@ -315,6 +372,14 @@ body.resizing {
   z-index: 1;
   pointer-events: none;
 }
+.cursor-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+}
+
 #settings button {
   display: flex;
   align-items: center;
@@ -1089,6 +1154,24 @@ body.resizing {
   outline: none;
 }
 
+:root[data-theme="dark"] .composer textarea:focus {
+  border-color: #6bf1e6a6;
+  box-shadow: 0 0 14px #6bf1e668;
+}
+
+.app[data-cursor="block"] .composer textarea {
+  caret-shape: block;
+  caret-color: var(--accent);
+}
+
+.app[data-cursor="underscore"] .composer textarea {
+  caret-shape: underscore;
+}
+
+:root[data-reduced-motion="true"] .composer textarea {
+  caret-animation: manual;
+}
+
 .thread .status {
   padding-top: 6px;
   font-family: var(--font-mono);
@@ -1151,8 +1234,17 @@ body.resizing {
   resize: vertical;
 }
 
-.card.questions .btn {
+.question-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   margin-top: 8px;
+}
+
+.question-actions .copy-status {
+  color: var(--text-dim);
+  font-size: 13px;
 }
 
 .dialog h2 {
@@ -1525,4 +1617,83 @@ body.resizing {
   resize: vertical;
   background: var(--bg);
   border: 1px solid var(--border-strong);
+}
+
+/* ---------- Dark theme surfaces ---------- */
+
+:root[data-theme="dark"] :is(.queue, .content, .empty-state) {
+  margin: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: var(--panel-shadow);
+}
+
+:root[data-theme="dark"] .queue {
+  margin-right: 5px;
+}
+
+:root[data-theme="dark"] :is(.content, .empty-state) {
+  margin-left: 5px;
+}
+
+:root[data-theme="dark"] .topbar {
+  border-image: linear-gradient(90deg, #8054bb, #d651ac 48%, #ad456f 78%, #66448f) 1;
+  box-shadow: var(--card-shadow);
+}
+
+:root[data-theme="dark"] .logo {
+  position: relative;
+  isolation: isolate;
+}
+
+:root[data-theme="dark"] .logo::before {
+  content: "";
+  position: absolute;
+  inset: -8px -16px;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(ellipse, #ad6ac936, transparent 72%);
+}
+
+:root[data-theme="dark"] .section-header {
+  text-shadow: 0 0 7px #f58bd862;
+}
+
+:root[data-theme="dark"] .section-header .count {
+  text-shadow: none;
+}
+
+:root[data-theme="dark"] :is(.row, .pr-header, .card, .dialog, .tooltip, .popup) {
+  border-radius: var(--radius);
+  clip-path: none;
+}
+
+:root[data-theme="dark"] :is(.row, .msg.agent, .msg.user, .card, .tooltip) {
+  box-shadow: var(--card-shadow);
+}
+
+:root[data-theme="dark"] :is(.pr-header, .composer, .dialog, .popup) {
+  box-shadow: var(--panel-shadow);
+}
+
+:root[data-theme="dark"] :is(.pr-header, .msg.agent, .composer) {
+  backdrop-filter: none;
+}
+
+:root[data-theme="dark"] .row.selected {
+  overflow: hidden;
+  border-color: #6bf1e66e;
+}
+
+:root[data-theme="dark"] .card.questions {
+  background: #d881c52a;
+  border-color: #e6a0dc43;
+}
+
+:root[data-theme="dark"] .composer {
+  margin: 0 18px 14px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }

@@ -5,8 +5,8 @@ import { dirname } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { REPO_PATTERN } from "../shared/prInput";
-import { toThemePreference } from "../shared/theme";
-import type { ProposableConfigKey, Reviewer, ThemePreference } from "../shared/types";
+import { isCursorPreference, toThemePreference } from "../shared/theme";
+import type { CursorPreference, ProposableConfigKey, Reviewer, ThemePreference } from "../shared/types";
 import { log } from "./log";
 
 /** Codex sandbox modes accepted in `[agent] sandbox_mode`. */
@@ -61,6 +61,8 @@ export interface AppConfig {
   defaultRepo: string;
   /** Theme preference. */
   theme: ThemePreference;
+  /** Text cursor shape in the chat composer. */
+  cursor: CursorPreference;
   /** Seconds between polls of each active PR; at least 15. */
   pollIntervalSeconds: number;
   /** Paths the reviewer owns or cares about, given to the triage prompt as context. */
@@ -92,6 +94,7 @@ export function defaultConfig(): AppConfig {
     reviewAgents: [],
     defaultRepo: "",
     theme: "system",
+    cursor: "bar",
     pollIntervalSeconds: DEFAULT_POLL_SECONDS,
     personalCodePaths: [],
     reviewerLogin: "",
@@ -146,6 +149,7 @@ export function parseConfig(text: string): AppConfig {
     reviewAgents: parseReviewers(data),
     defaultRepo: str(data.default_repo, defaults.defaultRepo),
     theme: toThemePreference(data.theme),
+    cursor: isCursorPreference(data.cursor) ? data.cursor : defaults.cursor,
     pollIntervalSeconds:
       typeof poll === "number" && Number.isFinite(poll)
         ? Math.max(15, Math.round(poll))
@@ -214,6 +218,8 @@ default_repo = ${tomlValue(config.defaultRepo)}
 
 # "system" follows the OS appearance; "light" or "dark" force a theme.
 theme = ${tomlValue(config.theme)}
+# Composer text cursor: "bar", "block", or "underscore".
+cursor = ${tomlValue(config.cursor)}
 
 # Seconds between GitHub polls of each PR in an active section (minimum 15).
 poll_interval_seconds = ${config.pollIntervalSeconds}

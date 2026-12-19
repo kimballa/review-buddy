@@ -242,6 +242,12 @@ export class DemoGitHub implements GitHubClient {
   }
 
   /** @inheritdoc */
+  async fetchStack(_repo: string, stackNumber: number): Promise<number[]> {
+    if (this.authFailure) throw new Error(DEMO_AUTH_ERRORS[this.authFailure]);
+    return [stackNumber, stackNumber + 1, stackNumber + 2];
+  }
+
+  /** @inheritdoc */
   async fetchPr(ref: PrRef): Promise<PrSnapshot> {
     // Network-like latency so Sync's in-progress state is visible in the demo.
     await new Promise((resolve) => setTimeout(resolve, DEMO_LATENCY_MS));
