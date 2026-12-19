@@ -10,6 +10,7 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
   "observes native child activity announced by %s",
   async (announcement) => {
     const cwd = mkdtempSync(join(tmpdir(), "rb-app-server-"));
+    const packagedRuntime = join(cwd, "data", "runtime");
     writeFileSync(
       join(cwd, "app-server"),
       `
@@ -22,7 +23,23 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
     createInterface({ input: process.stdin }).on("line", (line) => {
       const { id, method, params } = JSON.parse(line);
       if (method === "initialize") send({ id, result: {} });
+      if (method === "project/create") {
+        assert.equal(params.name, "ReviewBuddy-agents");
+        assert.deepEqual(params.roots, [{ path: ${JSON.stringify(packagedRuntime)} }]);
+        send({ id, result: { project: { id: "rb-project" } } });
+      }
+      if (method === "project/read") {
+        assert.equal(params.projectId, "rb-project");
+        send({ id, result: { project: { roots: [{ path: ${JSON.stringify(packagedRuntime)} }] } } });
+      }
+      if (method === "project/update") {
+        assert.equal(params.projectId, "rb-project");
+        assert.deepEqual(params.roots, [{ path: ${JSON.stringify(packagedRuntime)} }, { path: ${JSON.stringify(cwd)} }]);
+        send({ id, result: {} });
+      }
       if (method === "thread/start") {
+        assert.equal(params.projectId, "rb-project");
+        assert.equal(params.cwd, ${JSON.stringify(cwd)});
         assert.equal(params.sandbox, "read-only");
         assert.equal(params.approvalPolicy, "never");
         assert.equal(params.model, "fake-model");
@@ -98,7 +115,12 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
     });
   `,
     );
-    const agent = new CodexAgent(parseConfig('model = "fake-model"').agent, cwd, process.execPath);
+    const agent = new CodexAgent(
+      parseConfig('model = "fake-model"').agent,
+      cwd,
+      process.execPath,
+      packagedRuntime,
+    );
     try {
       const events: NativeReviewerEvent[] = [];
       const summaries: string[] = [];

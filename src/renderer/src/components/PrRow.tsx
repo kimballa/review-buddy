@@ -45,6 +45,7 @@ function sideOf(event: DragEvent<HTMLDivElement>): DropSide {
  */
 export function PrRow(props: PrRowProps): ReactElement {
   const { pr, activity } = props;
+  const label = `${pr.repo.split("/")[1]}#${pr.number}`;
   const classes: string[] = ["row"];
   if (props.selected) classes.push("selected");
   if (props.dragging) classes.push("dragging");
@@ -53,7 +54,7 @@ export function PrRow(props: PrRowProps): ReactElement {
     : activity?.pendingFollowUp
       ? "pending"
       : undefined;
-  return (
+  const row = (
     <div
       className={classes.join(" ")}
       role="option"
@@ -75,9 +76,7 @@ export function PrRow(props: PrRowProps): ReactElement {
       <span className="ci">
         <CiIndicator status={pr.ciStatus} lastResult={pr.lastCiResult} detail={pr.ciDetail} />
       </span>
-      <Tooltip content={pr.title}>
-        <span className="row-title">{pr.title}</span>
-      </Tooltip>
+      <span className="row-title">{pr.title}</span>
       <Tooltip content="Open on GitHub">
         <button
           className="row-link"
@@ -91,7 +90,7 @@ export function PrRow(props: PrRowProps): ReactElement {
         </button>
       </Tooltip>
       <span className="row-meta">
-        <PrLink url={pr.url} prKey={pr.key} text={`${pr.repo.split("/")[1]}#${pr.number}`} />
+        <PrLink url={pr.url} prKey={pr.key} text={label} />
         <span>@{pr.author}</span>
       </span>
       <span className="row-meta">
@@ -108,4 +107,5 @@ export function PrRow(props: PrRowProps): ReactElement {
       </span>
     </div>
   );
+  return <Tooltip content={`${label}: ${pr.title}`}>{row}</Tooltip>;
 }

@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import type { ChildProcessByStdio } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
+import { errorText, log } from "../log";
 import type { AgentReply, NativeReviewerEvent } from "./agent";
 
 type RecordValue = Record<string, unknown>;
@@ -42,13 +43,20 @@ const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
 export class CodexAppServer {
   private readonly child: ChildProcessByStdio<Writable, Readable, null>;
   private readonly ready: Promise<unknown>;
+  private projectId: Promise<string | undefined> | undefined;
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: Reject }>();
   private readonly turns = new Map<string, Turn>();
   private readonly routes = new Map<string, Route>();
   private nextId = 0;
   closed = false;
 
-  constructor(path: string, cwd: string, networkAccess: boolean, githubToken: string) {
+  constructor(
+    path: string,
+    private readonly cwd: string,
+    networkAccess: boolean,
+    githubToken: string,
+    private readonly packagedRuntime: string,
+  ) {
     const env = githubToken ? { ...process.env, GH_TOKEN: githubToken } : process.env;
     this.child = spawn(
       path,
@@ -101,10 +109,12 @@ export class CodexAppServer {
     onReasoning?: Turn["onReasoning"],
   ): Promise<AgentReply> {
     await this.ready;
+    // Start directly in the existing runtime directory, including for read-only turns.
+    const params = { ...options, cwd: this.cwd };
     const result = fields(
       await (threadId
-        ? this.request("thread/resume", { ...options, threadId, excludeTurns: true })
-        : this.request("thread/start", options)),
+        ? this.request("thread/resume", { ...params, threadId, excludeTurns: true })
+        : this.request("thread/start", { ...params, projectId: await this.reviewBuddyProject() })),
     );
     const id = fields(result.thread).id;
     if (typeof id !== "string") throw new Error("Codex App Server did not return a thread ID.");
@@ -141,6 +151,33 @@ export class CodexAppServer {
     } finally {
       this.turns.delete(id);
     }
+  }
+
+  private reviewBuddyProject(): Promise<string | undefined> {
+    return (this.projectId ??= this.registerProject().catch((error: unknown) => {
+      log.warn("agent", `could not register ReviewBuddy-agents: ${errorText(error)}`);
+      return undefined;
+    }));
+  }
+
+  private async registerProject(): Promise<string> {
+    const created = fields(
+      await this.request("project/create", {
+        name: "ReviewBuddy-agents",
+        // Use the same identity from the checkout and the packaged app.
+        idempotencyKey: `com.kimballa.reviewbuddy.agents:${this.packagedRuntime}`,
+        roots: [{ path: this.packagedRuntime }],
+      }),
+    );
+    const id = fields(created.project).id;
+    if (typeof id !== "string") throw new Error("Codex App Server did not return a project ID.");
+    const current = fields(await this.request("project/read", { projectId: id }));
+    const roots = fields(current.project).roots;
+    if (!Array.isArray(roots)) throw new Error("Codex App Server did not return project roots.");
+    if (!roots.some((root) => fields(root).path === this.cwd)) {
+      await this.request("project/update", { projectId: id, roots: [...roots, { path: this.cwd }] });
+    }
+    return id;
   }
 
   private write(message: RecordValue): void {

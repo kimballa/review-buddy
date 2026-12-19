@@ -24,6 +24,9 @@ importers:
       '@fontsource-variable/hanken-grotesk':
         specifier: 5.3.1
         version: 5.3.1
+      '@openai/codex':
+        specifier: 0.178.0
+        version: 0.178.0
       '@types/node':
         specifier: 24.19.5
         version: 24.19.5

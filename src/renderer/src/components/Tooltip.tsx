@@ -11,13 +11,20 @@ const SHOW_DELAY_MS: number = 150;
 /** Fade-out time; matches the `tooltip-out` animation in app.css. */
 const FADE_MS: number = 100;
 
+let dismissActiveTooltip: (() => void) | undefined;
+
+function tooltipAnchor(target: EventTarget | null): Element | null {
+  return target instanceof Element ? target.closest("[data-tooltip-anchor]") : null;
+}
+
 /** Props the tooltip adds to (and chains with) on the element it describes. */
 interface AnchorProps {
-  onMouseEnter?: (event: MouseEvent<HTMLElement>) => void;
+  onMouseOver?: (event: MouseEvent<HTMLElement>) => void;
   onMouseLeave?: (event: MouseEvent<HTMLElement>) => void;
   onFocus?: (event: FocusEvent<HTMLElement>) => void;
   onBlur?: (event: FocusEvent<HTMLElement>) => void;
   onPointerDown?: (event: PointerEvent<HTMLElement>) => void;
+  "data-tooltip-anchor"?: boolean;
   "aria-describedby"?: string;
   "aria-label"?: string;
 }
@@ -75,11 +82,23 @@ export function Tooltip({ content, children }: TooltipProps): ReactElement {
   const showTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  const show = useCallback((anchor: HTMLElement): void => {
+  const dismiss = useCallback((): void => {
     clearTimeout(hideTimer.current);
-    clearTimeout(showTimer.current);
-    showTimer.current = setTimeout(() => setOpen({ anchor, leaving: false }), SHOW_DELAY_MS);
+    setOpen(undefined);
   }, []);
+
+  const show = useCallback(
+    (anchor: HTMLElement): void => {
+      clearTimeout(hideTimer.current);
+      clearTimeout(showTimer.current);
+      showTimer.current = setTimeout(() => {
+        if (dismissActiveTooltip !== dismiss) dismissActiveTooltip?.();
+        dismissActiveTooltip = dismiss;
+        setOpen({ anchor, leaving: false });
+      }, SHOW_DELAY_MS);
+    },
+    [dismiss],
+  );
 
   const hide = useCallback((): void => {
     clearTimeout(showTimer.current);
@@ -92,8 +111,9 @@ export function Tooltip({ content, children }: TooltipProps): ReactElement {
     () => () => {
       clearTimeout(showTimer.current);
       clearTimeout(hideTimer.current);
+      if (dismissActiveTooltip === dismiss) dismissActiveTooltip = undefined;
     },
-    [],
+    [dismiss],
   );
 
   useEffect(() => {
@@ -114,9 +134,14 @@ export function Tooltip({ content, children }: TooltipProps): ReactElement {
       {/* The handlers read timer refs only when events fire; the rule cannot see that through cloneElement. */}
       {/* eslint-disable-next-line react-hooks/refs */}
       {cloneElement(children, {
-        onMouseEnter: (event: MouseEvent<HTMLElement>) => {
-          props.onMouseEnter?.(event);
-          show(event.currentTarget);
+        "data-tooltip-anchor": true,
+        onMouseOver: (event: MouseEvent<HTMLElement>) => {
+          props.onMouseOver?.(event);
+          // A nested tooltip owns its part of the card. Only transitions between anchors matter.
+          const anchor = tooltipAnchor(event.target);
+          if (anchor === tooltipAnchor(event.relatedTarget)) return;
+          if (anchor === event.currentTarget) show(event.currentTarget);
+          else hide();
         },
         onMouseLeave: (event: MouseEvent<HTMLElement>) => {
           props.onMouseLeave?.(event);
@@ -125,7 +150,11 @@ export function Tooltip({ content, children }: TooltipProps): ReactElement {
         onFocus: (event: FocusEvent<HTMLElement>) => {
           props.onFocus?.(event);
           // Keyboard focus only; a mouse click also focuses buttons and should not pop a tooltip.
-          if (event.currentTarget.matches(":focus-visible")) show(event.currentTarget);
+          if (event.target === event.currentTarget && event.target.matches(":focus-visible")) {
+            show(event.currentTarget);
+          } else if (tooltipAnchor(event.target) !== event.currentTarget) {
+            hide();
+          }
         },
         onBlur: (event: FocusEvent<HTMLElement>) => {
           props.onBlur?.(event);

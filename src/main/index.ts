@@ -70,9 +70,9 @@ function demoPaths(): AppPaths {
   );
 }
 
-function createAgent(config: AppConfig, runtime: string): ReviewAgent {
+function createAgent(config: AppConfig, runtime: string, packagedRuntime: string): ReviewAgent {
   if (config.agent.kind === "fake") return new FakeAgent();
-  return new CodexAgent(config.agent, runtime, config.tools.codexPath);
+  return new CodexAgent(config.agent, runtime, config.tools.codexPath, packagedRuntime);
 }
 
 /** Simulated gh problem for the demo from `REVIEWBUDDY_DEMO_GH_AUTH` (`fail` or `missing`). */
@@ -110,6 +110,7 @@ function logToolPaths(config: AppConfig): void {
   if (!codex.ok) log.warn("app", codex.error);
   else if (codex.source === "config") log.info("app", `codex: ${codex.path} (from [tools] codex_path)`);
   else if (codex.source === "path") log.info("app", `codex: ${codex.path} (found on PATH)`);
+  else if (codex.source === "bundled") log.info("app", `codex: ${codex.path} (installed with the SDK)`);
   else if (app.isPackaged)
     log.warn("app", `codex: not found; agent turns will fail: ${CODEX_MISSING_MESSAGE}`);
   else
@@ -121,7 +122,8 @@ let skillRoots: string[] = [];
 
 async function createService(): Promise<ReviewService | undefined> {
   const paths: AppPaths = DEMO ? demoPaths() : resolveAppPaths(process.env, homedir());
-  const runtime = join(app.isPackaged ? paths.dataDir : app.getAppPath(), "runtime");
+  const packagedRuntime = join(paths.dataDir, "runtime");
+  const runtime = app.isPackaged ? packagedRuntime : join(app.getAppPath(), "runtime");
   if (app.isPackaged) {
     rmSync(runtime, { recursive: true, force: true });
     cpSync(join(process.resourcesPath, "runtime"), runtime, { recursive: true });
@@ -179,7 +181,7 @@ async function createService(): Promise<ReviewService | undefined> {
   return new ReviewService({
     store,
     github,
-    agent: createAgent(config, runtime),
+    agent: createAgent(config, runtime, packagedRuntime),
     promptsDir,
     configFile,
     config,
