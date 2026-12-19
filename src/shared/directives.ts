@@ -1,7 +1,8 @@
 // Parses the structured `reviewbuddy-*` fenced blocks that agents embed in markdown replies.
 
 import { toSectionId } from "./sections";
-import type { ProposableConfigKey, SectionId } from "./types";
+import { RECOMMENDATIONS } from "./types";
+import type { ProposableConfigKey, Recommendation, SectionId } from "./types";
 
 /** Fence language for a classification directive. */
 export const CLASSIFICATION_LANG: string = "reviewbuddy-classification";
@@ -17,8 +18,10 @@ export interface ClassificationDirective {
   section: SectionId;
   /** Triage tag such as "Trivial" or "Security, auth, permissions"; may be empty. */
   tag: string;
-  /** Why the agent chose this section. */
+  /** Why the agent chose this section and recommendation. */
   reason: string;
+  /** Advice about the whole PR as it stands now, not just the latest push; absent in older replies. */
+  recommendation?: Recommendation;
   /** Replacement PR summary in markdown; empty keeps the existing summary. */
   summary: string;
 }
@@ -69,11 +72,15 @@ export function parseClassification(body: string): ClassificationDirective | und
   const record: Record<string, unknown> = data as Record<string, unknown>;
   const section: SectionId | undefined = toSectionId(record.section);
   if (!section) return undefined;
+  const recommendation: Recommendation | undefined = RECOMMENDATIONS.find(
+    (id) => id === record.recommendation,
+  );
   return {
     section,
     tag: asString(record.tag),
     reason: asString(record.reason),
     summary: asString(record.summary),
+    ...(recommendation && { recommendation }),
   };
 }
 

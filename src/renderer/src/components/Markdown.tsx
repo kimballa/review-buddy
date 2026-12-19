@@ -15,7 +15,7 @@ import {
   parseProposal,
   parseQuestions,
 } from "../../../shared/directives";
-import { SECTION_TITLES } from "../../../shared/types";
+import { RECOMMENDATION_TITLES, SECTION_TITLES } from "../../../shared/types";
 import { highlight } from "../highlighter";
 import { CODE_REF_CLASS, remarkCodeRefs } from "../../../shared/remarkCodeRefs";
 import { Tooltip } from "./Tooltip";
@@ -72,8 +72,13 @@ function DirectiveCard({ lang, body }: { lang: string; body: string }): ReactEle
     const directive = parseClassification(body);
     if (!directive) return null;
     return (
-      <div className="card">
-        <div className="card-title">⟐ Classified → {SECTION_TITLES[directive.section]}</div>
+      <div className="card bottom-line">
+        <div className="card-title">
+          {directive.recommendation ? "⟐ Whole PR" : "⟐ Classified"} → {SECTION_TITLES[directive.section]}
+        </div>
+        {directive.recommendation && (
+          <div className="recommendation">{RECOMMENDATION_TITLES[directive.recommendation]}</div>
+        )}
         {directive.tag && <span className="chip">{directive.tag}</span>} {directive.reason}
       </div>
     );

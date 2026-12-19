@@ -59,7 +59,7 @@ const stock = {
   "specialist-review":
     "Report your findings to ReviewBuddy.\n\n[INSTRUCTION]\n\n[PR_URL]\n\n[PR_DETAILS]\n\n[PATCH]",
   "combine-reviews":
-    "Fold the specialist feedback into your first look. Report additional findings and any changes to your recommendation. Use /directives if the classification changes.\n\n[FEEDBACK]",
+    "Fold the specialist feedback into your first look. Report additional findings, then end with the /bottom-line recommendation for the whole PR.\n\n[FEEDBACK]",
 };
 
 export type Operation = keyof typeof stock;

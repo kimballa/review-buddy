@@ -11,8 +11,9 @@ last reviewed commit to the current head, even when several commits landed.
 1. Summarize what changed, in proportion to its size.
 2. Apply the feedback-addressed skill to the reviewer's comment threads.
 3. Re-apply the triage-depth rules to the new patch only.
-4. End with one `reviewbuddy-classification` block. A few corrections, or several simple one-liners
-   that all implement the reviewer's feedback, belong in `quickGlance`. Leave `summary` empty
-   unless the PR's purpose changed.
+4. End with one `reviewbuddy-classification` block whose `recommendation` is about the whole PR,
+   not just the new patch or comments, and revise it if this turn changes the picture. A few
+   corrections, or several simple one-liners that all implement the reviewer's feedback, belong in
+   `quickGlance`. Leave `summary` empty unless the PR's purpose changed.
 
-Read and apply [feedback-addressed](../feedback-addressed/SKILL.md), [triage-depth](../triage-depth/SKILL.md), [directives](../directives/SKILL.md).
+Read and apply [feedback-addressed](../feedback-addressed/SKILL.md), [triage-depth](../triage-depth/SKILL.md), [bottom-line](../bottom-line/SKILL.md), [directives](../directives/SKILL.md).

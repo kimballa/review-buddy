@@ -9,4 +9,4 @@ Act as a first automated reviewer:
 
 - **Questions for the implementer**: concrete questions you would ask (do not post them). Emit them in a
   `reviewbuddy-questions` block (see the output contract) rather than a markdown list.
-- **Recommendation**: `approve` or `changes required`, with a one-line justification.
+- **Recommendation**: do not write one here; the closing bottom-line panel carries it.

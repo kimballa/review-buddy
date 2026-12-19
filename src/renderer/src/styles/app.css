@@ -1044,6 +1044,12 @@ body.resizing {
   color: var(--accent-3);
 }
 
+.card.bottom-line .recommendation {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
 .card.questions ol {
   margin: 4px 0 0;
   padding-left: 1.4em;

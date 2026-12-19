@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseDirectives, parseQuestions } from "../src/shared/directives";
+import { parseClassification, parseDirectives, parseQuestions } from "../src/shared/directives";
 
 describe("parseQuestions", () => {
   it("keeps trimmed string questions in order", () => {
@@ -39,5 +39,23 @@ describe("parseDirectives questions", () => {
     const result = parseDirectives(fence("reviewbuddy-questions", '{"questions": "nope"}'));
     expect(result.questions).toBeUndefined();
     expect(result.rejected).toBe(1);
+  });
+});
+
+describe("parseClassification recommendation", () => {
+  const base = '"section": "quickGlance", "tag": "", "reason": "r", "summary": ""';
+
+  it("keeps a valid whole-PR recommendation", () => {
+    expect(parseClassification(`{${base}, "recommendation": "approve"}`)?.recommendation).toBe("approve");
+  });
+
+  it("ignores an unknown or missing recommendation without rejecting the block", () => {
+    expect(parseClassification(`{${base}, "recommendation": "ship it"}`)).toEqual({
+      section: "quickGlance",
+      tag: "",
+      reason: "r",
+      summary: "",
+    });
+    expect(parseClassification(`{${base}}`)?.recommendation).toBeUndefined();
   });
 });

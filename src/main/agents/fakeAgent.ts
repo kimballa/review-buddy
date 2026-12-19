@@ -51,7 +51,8 @@ function cannedReply(prKey: string, prompt: string): string {
       JSON.stringify({
         section: "quickGlance",
         tag: "Mechanical",
-        reason: "Small corrections that implement your feedback; one thread needs a check.",
+        recommendation: "quickLook",
+        reason: "Was Review carefully: small corrections implement your feedback; one thread needs a check.",
         summary: "",
       }),
       "```",
@@ -81,13 +82,12 @@ function cannedReply(prKey: string, prompt: string): string {
       JSON.stringify({ questions: ["Is the backfill safe on the prod table size?"] }),
       "```",
       "",
-      "**Recommendation:** changes required (pending the backfill answer).",
-      "",
       "```reviewbuddy-classification",
       JSON.stringify({
         section: "needsReview",
         tag: "Schema or API endpoints",
-        reason: "Adds a DB column and a new REST action.",
+        recommendation: "reviewCarefully",
+        reason: "Adds a DB column and a new REST action; the backfill needs a careful read.",
         summary:
           "Adds order status tracking: one migration, one new REST action, and a service-layer state machine.",
       }),
