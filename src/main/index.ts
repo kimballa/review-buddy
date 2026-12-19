@@ -32,7 +32,7 @@ import type { AppPaths } from "./paths";
 import { addLogSecret, log } from "./log";
 import { ReviewService } from "./reviewService";
 import { applyLoginShellPath } from "./shellPath";
-import { findSkills } from "./skillFiles";
+import { findSkills, personalSkillRoots } from "./skillFiles";
 import { seedPrompts } from "./skills";
 import { Store } from "./store";
 import { CODEX_MISSING_MESSAGE, checkToolPath, findOnPath, resolveCodexPath } from "./toolPaths";
@@ -116,7 +116,7 @@ function logToolPaths(config: AppConfig): void {
     log.info("app", "codex: not found on PATH; using the Codex CLI installed with the SDK in node_modules");
 }
 
-/** Directories searched for skills: the bundled ones, then the user's personal skills. */
+/** Directories searched for skills: the bundled ones, then the user's own. */
 let skillRoots: string[] = [];
 
 async function createService(): Promise<ReviewService | undefined> {
@@ -127,7 +127,7 @@ async function createService(): Promise<ReviewService | undefined> {
     cpSync(join(process.resourcesPath, "runtime"), runtime, { recursive: true });
   }
   process.chdir(runtime);
-  skillRoots = [join(runtime, ".agents", "skills"), join(homedir(), ".agents", "skills")];
+  skillRoots = [join(runtime, ".agents", "skills"), ...personalSkillRoots(process.env, homedir())];
   const promptsDir = join(paths.dataDir, "prompts");
   seedPrompts(promptsDir);
   const mode: string = DEMO

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { findSkills } from "../src/main/skillFiles";
+import { findSkills, personalSkillRoots } from "../src/main/skillFiles";
 
 let dir: string;
 
@@ -27,5 +27,16 @@ describe("findSkills", () => {
     const mine = skill("personal", "my-skill");
     const found = findSkills([join(dir, "bundled"), join(dir, "personal"), join(dir, "missing")]);
     expect(Object.fromEntries(found)).toEqual({ "first-look": bundled, "my-skill": mine });
+  });
+});
+
+describe("personalSkillRoots", () => {
+  it("uses ~/.agents/skills and ~/.codex/skills by default", () => {
+    expect(personalSkillRoots({}, "/home/me")).toEqual(["/home/me/.agents/skills", "/home/me/.codex/skills"]);
+  });
+
+  it("honors an absolute CODEX_HOME and ignores a relative one", () => {
+    expect(personalSkillRoots({ CODEX_HOME: "/opt/codex" }, "/home/me")[1]).toBe("/opt/codex/skills");
+    expect(personalSkillRoots({ CODEX_HOME: "codex" }, "/home/me")[1]).toBe("/home/me/.codex/skills");
   });
 });

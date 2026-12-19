@@ -138,7 +138,7 @@ directory so it can discover the bundled skills alongside your personal skills.
 
 In a hidden prompt (the **…** button), skill invocations such as `/first-look` or `$my-skill` are
 links that open the skill's file in your Markdown editor. Bundled skills and your personal skills
-under `~/.agents/skills` are both found.
+under `~/.agents/skills` and `~/.codex/skills` (or `$CODEX_HOME/skills`) are all found.
 
 Use **Settings → Review agents** to add specialist reviewers. After the first look, ReviewBuddy
 chooses reviewers by trigger and incorporates their findings. Click a reviewer’s name or use the
