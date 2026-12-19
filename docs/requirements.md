@@ -62,7 +62,7 @@ Whenever the agent reclassifies, add a note to the item: time, author who update
 
 ## Canned prompts / baked-in skills
 
-Bundled skills run on PR add and on new commits: (1) do I need to look at all (triage depth criteria below); (2) quick vs deeper look; (3) increment report — a report steering the user to parts they must review, listing specific files worth direct attention; (4) pre-screening toward automated review: questions for the implementer, recommend approve / changes required. In v1 these stay private; **nothing is posted to GitHub**. Also: decide whether the latest commit addressed all of the user's feedback; first look; follow-up look. A new conversation starts with a system prompt naming the agent as the user's code review agent, the PR, and an instruction to begin with the first-look skill. Store skill prompts as markdown files in the app.
+Bundled skills run on PR add and on new commits: (1) do I need to look at all (triage depth criteria below); (2) quick vs deeper look; (3) increment report — a report steering the user to parts they must review, listing specific files worth direct attention; (4) pre-screening toward automated review: questions for the implementer, recommend approve / changes required. In v1 these stay private; **the agent never posts to GitHub**. Also: decide whether the latest commit addressed all of the user's feedback; first look; follow-up look. A new conversation starts with a system prompt naming the agent as the user's code review agent, the PR, and an instruction to begin with the first-look skill. Store skill prompts as markdown files in the app.
 
 ## Triage depth
 

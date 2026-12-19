@@ -311,6 +311,36 @@ describe("ReviewService", () => {
     expect(bodies).toContain("1 of your threads resolved");
   });
 
+  it("posts a confirmed comment with gh and records it, and refuses empty or failed ones", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    await service.addPr("7");
+    await service.turns.whenIdle("o/r#7");
+    const posted = (): string[][] => calls.filter((args) => args[0] === "pr" && args[1] === "comment");
+
+    expect(await service.postComment("o/r#7", "  \n ")).toEqual({
+      ok: false,
+      error: "The comment is empty.",
+    });
+    expect((await service.postComment("o/r#9", "Hi")).ok).toBe(false);
+    expect(posted()).toHaveLength(0);
+
+    const result = await service.postComment("o/r#7", "- Is it safe?\n- Why now?\n");
+    expect(result).toEqual({ ok: true });
+    expect(posted()).toEqual([["pr", "comment", "7", "--repo", "o/r", "--body=- Is it safe?\n- Why now?"]]);
+    expect(
+      service
+        .messages("o/r#7")
+        .some((m) => m.role === "activity" && m.body === "You posted a comment on the PR."),
+    ).toBe(true);
+
+    signedOut = true;
+    const failed = await service.postComment("o/r#7", "Again");
+    expect(failed.ok).toBe(false);
+    expect(failed.ok ? "" : failed.error).toContain("gh auth login");
+    store.close();
+  });
+
   it("moves merged PRs to Done unconditionally and stops polling them", async () => {
     const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);

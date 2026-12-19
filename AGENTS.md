@@ -102,7 +102,7 @@ rsvg-convert -w 1024 -h 1024 build/icon.svg -o build/icon.png   # brew install l
 ## Conventions
 
 - TypeScript throughout; fully type function signatures. `lowerCamelCase.ts` files, `UpperCamelCase.tsx` for components.
-- Nothing is ever posted to GitHub; the agent defaults to a read-only sandbox with no network.
+- The agent never posts to GitHub; it defaults to a read-only sandbox with no network.
 - Call `gh` only through `execFile` with an argument array, never a shell string.
 - The renderer is sandboxed with context isolation; validate every IPC argument in the main process.
 - In the main process, log through `log.info/warn/error` from `src/main/log.ts` (tagged,

@@ -77,7 +77,9 @@ const DEMO_PRS: DemoPr[] = [
           '+        order.status = "paid"',
           "```",
           "",
-          "**Questions for the implementer:** Is the backfill safe on the production table size?",
+          "```reviewbuddy-questions",
+          JSON.stringify({ questions: ["Is the backfill safe on the production table size?"] }),
+          "```",
           "",
           "**Recommendation:** changes required.",
           "",
@@ -288,6 +290,12 @@ export class DemoGitHub implements GitHubClient {
   /** @inheritdoc */
   async fetchCompareDiff(): Promise<string> {
     return DEMO_DIFF;
+  }
+
+  /** @inheritdoc */
+  async postComment(): Promise<void> {
+    // The demo never touches GitHub; the comment is accepted and dropped.
+    await new Promise((resolve) => setTimeout(resolve, DEMO_LATENCY_MS));
   }
 
   /** @inheritdoc */

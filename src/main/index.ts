@@ -206,6 +206,11 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.sendMessage, (_event, key: unknown, text: unknown) => {
     service.sendMessage(String(key), String(text ?? ""));
   });
+  ipcMain.handle(IPC.postComment, (_event, key: unknown, body: unknown) =>
+    typeof key === "string" && typeof body === "string"
+      ? service.postComment(key, body)
+      : { ok: false, error: "Invalid comment request." },
+  );
   ipcMain.handle(IPC.setTheme, (_event, theme: unknown) => {
     const preference = toThemePreference(theme);
     const result = service.setTheme(preference);

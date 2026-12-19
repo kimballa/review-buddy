@@ -1,6 +1,6 @@
 // Markdown renderer for agent output: GFM, shiki-highlighted code, and inline directive cards.
 
-import { useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import type { Components, Options } from "react-markdown";
@@ -10,8 +10,10 @@ import type { PrFileIndex } from "../../../shared/codeRefs";
 import {
   CLASSIFICATION_LANG,
   PROPOSAL_LANG,
+  QUESTIONS_LANG,
   parseClassification,
   parseProposal,
+  parseQuestions,
 } from "../../../shared/directives";
 import { SECTION_TITLES } from "../../../shared/types";
 import { highlight } from "../highlighter";
@@ -52,8 +54,20 @@ function CodeBlock({ code, lang }: CodeBlockProps): ReactElement {
 type PluggableList = NonNullable<Options["remarkPlugins"]>;
 type Pluggable = PluggableList[number];
 
-/** Inline card summarizing a classification or config-proposal directive. */
+/**
+ * Handler for the questions card's "Post as comment" button, given the questions as markdown;
+ * without a provider (e.g. the PR summary) the card shows no button.
+ */
+const PostQuestionsContext = createContext<((markdown: string) => void) | undefined>(undefined);
+
+/** Renders the questions as a markdown bullet list, the starting text of the comment draft. */
+export function questionsMarkdown(questions: readonly string[]): string {
+  return questions.map((question: string) => `- ${question}`).join("\n");
+}
+
+/** Inline card for a classification, questions, or config-proposal directive. */
 function DirectiveCard({ lang, body }: { lang: string; body: string }): ReactElement | null {
+  const postQuestions = useContext(PostQuestionsContext);
   if (lang === CLASSIFICATION_LANG) {
     const directive = parseClassification(body);
     if (!directive) return null;
@@ -61,6 +75,25 @@ function DirectiveCard({ lang, body }: { lang: string; body: string }): ReactEle
       <div className="card">
         <div className="card-title">⟐ Classified → {SECTION_TITLES[directive.section]}</div>
         {directive.tag && <span className="chip">{directive.tag}</span>} {directive.reason}
+      </div>
+    );
+  }
+  if (lang === QUESTIONS_LANG) {
+    const directive = parseQuestions(body);
+    if (!directive) return null;
+    return (
+      <div className="card questions">
+        <div className="card-title">? Questions for the implementer</div>
+        <ol>
+          {directive.questions.map((question: string, index: number) => (
+            <li key={index}>{question}</li>
+          ))}
+        </ol>
+        {postQuestions && (
+          <button className="btn" onClick={() => postQuestions(questionsMarkdown(directive.questions))}>
+            Post as comment…
+          </button>
+        )}
       </div>
     );
   }
@@ -87,7 +120,7 @@ const components: Components = {
     const lang: string | undefined = /language-([\w-]+)/.exec(className ?? "")?.[1];
     const code: string = textOf(children).replace(/\n$/, "");
     if (!lang && !code.includes("\n")) return <code>{children}</code>;
-    if (lang === CLASSIFICATION_LANG || lang === PROPOSAL_LANG) {
+    if (lang === CLASSIFICATION_LANG || lang === PROPOSAL_LANG || lang === QUESTIONS_LANG) {
       return <DirectiveCard lang={lang} body={code} />;
     }
     return <CodeBlock code={code} lang={lang ?? "text"} />;
@@ -135,15 +168,18 @@ export interface MarkdownProps {
   source: string;
   /** The PR's changed files; when given, code references such as `service.py:38` link to GitHub. */
   fileIndex?: PrFileIndex | null;
+  /** When given, a questions card offers a button that calls this with the questions as markdown. */
+  onPostQuestions?: (markdown: string) => void;
 }
 
 /**
  * Renders markdown with GitHub-flavored extensions, highlighted code, and directive cards.
  *
- * @param props Markdown source and optional file index for code-reference links.
+ * @param props Markdown source, optional file index for code-reference links, and optional handler
+ *   for posting a questions directive as a PR comment.
  * @returns Rendered markdown.
  */
-export function Markdown({ source, fileIndex }: MarkdownProps): ReactElement {
+export function Markdown({ source, fileIndex, onPostQuestions }: MarkdownProps): ReactElement {
   const plugins: PluggableList = useMemo(
     () =>
       fileIndex
@@ -152,10 +188,12 @@ export function Markdown({ source, fileIndex }: MarkdownProps): ReactElement {
     [fileIndex],
   );
   return (
-    <div className="md">
-      <ReactMarkdown remarkPlugins={plugins} components={components}>
-        {source}
-      </ReactMarkdown>
-    </div>
+    <PostQuestionsContext.Provider value={onPostQuestions}>
+      <div className="md">
+        <ReactMarkdown remarkPlugins={plugins} components={components}>
+          {source}
+        </ReactMarkdown>
+      </div>
+    </PostQuestionsContext.Provider>
   );
 }

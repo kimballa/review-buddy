@@ -5,13 +5,22 @@ description: "ReviewBuddy — Output contract: structured blocks ReviewBuddy par
 
 ## Output contract
 
-ReviewBuddy reads two kinds of fenced blocks from your replies. Each block contains one JSON object.
+ReviewBuddy reads three kinds of fenced blocks from your replies. Each block contains one JSON object.
 
 Classification (sections: `untriaged`, `needsReview`, `quickGlance`, `waitingOnAuthor`; only the
 reviewer moves PRs to Done):
 
 ```reviewbuddy-classification
 {"section": "needsReview", "tag": "Schema or API endpoints", "reason": "Adds a column and an endpoint.", "summary": "One to three sentences on what the PR does."}
+```
+
+Questions for the implementer (optional; only when you have concrete questions you would ask the
+author, and instead of writing them as a markdown list). Each entry is one self-contained
+question. ReviewBuddy shows them as a card; only the reviewer can post them, after editing them
+(you never post anything):
+
+```reviewbuddy-questions
+{"questions": ["Is the backfill safe on the production table size?", "Why does retry ignore the 429 case?"]}
 ```
 
 Config proposal (optional; only when you notice a preference worth saving). Allowed keys:

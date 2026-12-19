@@ -22,6 +22,7 @@ export const IPC = {
   addUserTag: "rb:addUserTag",
   removeUserTag: "rb:removeUserTag",
   sendMessage: "rb:sendMessage",
+  postComment: "rb:postComment",
   setTheme: "rb:setTheme",
   setListWidth: "rb:setListWidth",
   decideProposal: "rb:decideProposal",
@@ -59,6 +60,8 @@ export interface ReviewBuddyApi {
   removeUserTag(key: string, tag: string): Promise<void>;
   /** Posts a user message; it is queued if the agent is mid-turn. */
   sendMessage(key: string, text: string): Promise<void>;
+  /** Posts a comment on the PR as the signed-in `gh` user; resolves with an error when it was not posted. */
+  postComment(key: string, body: string): Promise<SaveResult>;
   /** Persists the theme preference to the config file; fails while the file is invalid. */
   setTheme(theme: ThemePreference): Promise<SaveResult>;
   /** Persists the queue column width to the config file; fails while the file is invalid. */

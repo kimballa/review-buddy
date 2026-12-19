@@ -11,6 +11,7 @@ import { composerKeyAction } from "../../../shared/composerKeys";
 import type { ComposerKeyAction } from "../../../shared/composerKeys";
 import { CiIndicator } from "./CiIndicator";
 import { Markdown } from "./Markdown";
+import { PostCommentDialog } from "./PostCommentDialog";
 import { PrLink } from "./PrLink";
 import { TagChips } from "./TagChips";
 import { Tooltip } from "./Tooltip";
@@ -50,12 +51,14 @@ function MessageView({
   fileIndex,
   queued,
   select,
+  onPostQuestions,
 }: {
   message: ConversationMessage;
   agentName: string;
   fileIndex: PrFileIndex | null;
   queued: boolean;
   select: (name: string) => void;
+  onPostQuestions: (markdown: string) => void;
 }): ReactElement {
   const { launch } = message;
   const [expanded, setExpanded] = useState(false);
@@ -109,7 +112,11 @@ function MessageView({
         <span>{timeOf(message.createdAt)}</span>
         {queued && <span className="msg-queued">Queued</span>}
       </div>
-      <Markdown source={message.body} fileIndex={fileIndex} />
+      <Markdown
+        source={message.body}
+        fileIndex={fileIndex}
+        onPostQuestions={message.role === "agent" ? onPostQuestions : undefined}
+      />
     </div>
   );
 }
@@ -128,6 +135,8 @@ export function ConversationPane({
   reducedMotion,
 }: ConversationPaneProps): ReactElement {
   const [choice, setChoice] = useState({ key: pr.key, name: "" });
+  /** Comment text being edited in the post-comment dialog for `pr`, or undefined when it is closed. */
+  const [commentDraft, setCommentDraft] = useState<{ key: string; body: string } | undefined>(undefined);
   const reviewers = [
     ...new Set(allMessages?.flatMap((message) => (message.reviewer ? [message.reviewer] : []))),
   ];
@@ -322,6 +331,7 @@ export function ConversationPane({
                   select={select}
                   fileIndex={fileIndex}
                   queued={activity?.queuedMessageIds.includes(message.id) ?? false}
+                  onPostQuestions={(body: string) => setCommentDraft({ key: pr.key, body })}
                 />
               </div>
             </div>
@@ -370,6 +380,13 @@ export function ConversationPane({
           Send
         </button>
       </div>
+      {commentDraft && (
+        <PostCommentDialog
+          prKey={commentDraft.key}
+          initialBody={commentDraft.body}
+          onClose={() => setCommentDraft(undefined)}
+        />
+      )}
     </section>
   );
 }

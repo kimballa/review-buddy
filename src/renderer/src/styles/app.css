@@ -1044,6 +1044,15 @@ body.resizing {
   color: var(--accent-3);
 }
 
+.card.questions ol {
+  margin: 4px 0 0;
+  padding-left: 1.4em;
+}
+
+.card.questions li + li {
+  margin-top: 4px;
+}
+
 /* ---------- Composer ---------- */
 
 .composer {
@@ -1117,6 +1126,27 @@ body.resizing {
   border: 1px solid var(--border-strong);
   box-shadow: var(--glow);
   clip-path: polygon(0 0, calc(100% - 20px) 0, 100% 20px, 100% 100%, 20px 100%, 0 calc(100% - 20px));
+}
+
+.dialog.post-comment {
+  width: min(860px, 94vw);
+}
+
+.dialog.post-comment textarea {
+  display: block;
+  width: 100%;
+  height: min(60vh, 520px);
+  padding: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.card.questions .btn {
+  margin-top: 8px;
 }
 
 .dialog h2 {

@@ -15,6 +15,7 @@ const api: ReviewBuddyApi = {
   addUserTag: (key, tag) => ipcRenderer.invoke(IPC.addUserTag, key, tag),
   removeUserTag: (key, tag) => ipcRenderer.invoke(IPC.removeUserTag, key, tag),
   sendMessage: (key, text) => ipcRenderer.invoke(IPC.sendMessage, key, text),
+  postComment: (key, body) => ipcRenderer.invoke(IPC.postComment, key, body),
   setTheme: (theme) => ipcRenderer.invoke(IPC.setTheme, theme),
   setListWidth: (width) => ipcRenderer.invoke(IPC.setListWidth, width),
   decideProposal: (id, approve) => ipcRenderer.invoke(IPC.decideProposal, id, approve),
