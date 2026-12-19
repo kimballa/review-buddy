@@ -106,6 +106,8 @@ function rowToMessage(row: Row): ConversationMessage {
     launch: row.launch ? String(row.launch) : undefined,
     ...(row.reviewer_request && { reviewerRequest: row.reviewer_request as ReviewerRequestStatus }),
     ...(row.reviewer_request_id && { reviewerRequestId: Number(row.reviewer_request_id) }),
+    ...(row.reviewer_diff && { reviewerDiff: String(row.reviewer_diff) }),
+    ...(row.native_thread_id && { nativeThreadId: String(row.native_thread_id) }),
     reviewer: row.reviewer ? String(row.reviewer) : undefined,
     template: row.template ? String(row.template) : undefined,
     body: String(row.body),
@@ -311,17 +313,12 @@ export class Store {
     const order: SectionOrder = moveInOrder(this.readOrder(), key, toSection, toIndex);
     const update = this.db.prepare("UPDATE prs SET section = ?, position = ? WHERE key = ?");
     const now: string = this.timestamp();
-    this.db.exec("BEGIN");
-    try {
+    this.transaction(() => {
       for (const section of SECTION_IDS) {
         order[section].forEach((itemKey: string, index: number) => update.run(section, index, itemKey));
       }
       this.db.prepare("UPDATE prs SET updated_at = ? WHERE key = ?").run(now, key);
-      this.db.exec("COMMIT");
-    } catch (error: unknown) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    });
   }
 
   /**
@@ -364,14 +361,22 @@ export class Store {
       launch,
       reviewerRequest,
       reviewerRequestId,
+      reviewerDiff,
+      nativeThreadId,
     }: Pick<
       ConversationMessage,
-      "template" | "reviewer" | "launch" | "reviewerRequest" | "reviewerRequestId"
+      | "template"
+      | "reviewer"
+      | "launch"
+      | "reviewerRequest"
+      | "reviewerRequestId"
+      | "reviewerDiff"
+      | "nativeThreadId"
     > = {},
   ): ConversationMessage {
     const row = this.db
       .prepare(
-        "INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request, reviewer_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request, reviewer_request_id, reviewer_diff, native_thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
       .get(
         prKey,
@@ -383,6 +388,8 @@ export class Store {
         template ?? null,
         reviewerRequest ?? null,
         reviewerRequestId ?? null,
+        reviewerDiff ?? null,
+        nativeThreadId ?? null,
       ) as Row;
     return rowToMessage(row);
   }
@@ -416,14 +423,22 @@ export class Store {
 
   /** Records approval and its retry boundary together before scheduling reviewer work. */
   approveReviewerRequest(prKey: string, id: number, from: "pending" | "retry", body: string): boolean {
-    this.db.exec("BEGIN");
-    try {
+    return this.transaction(() => {
       const approved = this.changeReviewerRequest(prKey, id, from, "queued");
       if (approved) this.addMessage(prKey, "user", body, { reviewerRequestId: id });
-      this.db.exec("COMMIT");
       return approved;
+    });
+  }
+
+  /** Commits synchronous store changes as a unit, including callers that nest writes. */
+  transaction<T>(write: () => T): T {
+    this.db.exec("SAVEPOINT reviewbuddy_write");
+    try {
+      const result = write();
+      this.db.exec("RELEASE reviewbuddy_write");
+      return result;
     } catch (error: unknown) {
-      this.db.exec("ROLLBACK");
+      this.db.exec("ROLLBACK TO reviewbuddy_write; RELEASE reviewbuddy_write");
       throw error;
     }
   }

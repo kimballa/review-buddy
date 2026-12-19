@@ -126,6 +126,10 @@ export interface ConversationMessage {
   reviewerRequest?: ReviewerRequestStatus;
   /** Originating approval card for a persisted reviewer outcome. */
   reviewerRequestId?: number;
+  /** Fingerprint of the PR revision and patch supplied to a specialist. */
+  reviewerDiff?: string;
+  /** App Server child thread that produced this activity or reply. */
+  nativeThreadId?: string;
   /** Database row id; increases with insertion order. */
   id: number;
   /** Key of the PR the message belongs to. */

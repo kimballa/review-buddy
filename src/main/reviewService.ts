@@ -1,5 +1,6 @@
 // Core application service: queue operations, GitHub polling, agent turns, and config proposals.
 
+import { createHash } from "node:crypto";
 import { nextLastCiResult } from "../shared/ciStatus";
 import { hunkRanges } from "../shared/codeRefs";
 import { classifyGhError } from "../shared/ghAuth";
@@ -28,7 +29,7 @@ import type {
   ThemePreference,
   TrackedPr,
 } from "../shared/types";
-import type { ReviewAgent } from "./agents/agent";
+import type { AgentConversation, AgentReply, NativeReviewerEvent, ReviewAgent } from "./agents/agent";
 import { applyConfigChange, validateReviewers, reviewersFor } from "./config";
 import type { AppConfig, ConfigFile } from "./config";
 import { diffAnchor } from "./github";
@@ -634,6 +635,12 @@ export class ReviewService {
     void this.pollAll();
   }
 
+  /** Stops polling and releases the Codex App Server connection. */
+  close(): void {
+    this.stopPolling();
+    this.deps.agent.close?.();
+  }
+
   /** Stops the periodic poll. */
   stopPolling(): void {
     if (this.pollTimer) clearInterval(this.pollTimer);
@@ -802,9 +809,9 @@ export class ReviewService {
     return this.loginCache;
   }
 
-  private async prDetails(pr: TrackedPr): Promise<PrDetails> {
+  private async prDetails(pr: TrackedPr): Promise<PrDetails & { headSha: string }> {
     const snap: PrSnapshot = await this.deps.github.fetchPr(refOf(pr), await this.reviewerLogin());
-    return { body: snap.body, threads: snap.reviewerThreadDetails };
+    return { body: snap.body, threads: snap.reviewerThreadDetails, headSha: snap.headSha };
   }
 
   private async promptContext(pr: TrackedPr): Promise<PromptContext> {
@@ -835,38 +842,31 @@ export class ReviewService {
         const request = messages.find(({ id }) => id === job.requestId);
         if (request?.reviewerRequest !== "queued" && request?.reviewerRequest !== "running") return;
         const { store } = this.deps;
-        const related = messages.filter(({ reviewerRequestId }) => reviewerRequestId === request.id);
-        const approvedAt = related.findLast(({ role }) => role === "user")?.id ?? 0;
-        // Reuse successful replies across retries, and settle failures only for the current attempt.
-        const outcomes = related.filter(
-          ({ reviewer, role, id }) =>
-            reviewer && (role === "agent" || (role === "system" && id > approvedAt)),
-        );
-        if (related.some(({ role, reviewer, id }) => role === "agent" && !reviewer && id > approvedAt)) {
-          const hasFailure = outcomes.some(({ role }) => role === "system");
-          store.changeReviewerRequest(
-            key,
-            request.id,
-            request.reviewerRequest,
-            hasFailure ? "retry" : "completed",
-          );
-          return;
-        }
         const reviewers = this.reviewersForRequest(pr, request);
         if (!reviewers) throw new Error("The reviewers on this card are no longer configured for this PR.");
         const details = await this.prDetails(pr);
         const patch = await this.deps.github.fetchDiff(refOf(pr));
+        const diff = createHash("sha256")
+          .update(details.headSha + "\0" + patch)
+          .digest("hex");
+        const related = messages.filter(({ reviewerRequestId }) => reviewerRequestId === request.id);
+        const approvedAt = related.findLast(({ role }) => role === "user")?.id ?? 0;
+        // Reuse successful replies for this diff, and settle failures only for the current attempt.
+        const outcomes = related.filter(
+          ({ reviewer, role, id, reviewerDiff }) =>
+            reviewerDiff === diff && reviewer && (role === "agent" || (role === "system" && id > approvedAt)),
+        );
         const template = templateFor("specialist-review", this.deps.promptsDir);
         if (
           request.reviewerRequest === "queued" &&
           !store.changeReviewerRequest(key, request.id, "queued", "running")
         )
           return;
-        const allSucceeded = await this.runSpecialists(pr, context, details, patch, reviewers, template, {
+        await this.runSpecialists(pr, context, details, patch, reviewers, template, {
           id: request.id,
+          diff,
           outcomes,
         });
-        store.changeReviewerRequest(key, request.id, "running", allSucceeded ? "completed" : "retry");
         return;
       }
       const threadId: string = this.deps.store.getAgentThreadId(key);
@@ -930,10 +930,7 @@ export class ReviewService {
         "agent",
         `${key} sending ${prompt.length} chars to ${this.deps.agent.name}${threadId ? " (resuming thread)" : " (new thread)"}`,
       );
-      const reply = await this.deps.agent.runTurn(
-        { prKey: key, threadId, history: this.mainHistory(key) },
-        prompt,
-      );
+      const reply = await this.runAgent({ prKey: key, threadId, history: this.mainHistory(key) }, prompt);
       log.info(
         "agent",
         `${key} ${this.deps.agent.name} replied in ${elapsed(started)} (${reply.text.length} chars)`,
@@ -964,6 +961,53 @@ export class ReviewService {
     this.deps.onChange(key);
   }
 
+  private runAgent(conversation: AgentConversation, prompt: string): Promise<AgentReply> {
+    return this.deps.agent.runTurn(
+      {
+        ...conversation,
+        onNativeReviewer: (event) => {
+          try {
+            this.recordNativeReviewer(conversation.prKey, event);
+          } catch (error: unknown) {
+            log.error("agent", "could not record Codex child activity", error);
+          }
+        },
+      },
+      prompt,
+    );
+  }
+
+  private recordNativeReviewer(key: string, event: NativeReviewerEvent): void {
+    const { store, onChange } = this.deps;
+    const nativeThreadId = event.threadId;
+    const prior = this.messages(key).filter((message) => message.nativeThreadId === nativeThreadId);
+    const reviewer =
+      prior.find(({ reviewer }) => reviewer)?.reviewer ??
+      `Codex · ${event.name || "Subagent"} · ${nativeThreadId.slice(-6)}`;
+    let changed = false;
+    store.transaction(() => {
+      if (!prior.length) {
+        store.addMessage(key, "activity", "Launching " + reviewer + "...", {
+          launch: reviewer,
+          nativeThreadId,
+        });
+        store.addMessage(key, "activity", event.status ?? "Connected", { reviewer, nativeThreadId });
+        changed = true;
+      } else if (
+        event.status &&
+        prior.findLast(({ reviewer, role }) => reviewer && role === "activity")?.body !== event.status
+      ) {
+        store.addMessage(key, "activity", event.status, { reviewer, nativeThreadId });
+        changed = true;
+      }
+      if (event.text?.trim() && !prior.some(({ body, role }) => role === "agent" && body === event.text)) {
+        store.addMessage(key, "agent", event.text, { reviewer, nativeThreadId });
+        changed = true;
+      }
+    });
+    if (changed) onChange(key);
+  }
+
   private mainHistory(key: string): ConversationMessage[] {
     return this.deps.store.listMessages(key).filter((message) => !message.reviewer);
   }
@@ -977,11 +1021,11 @@ export class ReviewService {
     const reviewers = reviewersFor(this.config.reviewAgents, pr.repo);
     if (!reviewers.length) return;
     const { key } = pr;
-    const { store, agent, onChange, promptsDir } = this.deps;
+    const { store, onChange, promptsDir } = this.deps;
     const choose = templateFor("choose-reviewers", promptsDir);
     const table = reviewers.map(({ name, trigger }) => ({ name, trigger }));
     this.handOff(key, "choosing reviewers", choose);
-    const selection = await agent.runTurn(
+    const selection = await this.runAgent(
       {
         prKey: key,
         threadId: store.getAgentThreadId(key),
@@ -1026,11 +1070,11 @@ export class ReviewService {
     patch: string,
     selected: Reviewer[],
     template: string = templateFor("specialist-review", this.deps.promptsDir),
-    request?: { id: number; outcomes: ConversationMessage[] },
-  ): Promise<boolean> {
+    request?: { id: number; diff: string; outcomes: ConversationMessage[] },
+  ): Promise<void> {
     const { key } = pr;
-    const { store, agent, onChange, promptsDir } = this.deps;
-    const reviewerRequestId = request?.id;
+    const { store, onChange, promptsDir } = this.deps;
+    const metadata = { reviewerRequestId: request?.id, reviewerDiff: request?.diff };
     const outcomes = new Map(request?.outcomes.map((message) => [message.reviewer, message]));
     const results = await Promise.all(
       selected.map(async ({ name, instruction, model, reasoning }) => {
@@ -1040,14 +1084,14 @@ export class ReviewService {
         store.addMessage(key, "activity", "ReviewBuddy requested a review.", { template, reviewer: name });
         onChange(key);
         try {
-          const reply = await agent.runTurn(
+          const reply = await this.runAgent(
             { prKey: key, threadId: "", history: [], model, reasoning },
             firstLookPrompt(context, patch, details, template, instruction),
           );
-          store.addMessage(key, "agent", reply.text, { reviewer: name, reviewerRequestId });
+          store.addMessage(key, "agent", reply.text, { reviewer: name, ...metadata });
           return { name, feedback: reply.text };
         } catch {
-          store.addMessage(key, "system", name + " could not run.", { reviewer: name, reviewerRequestId });
+          store.addMessage(key, "system", name + " could not run.", { reviewer: name, ...metadata });
           store.addMessage(key, "system", name + " could not run.");
           return null;
         } finally {
@@ -1056,17 +1100,29 @@ export class ReviewService {
       }),
     );
     const feedback = results.filter((row) => row !== null);
-    if (!feedback.length) return false;
+    if (!feedback.length) {
+      if (request) store.changeReviewerRequest(key, request.id, "running", "retry");
+      return;
+    }
     const combine = templateFor("combine-reviews", promptsDir);
     this.handOff(key, "combining specialist feedback", combine);
-    const reply = await agent.runTurn(
+    const reply = await this.runAgent(
       { prKey: key, threadId: store.getAgentThreadId(key), history: this.mainHistory(key) },
       expand(combine, { FEEDBACK: JSON.stringify(feedback, null, 2) }),
     );
-    if (reply.threadId) store.setAgentThreadId(key, reply.threadId);
-    store.addMessage(key, "agent", reply.text, { reviewerRequestId });
-    this.applyDirectives(key, parseDirectives(reply.text));
-    return feedback.length === selected.length;
+    store.transaction(() => {
+      if (reply.threadId) store.setAgentThreadId(key, reply.threadId);
+      store.addMessage(key, "agent", reply.text, metadata);
+      this.applyDirectives(key, parseDirectives(reply.text));
+      if (request) {
+        store.changeReviewerRequest(
+          key,
+          request.id,
+          "running",
+          feedback.length === selected.length ? "completed" : "retry",
+        );
+      }
+    });
   }
 
   private applyDirectives(key: string, directives: ParsedDirectives): void {

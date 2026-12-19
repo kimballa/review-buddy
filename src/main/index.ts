@@ -349,7 +349,7 @@ void app.whenReady().then(async () => {
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow(service);
   });
-  app.on("before-quit", () => service.stopPolling());
+  app.on("before-quit", () => service.close());
 });
 
 app.on("window-all-closed", () => {

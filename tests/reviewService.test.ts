@@ -9,11 +9,12 @@
 // per episode (background polls keep a dismissed banner hidden, a Sync shows it again), a
 // successful call clears it, and Check again clears it and polls once gh is signed in.
 
+import { createHash } from "node:crypto";
 import { seedPrompts } from "../src/main/skills";
 import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConversation, AgentReply, ReviewAgent } from "../src/main/agents/agent";
 import { FakeAgent } from "../src/main/agents/fakeAgent";
 import { ConfigFile, defaultConfig } from "../src/main/config";
@@ -46,6 +47,7 @@ let dir: string;
 let pr: FakePrState;
 let calls: string[][];
 let graphqlDelayMs: number;
+let patchText: string;
 let compareResult: { status: string; merges: number };
 let agent: RecordingAgent;
 /** Checks GitHub reports for the previous head when the poll asks for it; null means unknown commit. */
@@ -124,7 +126,7 @@ async function stubGh(args: string[]): Promise<string> {
   }
   if (args[0] === "api" && args[1] === "user") return "reviewer\n";
   if (args[0] === "api" && args.includes("--jq")) return JSON.stringify(compareResult);
-  return "diff --git a/x b/x\n+changed\n";
+  return patchText;
 }
 
 function makeService(store: Store): ReviewService {
@@ -157,6 +159,7 @@ beforeEach(() => {
   };
   calls = [];
   graphqlDelayMs = 0;
+  patchText = "diff --git a/x b/x\n+changed\n";
   compareResult = { status: "ahead", merges: 0 };
   agent = new RecordingAgent();
 });
@@ -312,7 +315,7 @@ describe("ReviewService", () => {
     store.close();
   });
 
-  it("retries only failed specialists after the user approves a retry", async () => {
+  it.each([false, true])("retries specialists on the current diff (PR pushed: %s)", async (pushed) => {
     const store = await Store.open(":memory:");
     const service = makeService(store);
     const key = "o/r#7";
@@ -346,16 +349,110 @@ describe("ReviewService", () => {
     expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
     await service.turns.whenIdle(key);
     expect(status()).toBe("retry");
+    if (pushed) {
+      pr.head = "bbbbbbb2";
+      patchText = "diff --git a/x b/x\n+replacement\n";
+    }
 
     expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
     await service.turns.whenIdle(key);
     const messages = service.messages(key);
     expect(status()).toBe("completed");
-    expect(messages.flatMap(({ launch }) => launch ?? [])).toEqual(["Docs", "API", "API"]);
+    expect(messages.flatMap(({ launch }) => launch ?? [])).toEqual(
+      pushed ? ["Docs", "API", "Docs", "API"] : ["Docs", "API", "API"],
+    );
     expect(
       messages.filter(({ reviewer, role }) => role === "agent" && reviewer).map(({ reviewer }) => reviewer),
-    ).toEqual(["Docs", "API"]);
+    ).toEqual(pushed ? ["Docs", "Docs", "API"] : ["Docs", "API"]);
     store.close();
+  });
+
+  it("records native reviewer activity under a child thread without treating it as a parent reply", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const run = agent.runTurn.bind(agent);
+    agent.runTurn = async (context, prompt) => {
+      context.onNativeReviewer?.({ threadId: "child-thread", name: "Safety", status: "Running" });
+      context.onNativeReviewer?.({ threadId: "child-thread", status: "Running" });
+      context.onNativeReviewer?.({ threadId: "child-thread", text: "Child review", status: "Complete" });
+      return run(context, prompt);
+    };
+
+    await service.addPr("o/r#7");
+    await service.turns.whenIdle("o/r#7");
+    const native = service
+      .messages("o/r#7")
+      .filter(({ nativeThreadId }) => nativeThreadId === "child-thread");
+    expect(native.map(({ role, body }) => [role, body])).toEqual([
+      ["activity", "Launching Codex · Safety · thread..."],
+      ["activity", "Running"],
+      ["activity", "Complete"],
+      ["agent", "Child review"],
+    ]);
+    expect(native.at(-1)?.reviewer).toBe(native[0].launch);
+    store.close();
+  });
+
+  it("rolls back reply, classification, and proposals if finalization is interrupted", async () => {
+    const path = join(dir, "state.sqlite");
+    const store = await Store.open(path);
+    const service = makeService(store);
+    const key = "o/r#7";
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    const prior = store.getPr(key);
+    const pending = store.listPendingProposals();
+    const reviewers = [{ repo: "", name: "API", trigger: "as needed", instruction: "API instructions" }];
+    service.saveReviewers(reviewers);
+    const request = store.addMessage(
+      key,
+      "agent",
+      '```reviewbuddy-additional-reviewers\n{"reviewers":["API"]}\n```',
+      {
+        reviewerRequest: "pending",
+      },
+    );
+    const run = agent.runTurn.bind(agent);
+    agent.runTurn = async (context, prompt) =>
+      prompt.startsWith("Fold the specialist feedback")
+        ? {
+            threadId: context.threadId,
+            text: [
+              "Combined reviewer findings",
+              '```reviewbuddy-classification\n{"section":"quickGlance","summary":"Revised summary"}\n```',
+              '```reviewbuddy-config-proposal\n{"key":"poll_interval_seconds","value":120,"reason":"test"}\n```',
+            ].join("\n\n"),
+          }
+        : run(context, prompt);
+    const original = store.addProposal.bind(store);
+    vi.spyOn(store, "addProposal").mockImplementationOnce((...args) => {
+      original(...args);
+      throw new Error("Interrupted during finalization");
+    });
+
+    service.startReviewers(key, request.id);
+    await service.turns.whenIdle(key);
+    store.close();
+
+    const reopened = await Store.open(path);
+    const recovered = makeService(reopened);
+    expect(reopened.getPr(key)).toEqual(prior);
+    expect(reopened.listPendingProposals()).toEqual(pending);
+    expect(recovered.messages(key).some(({ body }) => body.startsWith("Combined reviewer findings"))).toBe(
+      false,
+    );
+    expect(recovered.messages(key).find(({ id }) => id === request.id)?.reviewerRequest).toBe("retry");
+
+    recovered.saveReviewers(reviewers);
+    recovered.startReviewers(key, request.id);
+    await recovered.turns.whenIdle(key);
+    expect(reopened.getPr(key)).toMatchObject({ section: "quickGlance", summary: "Revised summary" });
+    expect(reopened.listPendingProposals().filter(({ key }) => key === "poll_interval_seconds")).toHaveLength(
+      1,
+    );
+    expect(recovered.messages(key).filter(({ launch }) => launch === "API")).toHaveLength(1);
+    expect(recovered.messages(key).find(({ id }) => id === request.id)?.reviewerRequest).toBe("completed");
+    reopened.close();
   });
 
   it("resumes an approved review after restart without relaunching specialists that replied", async () => {
@@ -380,6 +477,9 @@ describe("ReviewService", () => {
     store.addMessage(key, "agent", "The docs already cover the change.", {
       reviewer: "Docs",
       reviewerRequestId: request.id,
+      reviewerDiff: createHash("sha256")
+        .update(pr.head + "\0diff --git a/x b/x\n+changed\n")
+        .digest("hex"),
     });
     store.close();
 

@@ -159,6 +159,11 @@ export function ConversationPane({
   const reviewers = [
     ...new Set(allMessages?.flatMap((message) => (message.reviewer ? [message.reviewer] : []))),
   ];
+  const nativeStatuses = new Map(
+    allMessages?.flatMap(({ nativeThreadId, role, reviewer, body }) =>
+      nativeThreadId && role === "activity" && reviewer ? [[reviewer, body] as const] : [],
+    ),
+  );
   const reviewer = choice.key === pr.key && reviewers.includes(choice.name) ? choice.name : "";
   const messages = allMessages?.filter((message) => (message.reviewer ?? "") === reviewer);
   function select(name: string): void {
@@ -280,6 +285,7 @@ export function ConversationPane({
               {["", ...reviewers].map((name) => (
                 <button key={name} aria-pressed={name === reviewer} onClick={() => select(name)}>
                   {name || "ReviewBuddy (main)"}
+                  {nativeStatuses.has(name) && ` · ${nativeStatuses.get(name)}`}
                 </button>
               ))}
             </div>
