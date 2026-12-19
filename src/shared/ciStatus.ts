@@ -12,7 +12,7 @@ export interface CheckRunContext {
   status: string;
   /** Conclusion once completed, e.g. SUCCESS, FAILURE, SKIPPED; null while running. */
   conclusion: string | null;
-  workflowRun?: { workflowId: string; event: string; runNumber: number; runAttempt: number };
+  workflowRun?: { workflowId: string; event: string; ref: string; runNumber: number };
 }
 
 /** A legacy commit status as returned by the GraphQL statusCheckRollup contexts. */
@@ -61,27 +61,28 @@ function outcomeOf(context: CheckContext): ContextOutcome {
 }
 
 function latestChecks(contexts: readonly CheckContext[]): CheckContext[] {
-  const latest = new Map<string, NonNullable<CheckRunContext["workflowRun"]>>();
+  const latest = new Map<string, number>();
   const keyed = contexts.map((context) => {
     const run = context.kind === "CheckRun" ? context.workflowRun : undefined;
     if (!run) return { context };
-    const key = JSON.stringify([run.workflowId, run.event, context.name]);
-    const previous = latest.get(key);
-    if (
-      !previous ||
-      run.runNumber > previous.runNumber ||
-      (run.runNumber === previous.runNumber && run.runAttempt > previous.runAttempt)
-    ) {
-      latest.set(key, run);
-    }
+    const key = JSON.stringify([run.workflowId, run.event, run.ref, context.name]);
+    latest.set(key, Math.max(latest.get(key) ?? 0, run.runNumber));
     return { context, key, run };
   });
-  return keyed.flatMap(({ context, key, run }) => {
-    const winner = key ? latest.get(key) : undefined;
-    return !winner || (run?.runNumber === winner.runNumber && run.runAttempt === winner.runAttempt)
-      ? [context]
-      : [];
-  });
+  return keyed
+    .filter(({ context, key, run }) => {
+      if (!key || !run || run.runNumber === latest.get(key)) return true;
+      // GitHub filters obsolete job attempts before building the rollup. Separate PRs can share a
+      // source branch and target different bases, so retain their failures across workflow runs.
+      return (
+        isPullRequestWorkflow(run.event) && context.kind === "CheckRun" && context.conclusion !== "CANCELLED"
+      );
+    })
+    .map(({ context }) => context);
+}
+
+export function isPullRequestWorkflow(event: string): boolean {
+  return event === "pull_request" || event === "pull_request_target";
 }
 
 /**

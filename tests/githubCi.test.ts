@@ -1,0 +1,99 @@
+import { expect, it, vi } from "vitest";
+import { GhCliClient, parsePrResponse } from "../src/main/github";
+
+const pr = { repo: "owner/repo", number: 7 };
+const sha = "6d6c8e796df48459a6e7caa102906a31859967ff";
+
+function payload(checks: unknown[]): unknown {
+  return {
+    data: {
+      repository: {
+        pullRequest: {
+          url: "https://github.com/owner/repo/pull/7",
+          commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: { contexts: { nodes: checks } } } }] },
+        },
+      },
+    },
+  };
+}
+
+function check(conclusion: string, runNumber: number, event: string, branch?: string): unknown {
+  return {
+    __typename: "CheckRun",
+    name: "test",
+    conclusion,
+    status: "COMPLETED",
+    checkSuite: {
+      branch: branch ? { name: branch, prefix: "refs/heads/", repository: { id: "repository" } } : null,
+      workflowRun: {
+        url: `https://github.com/owner/repo/actions/runs/${runNumber}`,
+        event,
+        runNumber,
+        workflow: { id: "workflow" },
+      },
+    },
+  };
+}
+
+it("keeps both push checks when different branches run the same workflow on one commit", () => {
+  const checks = [check("FAILURE", 1, "push", "release"), check("SUCCESS", 2, "push", "main")];
+  expect(parsePrResponse(payload(checks), "reviewer").ci).toEqual({
+    status: "failing",
+    detail: "1 failing: test",
+  });
+});
+
+it.each([
+  { oldBranch: "feature", conclusion: "CANCELLED", status: "passing" },
+  { oldBranch: "release", conclusion: "CANCELLED", status: "failing" },
+  { oldBranch: "feature", conclusion: "FAILURE", status: "failing" },
+])(
+  "resolves deleted PR branches without erasing independent checks ($oldBranch, $conclusion)",
+  async ({ oldBranch, conclusion, status }) => {
+    const response = payload([check(conclusion, 1, "pull_request"), check("SUCCESS", 2, "pull_request")]);
+    const run = vi.fn(async (args: string[]) => {
+      if (args[1] === "graphql") return JSON.stringify(response);
+      expect(args[1]).toBe(`repos/owner/repo/actions/runs?head_sha=${sha}&per_page=100`);
+      return JSON.stringify({
+        workflow_runs: [oldBranch, "feature"].map((head_branch, index) => ({
+          html_url: `https://github.com/owner/repo/actions/runs/${index + 1}`,
+          event: "pull_request",
+          head_branch,
+          head_repository: { node_id: "repository" },
+        })),
+      });
+    });
+    expect((await new GhCliClient(run).fetchPr(pr, "reviewer")).ci.status).toBe(status);
+    expect(run).toHaveBeenCalledTimes(conclusion === "CANCELLED" ? 2 : 1);
+  },
+);
+
+it("uses the real commit rollup from uv after a failed job was rerun successfully", () => {
+  // Run 50427295186: job 155595538859 failed in attempt 1. GraphQL returns the successful
+  // replacement job 155598422303 in the commit rollup for the same check suite.
+  const checks = [
+    {
+      __typename: "CheckRun",
+      id: "CR_kwDOKbIFZc8AAAAkOmOBHw",
+      name: "all required jobs passed",
+      conclusion: "SUCCESS",
+      status: "COMPLETED",
+      detailsUrl: "https://github.com/astral-sh/uv/actions/runs/50427295186/job/155598422303",
+      checkSuite: {
+        id: "CS_kwDOKbIFZc8AAAAfusbw5Q",
+        branch: null,
+        workflowRun: {
+          url: "https://github.com/astral-sh/uv/actions/runs/50427295186",
+          event: "pull_request",
+          runNumber: 57721,
+          runAttempt: 2,
+          workflow: { id: "W_kwDOKbIFZc4E8KoU" },
+        },
+      },
+    },
+  ];
+  expect(parsePrResponse(payload(checks), "reviewer").ci).toEqual({
+    status: "passing",
+    detail: "All 1 checks passed",
+  });
+});

@@ -35,28 +35,33 @@ describe("rollUpCi", () => {
     expect(rollUpCi([{ kind: "StatusContext", name: "jenkins", state: "ERROR" }]).status).toBe("failing");
   });
 
-  it("uses the latest run and rerun of a check within its workflow and event", () => {
+  it("uses the latest check on the same ref and keeps independent failures", () => {
     const run = (
       conclusion: string,
       runNumber: number,
-      runAttempt = 1,
+      ref = "refs/heads/main",
       workflowId = "review",
-      event = "pull_request",
+      event = "push",
     ): CheckContext => ({
       kind: "CheckRun",
       name: "review",
       status: "COMPLETED",
       conclusion,
-      workflowRun: { workflowId, event, runNumber, runAttempt },
+      workflowRun: { workflowId, event, ref, runNumber },
     });
-    const latest = run("SUCCESS", 7903, 2);
-    expect(rollUpCi([latest, run("FAILURE", 7903), run("CANCELLED", 7902)])).toEqual({
+    const latest = run("SUCCESS", 7903);
+    expect(rollUpCi([latest, run("FAILURE", 7902)])).toEqual({
       status: "passing",
       detail: "All 1 checks passed",
     });
-    expect(rollUpCi([latest, run("FAILURE", 7903, 2)]).status).toBe("failing");
-    expect(rollUpCi([latest, run("FAILURE", 1, 1, "another workflow")]).status).toBe("failing");
-    expect(rollUpCi([latest, run("FAILURE", 7902, 1, "review", "push")]).status).toBe("failing");
+    expect(rollUpCi([latest, run("FAILURE", 7902, "refs/heads/release")]).status).toBe("failing");
+    expect(rollUpCi([latest, run("FAILURE", 7903)]).status).toBe("failing");
+    expect(rollUpCi([latest, run("FAILURE", 1, "refs/heads/main", "another workflow")]).status).toBe(
+      "failing",
+    );
+    expect(rollUpCi([latest, run("FAILURE", 7902, "refs/heads/main", "review", "pull_request")]).status).toBe(
+      "failing",
+    );
   });
 
   it("is passing when everything succeeded or was skipped, and none without checks", () => {
