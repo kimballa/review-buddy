@@ -287,7 +287,8 @@ export function ConversationPane({
       target.closest("input, textarea, select")
     )
       return;
-    if (event.key === " " && target.closest("button, summary, a")) return;
+    if (event.key === " " && (threadRef.current?.contains(target) || target.closest("button, summary, a")))
+      return;
     event.preventDefault();
     box.focus();
     box.setRangeText(event.key, box.selectionStart, box.selectionEnd, "end");
