@@ -34,7 +34,10 @@ export function ReviewersDialog({
         }}
       >
         <h2 id="reviewers-title">Review agents</h2>
-        <p>ReviewBuddy can launch custom review agents based on criteria you specify.</p>
+        <p>
+          ReviewBuddy can launch custom review agents based on criteria you specify. Review agents reply to
+          you privately here in ReviewBuddy. You decide what to share on GitHub.
+        </p>
         <datalist id="repos">
           {repos.map((repo) => (
             <option key={repo} value={repo} />

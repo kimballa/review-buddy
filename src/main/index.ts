@@ -211,6 +211,11 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.sendMessage, (_event, key: unknown, text: unknown) => {
     service.sendMessage(String(key), String(text ?? ""));
   });
+  ipcMain.handle(IPC.startReviewers, (_event, key: unknown, id: unknown) =>
+    typeof key === "string" && typeof id === "number" && Number.isSafeInteger(id) && id > 0
+      ? service.startReviewers(key, id)
+      : { ok: false, error: "Invalid reviewer request." },
+  );
   ipcMain.handle(IPC.postComment, (_event, key: unknown, body: unknown) =>
     typeof key === "string" && typeof body === "string"
       ? service.postComment(key, body)

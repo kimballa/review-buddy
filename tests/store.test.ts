@@ -77,7 +77,7 @@ describe("SQLite migrations", () => {
         .prepare("SELECT name FROM schema_migrations ORDER BY rowid")
         .all()
         .map((row) => row.name),
-    ).toEqual(["001-initial", "002-message-review"]);
+    ).toEqual(["001-initial", "002-message-review", "003-reviewer-requests"]);
     expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_context'").get()).toBeUndefined();
     check.close();
   });

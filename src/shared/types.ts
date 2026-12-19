@@ -115,11 +115,15 @@ export interface TrackedPr {
 /** Who authored a conversation entry. */
 export type MessageRole = "user" | "agent" | "activity" | "system";
 
+/** State of a trusted additional reviewer request. */
+export type ReviewerRequestStatus = "pending" | "queued" | "started";
+
 /** One entry in a PR's conversation thread or activity feed. */
 export interface ConversationMessage {
   reviewer?: string;
   template?: string;
   launch?: string;
+  reviewerRequest?: ReviewerRequestStatus;
   /** Database row id; increases with insertion order. */
   id: number;
   /** Key of the PR the message belongs to. */

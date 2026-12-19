@@ -53,5 +53,8 @@ Set `model` and `reasoning` before the first TOML table for the main agent. Each
 those settings independently when its own field is blank or omitted. Older `[agent] model` and
 `[agent] reasoning_effort` settings are still read and move to the top level on save.
 
+ReviewBuddy starts up to three selected reviewers automatically. Additional reviewers wait for
+approval in the conversation. Click **Start reviewers** on the card or reply **Start reviewers**.
+
 The main agent sees names and triggers. Selected specialists receive their own instruction
 and PR context in separate Codex threads. Only the main conversation accepts your messages.

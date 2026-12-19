@@ -124,6 +124,12 @@ function MessageView({
         source={message.body}
         fileIndex={fileIndex}
         onPostQuestions={message.role === "agent" ? onPostQuestions : undefined}
+        reviewerRequest={
+          message.reviewerRequest && {
+            status: message.reviewerRequest,
+            onStart: () => window.reviewBuddy.startReviewers(message.prKey, message.id),
+          }
+        }
         skills={message.role === "user" ? skills : undefined}
       />
     </div>

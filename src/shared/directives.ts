@@ -12,6 +12,9 @@ export const PROPOSAL_LANG: string = "reviewbuddy-config-proposal";
 /** Fence language for the questions-for-the-implementer directive. */
 export const QUESTIONS_LANG: string = "reviewbuddy-questions";
 
+/** Fence language for specialists awaiting explicit user approval. */
+export const ADDITIONAL_REVIEWERS_LANG: string = "reviewbuddy-additional-reviewers";
+
 /** Agent decision about which section a PR belongs in. */
 export interface ClassificationDirective {
   /** Destination section. */
@@ -50,6 +53,8 @@ export interface ParsedDirectives {
   proposals: ProposalDirective[];
   /** Last valid questions block in the reply, if any. */
   questions?: QuestionsDirective;
+  /** Additional reviewer names in priority order, when present. */
+  additionalReviewers?: string[];
   /** Number of `reviewbuddy-*` blocks that were malformed or of an unknown kind, and so ignored. */
   rejected: number;
 }
@@ -103,6 +108,22 @@ export function parseQuestions(body: string): QuestionsDirective | undefined {
   return questions.length ? { questions } : undefined;
 }
 
+/** Validates an additional-reviewers block containing a nonempty list of exact names. */
+export function parseAdditionalReviewers(body: string): string[] | undefined {
+  const data: unknown = safeJson(body);
+  if (typeof data !== "object" || data === null) return undefined;
+  const names: unknown = (data as Record<string, unknown>).reviewers;
+  if (
+    !Array.isArray(names) ||
+    !names.length ||
+    !names.every(
+      (name): name is string => typeof name === "string" && name.trim() === name && name.length > 0,
+    )
+  )
+    return undefined;
+  return [...new Set(names)];
+}
+
 /**
  * Validates a config proposal block body against the keys agents may change.
  *
@@ -140,7 +161,7 @@ export function parseProposal(body: string): ProposalDirective | undefined {
  * Extracts directives from an agent's markdown reply; malformed blocks are ignored.
  *
  * @param markdown Agent reply.
- * @returns The classification and questions (last one wins) and all proposals.
+ * @returns The last valid block of each kind and all config proposals.
  */
 export function parseDirectives(markdown: string): ParsedDirectives {
   const result: ParsedDirectives = { proposals: [], rejected: 0 };
@@ -153,6 +174,10 @@ export function parseDirectives(markdown: string): ParsedDirectives {
     } else if (lang === QUESTIONS_LANG) {
       const questions: QuestionsDirective | undefined = parseQuestions(body);
       if (questions) result.questions = questions;
+      else result.rejected += 1;
+    } else if (lang === ADDITIONAL_REVIEWERS_LANG) {
+      const reviewers = parseAdditionalReviewers(body);
+      if (reviewers) result.additionalReviewers = reviewers;
       else result.rejected += 1;
     } else if (lang === PROPOSAL_LANG) {
       const proposal: ProposalDirective | undefined = parseProposal(body);

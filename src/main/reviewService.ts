@@ -8,7 +8,7 @@ import type { PrFileIndex } from "../shared/codeRefs";
 import { MIN_LIST_WIDTH } from "../shared/layout";
 import type { UserTagCheck } from "../shared/userTags";
 import type { Rect } from "../shared/windowBounds";
-import { parseDirectives } from "../shared/directives";
+import { ADDITIONAL_REVIEWERS_LANG, parseDirectives } from "../shared/directives";
 import type { ParsedDirectives } from "../shared/directives";
 import { parsePrInput, prKey } from "../shared/prInput";
 import type { PrInputResult } from "../shared/prInput";
@@ -22,6 +22,7 @@ import type {
   ConfigProposal,
   ConversationMessage,
   PrRef,
+  Reviewer,
   SaveResult,
   SectionId,
   ThemePreference,
@@ -64,6 +65,7 @@ export interface ReviewServiceDeps {
 
 /** GitHub's limit on the length of a comment. */
 const MAX_COMMENT_CHARS: number = 65536;
+const AUTOMATIC_REVIEWER_LIMIT: number = 3;
 
 function short(sha: string): string {
   return sha.slice(0, 7);
@@ -81,6 +83,7 @@ export class ReviewService {
   private readonly now: () => Date;
   private pollTimer: ReturnType<typeof setInterval> | undefined;
   private polling: boolean = false;
+  private resumedReviewerRequests: boolean = false;
   /** PR keys whose add request is in flight, so concurrent adds of one PR report a duplicate. */
   private readonly adding: Set<string> = new Set();
   /** In-flight poll per PR key, shared by overlapping callers (timer and manual Sync). */
@@ -430,9 +433,54 @@ export class ReviewService {
   sendMessage(key: string, text: string): void {
     const body: string = text.trim();
     if (!body || !this.deps.store.getPr(key)) return;
+    if (body.toLowerCase() === "start reviewers") {
+      const pending = this.messages(key).filter((message) => message.reviewerRequest === "pending");
+      const result: SaveResult =
+        pending.length === 1
+          ? this.startReviewers(key, pending[0].id)
+          : {
+              ok: false,
+              error: pending.length
+                ? "Choose which reviewers to start using their card."
+                : "There are no additional reviewers to start.",
+            };
+      if (!result.ok) {
+        this.deps.store.addMessage(key, "system", result.error);
+        this.deps.onChange(key);
+      }
+      return;
+    }
     log.info("agent", `${key} you sent a message (${body.length} chars)`);
     const message: ConversationMessage = this.deps.store.addMessage(key, "user", body);
     this.queue.submitMessage(key, message);
+  }
+
+  /** Records explicit approval of the named reviewers in a trusted request. */
+  startReviewers(key: string, requestId: number): SaveResult {
+    const pr = this.deps.store.getPr(key);
+    const request = this.messages(key).find(({ id }) => id === requestId);
+    if (!pr || !request?.reviewerRequest) return { ok: false, error: "Reviewer request not found." };
+    if (request.reviewerRequest !== "pending") return { ok: true };
+    const reviewers = this.reviewersForRequest(pr, request);
+    if (!reviewers)
+      return { ok: false, error: "The reviewers on this card are no longer configured for this PR." };
+    if (this.deps.store.changeReviewerRequest(key, requestId, "pending", "queued")) {
+      this.deps.store.addMessage(
+        key,
+        "user",
+        "Start reviewers: " + reviewers.map(({ name }) => name).join(", "),
+      );
+      this.queue.requestReviewers(key, requestId);
+    }
+    return { ok: true };
+  }
+
+  private reviewersForRequest(pr: TrackedPr, request: ConversationMessage): Reviewer[] | undefined {
+    const names = parseDirectives(request.body).additionalReviewers;
+    if (!names) return undefined;
+    const available = new Map(reviewersFor(this.config.reviewAgents, pr.repo).map((row) => [row.name, row]));
+    const reviewers = names.flatMap((name) => available.get(name) ?? []);
+    return reviewers.length === names.length ? reviewers : undefined;
   }
 
   /**
@@ -574,6 +622,12 @@ export class ReviewService {
   /** Starts (or restarts) the periodic poll of active PRs. */
   startPolling(): void {
     this.stopPolling();
+    if (!this.resumedReviewerRequests) {
+      this.resumedReviewerRequests = true;
+      for (const { prKey, id } of this.deps.store.queuedReviewerRequests()) {
+        this.queue.requestReviewers(prKey, id);
+      }
+    }
     void this.reviewerLogin().then(() => this.deps.onChange());
     this.pollTimer = setInterval(() => void this.pollAll(), this.config.pollIntervalSeconds * 1000);
     void this.pollAll();
@@ -775,6 +829,19 @@ export class ReviewService {
     if (!pr) return;
     try {
       const context: PromptContext = await this.promptContext(pr);
+      if (job.kind === "reviewers") {
+        const request = this.messages(key).find(({ id }) => id === job.requestId);
+        if (request?.reviewerRequest !== "queued") return;
+        const reviewers = this.reviewersForRequest(pr, request);
+        if (!reviewers) throw new Error("The reviewers on this card are no longer configured for this PR.");
+        const details = await this.prDetails(pr);
+        const patch = await this.deps.github.fetchDiff(refOf(pr));
+        const template = templateFor("specialist-review", this.deps.promptsDir);
+        if (this.deps.store.changeReviewerRequest(key, request.id, "queued", "started")) {
+          await this.runSpecialists(pr, context, details, patch, reviewers, template);
+        }
+        return;
+      }
       const threadId: string = this.deps.store.getAgentThreadId(key);
       let prompt: string;
       const template = templateFor(
@@ -851,6 +918,9 @@ export class ReviewService {
       this.applyDirectives(key, parseDirectives(reply.text));
       if (firstLook) await this.specialistReviews(pr, context, firstLook.details, firstLook.patch);
     } catch (error: unknown) {
+      if (job.kind === "reviewers") {
+        this.deps.store.changeReviewerRequest(key, job.requestId, "queued", "pending");
+      }
       const message: string = error instanceof Error ? error.message : String(error);
       log.error("agent", `${key} ${this.deps.agent.name} turn failed`, error);
       this.deps.store.addMessage(key, "system", `${this.deps.agent.name} could not run: ${message}`);
@@ -898,12 +968,37 @@ export class ReviewService {
       /* Report invalid selections without exposing model output. */
     }
     if (!Array.isArray(names)) throw new Error("Invalid reviewer selection.");
-    const selected = reviewers.filter((row) => names.includes(row.name));
+    const available = new Map(reviewers.map((row) => [row.name, row]));
+    const selected = [...new Set(names)].flatMap((name) => available.get(name) ?? []);
     if (!selected.length) {
       store.addMessage(key, "activity", "ReviewBuddy selected no specialists.");
       return;
     }
-    const template = templateFor("specialist-review", promptsDir);
+    const additional = selected.slice(AUTOMATIC_REVIEWER_LIMIT);
+    if (additional.length) {
+      // Keep backticks in reviewer names from being mistaken for a fence terminator.
+      const body = JSON.stringify({ reviewers: additional.map(({ name }) => name) }).replaceAll(
+        "`",
+        "\\u0060",
+      );
+      store.addMessage(key, "agent", ["```" + ADDITIONAL_REVIEWERS_LANG, body, "```"].join("\n"), {
+        reviewerRequest: "pending",
+      });
+      onChange(key);
+    }
+    await this.runSpecialists(pr, context, details, patch, selected.slice(0, AUTOMATIC_REVIEWER_LIMIT));
+  }
+
+  private async runSpecialists(
+    pr: TrackedPr,
+    context: PromptContext,
+    details: PrDetails,
+    patch: string,
+    selected: Reviewer[],
+    template: string = templateFor("specialist-review", this.deps.promptsDir),
+  ): Promise<void> {
+    const { key } = pr;
+    const { store, agent, onChange, promptsDir } = this.deps;
     const results = await Promise.all(
       selected.map(async ({ name, instruction, model, reasoning }) => {
         store.addMessage(key, "activity", "Launching " + name + "...", { launch: name });

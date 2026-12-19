@@ -18,6 +18,7 @@ import type {
   PrState,
   ProposableConfigKey,
   ProposalStatus,
+  ReviewerRequestStatus,
   SectionId,
   TrackedPr,
 } from "../shared/types";
@@ -103,6 +104,7 @@ function rowToMessage(row: Row): ConversationMessage {
     prKey: String(row.pr_key),
     role: String(row.role) as MessageRole,
     launch: row.launch ? String(row.launch) : undefined,
+    ...(row.reviewer_request && { reviewerRequest: row.reviewer_request as ReviewerRequestStatus }),
     reviewer: row.reviewer ? String(row.reviewer) : undefined,
     template: row.template ? String(row.template) : undefined,
     body: String(row.body),
@@ -355,13 +357,27 @@ export class Store {
     prKey: string,
     role: MessageRole,
     body: string,
-    { template, reviewer, launch }: Pick<ConversationMessage, "template" | "reviewer" | "launch"> = {},
+    {
+      template,
+      reviewer,
+      launch,
+      reviewerRequest,
+    }: Pick<ConversationMessage, "template" | "reviewer" | "launch" | "reviewerRequest"> = {},
   ): ConversationMessage {
     const row = this.db
       .prepare(
-        "INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(prKey, role, body, this.timestamp(), reviewer ?? null, launch ?? null, template ?? null) as Row;
+      .get(
+        prKey,
+        role,
+        body,
+        this.timestamp(),
+        reviewer ?? null,
+        launch ?? null,
+        template ?? null,
+        reviewerRequest ?? null,
+      ) as Row;
     return rowToMessage(row);
   }
 
@@ -375,6 +391,29 @@ export class Store {
     return (this.db.prepare("SELECT * FROM messages WHERE pr_key = ? ORDER BY id").all(prKey) as Row[]).map(
       rowToMessage,
     );
+  }
+
+  /** Advances a reviewer request only if it is still in the expected state. */
+  changeReviewerRequest(
+    prKey: string,
+    id: number,
+    from: ReviewerRequestStatus,
+    to: ReviewerRequestStatus,
+  ): boolean {
+    const result = this.db
+      .prepare(
+        "UPDATE messages SET reviewer_request = ? WHERE pr_key = ? AND id = ? AND reviewer_request = ?",
+      )
+      .run(to, prKey, id, from);
+    return result.changes === 1;
+  }
+
+  /** Lists approved requests whose review work has not started yet. */
+  queuedReviewerRequests(): Array<{ prKey: string; id: number }> {
+    return this.db
+      .prepare("SELECT pr_key, id FROM messages WHERE reviewer_request = 'queued' ORDER BY id")
+      .all()
+      .map((row) => ({ prKey: String(row.pr_key), id: Number(row.id) }));
   }
 
   /**

@@ -5,7 +5,10 @@ import { log } from "./log";
 
 /** Work for one agent turn. */
 export type TurnJob =
-  { kind: "firstLook" } | { kind: "chat"; messages: string[] } | { kind: "followUp"; activity: string[] };
+  | { kind: "firstLook" }
+  | { kind: "chat"; messages: string[] }
+  | { kind: "followUp"; activity: string[] }
+  | { kind: "reviewers"; requestId: number };
 
 /** Executes one turn; rejections are logged and do not stop the queue. */
 /** Short name of a job kind for the log. */
@@ -13,6 +16,7 @@ const JOB_NAMES: Readonly<Record<TurnJob["kind"], string>> = {
   firstLook: "first look",
   chat: "chat",
   followUp: "follow-up",
+  reviewers: "additional reviewers",
 };
 
 export type TurnRunner = (prKey: string, job: TurnJob) => Promise<void>;
@@ -25,6 +29,7 @@ interface PrQueueState {
   followUpPending: boolean;
   activity: string[];
   messages: QueuedMessage[];
+  reviewerRequests: Set<number>;
   idleWaiters: Array<() => void>;
 }
 
@@ -61,6 +66,7 @@ export class TurnQueue {
         followUpPending: false,
         activity: [],
         messages: [],
+        reviewerRequests: new Set(),
         idleWaiters: [],
       };
       this.states.set(prKey, state);
@@ -116,6 +122,12 @@ export class TurnQueue {
     this.pump(prKey);
   }
 
+  /** Queues a previously approved reviewer request on the PR's main conversation. */
+  requestReviewers(prKey: string, requestId: number): void {
+    this.state(prKey).reviewerRequests.add(requestId);
+    this.pump(prKey);
+  }
+
   /**
    * Reports a PR's agent activity.
    *
@@ -164,7 +176,12 @@ export class TurnQueue {
   }
 
   private hasWorkPending(state: PrQueueState): boolean {
-    return state.firstLookPending || state.messages.length > 0 || state.followUpPending;
+    return (
+      state.firstLookPending ||
+      state.messages.length > 0 ||
+      state.reviewerRequests.size > 0 ||
+      state.followUpPending
+    );
   }
 
   private takeJob(state: PrQueueState): TurnJob | undefined {
@@ -174,6 +191,11 @@ export class TurnQueue {
     }
     if (state.messages.length > 0) {
       return { kind: "chat", messages: state.messages.splice(0).map((message) => message.body) };
+    }
+    const requestId = state.reviewerRequests.values().next().value;
+    if (requestId !== undefined) {
+      state.reviewerRequests.delete(requestId);
+      return { kind: "reviewers", requestId };
     }
     if (state.followUpPending) {
       state.followUpPending = false;

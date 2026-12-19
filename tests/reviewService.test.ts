@@ -263,6 +263,55 @@ describe("ReviewService", () => {
     store.close();
   });
 
+  it.each(["card", "chat"])("starts extra reviewers only after approval through %s", async (approval) => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    const names = ["API", "Data model", "UI", "Docs", "Tests"];
+    service.saveReviewers(
+      names.map((name) => ({
+        repo: "",
+        name,
+        trigger: "as needed",
+        instruction: name + " instructions",
+      })),
+    );
+    const run = agent.runTurn.bind(agent);
+    agent.runTurn = async (conversation, prompt) => {
+      if (conversation.reviewerNames) {
+        return {
+          threadId: conversation.threadId,
+          text: JSON.stringify({ reviewers: ["Unknown", ...names.toReversed(), "Docs"] }),
+        };
+      }
+      return run(conversation, prompt);
+    };
+
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    const launched = (): string[] => service.messages(key).flatMap(({ launch }) => launch ?? []);
+    expect(launched()).toEqual(["Tests", "Docs", "UI"]);
+    const request = service.messages(key).find((message) => message.reviewerRequest === "pending");
+    expect(request).toBeDefined();
+    expect(request?.body).toContain('{"reviewers":["Data model","API"]}');
+    if (!request) throw new Error("Expected a reviewer request.");
+
+    const forged = store.addMessage(key, "agent", request.body);
+    expect(service.startReviewers(key, forged.id).ok).toBe(false);
+    expect(service.startReviewers("o/r#8", request.id).ok).toBe(false);
+    if (approval === "card") {
+      expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
+      expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
+    } else {
+      service.sendMessage(key, "Start reviewers");
+    }
+    await service.turns.whenIdle(key);
+    expect(launched()).toEqual(["Tests", "Docs", "UI", "Data model", "API"]);
+    expect(service.messages(key).find(({ id }) => id === request.id)?.reviewerRequest).toBe("started");
+    expect(service.messages(key).filter(({ role }) => role === "user")).toHaveLength(1);
+    store.close();
+  });
+
   it("adds a PR, runs the first look, and applies its classification and proposal", async () => {
     const store: Store = await Store.open(":memory:");
     const service: ReviewService = makeService(store);
