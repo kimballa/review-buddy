@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import type { Components, Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { resolveCodeRef } from "../../../shared/codeRefs";
@@ -18,6 +18,7 @@ import {
 import { RECOMMENDATION_TITLES, SECTION_TITLES } from "../../../shared/types";
 import { highlight } from "../highlighter";
 import { CODE_REF_CLASS, remarkCodeRefs } from "../../../shared/remarkCodeRefs";
+import { SKILL_URL_SCHEME, remarkSkillRefs } from "../../../shared/remarkSkillRefs";
 import { Tooltip } from "./Tooltip";
 
 /** Props for a highlighted code block. */
@@ -133,22 +134,36 @@ const components: Components = {
   // Agent output never loads images: remote URLs could leak data, so show the alt text instead.
   img: ({ alt }) => <span className="mono">[image{alt ? `: ${alt}` : ""}]</span>,
   // Links open in the default browser (the main process accepts only https://github.com URLs).
-  a: ({ href, children, className, title, "aria-label": label }) => (
-    <Tooltip content={title ?? ""}>
-      <a
-        href={href}
-        className={className}
-        aria-label={label}
-        onClick={(event) => {
-          event.preventDefault();
-          if (href) void window.reviewBuddy.openExternal(href);
-        }}
-      >
-        {children}
-        {className?.split(" ").includes(CODE_REF_CLASS) && <ExternalLinkIcon />}
-      </a>
-    </Tooltip>
-  ),
+  a: ({ href, children, className, title, "aria-label": label }) =>
+    href?.startsWith(SKILL_URL_SCHEME) ? (
+      <Tooltip content="Open skill file">
+        <a
+          href="#skill"
+          className={className}
+          onClick={(event) => {
+            event.preventDefault();
+            void window.reviewBuddy.openSkill(href.slice(SKILL_URL_SCHEME.length));
+          }}
+        >
+          {children}
+        </a>
+      </Tooltip>
+    ) : (
+      <Tooltip content={title ?? ""}>
+        <a
+          href={href}
+          className={className}
+          aria-label={label}
+          onClick={(event) => {
+            event.preventDefault();
+            if (href) void window.reviewBuddy.openExternal(href);
+          }}
+        >
+          {children}
+          {className?.split(" ").includes(CODE_REF_CLASS) && <ExternalLinkIcon />}
+        </a>
+      </Tooltip>
+    ),
 };
 
 /** Square-with-outward-arrow icon marking a link that opens GitHub. */
@@ -175,27 +190,33 @@ export interface MarkdownProps {
   fileIndex?: PrFileIndex | null;
   /** When given, a questions card offers a button that calls this with the questions as markdown. */
   onPostQuestions?: (markdown: string) => void;
+  /** When given, invocations of these skills (`/name` or `$name`) link to the skill's file. */
+  skills?: ReadonlySet<string>;
+}
+
+/** Keeps the `skill:` links the skill plugin makes; react-markdown would otherwise drop the scheme. */
+function urlTransform(url: string): string {
+  return url.startsWith(SKILL_URL_SCHEME) ? url : defaultUrlTransform(url);
 }
 
 /**
  * Renders markdown with GitHub-flavored extensions, highlighted code, and directive cards.
  *
  * @param props Markdown source, optional file index for code-reference links, and optional handler
- *   for posting a questions directive as a PR comment.
+ *   for posting a questions directive as a PR comment, and optional skill names to link.
  * @returns Rendered markdown.
  */
-export function Markdown({ source, fileIndex, onPostQuestions }: MarkdownProps): ReactElement {
-  const plugins: PluggableList = useMemo(
-    () =>
-      fileIndex
-        ? [remarkGfm, remarkCodeRefs((ref) => resolveCodeRef(ref, fileIndex)) as unknown as Pluggable]
-        : [remarkGfm],
-    [fileIndex],
-  );
+export function Markdown({ source, fileIndex, onPostQuestions, skills }: MarkdownProps): ReactElement {
+  const plugins: PluggableList = useMemo(() => {
+    const list: PluggableList = [remarkGfm];
+    if (fileIndex) list.push(remarkCodeRefs((ref) => resolveCodeRef(ref, fileIndex)) as unknown as Pluggable);
+    if (skills?.size) list.push(remarkSkillRefs(skills) as unknown as Pluggable);
+    return list;
+  }, [fileIndex, skills]);
   return (
     <PostQuestionsContext.Provider value={onPostQuestions}>
       <div className="md">
-        <ReactMarkdown remarkPlugins={plugins} components={components}>
+        <ReactMarkdown remarkPlugins={plugins} components={components} urlTransform={urlTransform}>
           {source}
         </ReactMarkdown>
       </div>

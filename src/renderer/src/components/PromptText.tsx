@@ -1,8 +1,8 @@
 // Prompt text with skill invocations such as `/first-look` or `$security-review` linked to their files.
 
-import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { splitSkillRefs } from "../../../shared/skillRefs";
+import { useSkillNames } from "../useSkillNames";
 import { Tooltip } from "./Tooltip";
 
 /** Props for the prompt text. */
@@ -19,16 +19,7 @@ export interface PromptTextProps {
  * @returns The text with skill links.
  */
 export function PromptText({ text }: PromptTextProps): ReactElement {
-  const [known, setKnown] = useState<ReadonlySet<string>>(new Set());
-  useEffect(() => {
-    let live: boolean = true;
-    void window.reviewBuddy.listSkills().then((names: string[]) => {
-      if (live) setKnown(new Set(names));
-    });
-    return () => {
-      live = false;
-    };
-  }, []);
+  const known: ReadonlySet<string> = useSkillNames();
   return (
     <>
       {splitSkillRefs(text, known).map((segment, index) =>

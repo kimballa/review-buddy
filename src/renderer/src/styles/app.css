@@ -1433,6 +1433,7 @@ body.resizing {
   cursor: pointer;
   line-height: 1;
 }
+.md a.skill-ref,
 .prompt-panel .skill-ref {
   color: var(--accent);
   text-decoration: underline;

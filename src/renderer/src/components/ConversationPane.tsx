@@ -13,6 +13,7 @@ import { CiIndicator } from "./CiIndicator";
 import { Markdown } from "./Markdown";
 import { PostCommentDialog } from "./PostCommentDialog";
 import { PromptText } from "./PromptText";
+import { useSkillNames } from "../useSkillNames";
 import { PrLink } from "./PrLink";
 import { TagChips } from "./TagChips";
 import { Tooltip } from "./Tooltip";
@@ -53,6 +54,7 @@ function MessageView({
   queued,
   select,
   onPostQuestions,
+  skills,
 }: {
   message: ConversationMessage;
   agentName: string;
@@ -60,6 +62,7 @@ function MessageView({
   queued: boolean;
   select: (name: string) => void;
   onPostQuestions: (markdown: string) => void;
+  skills: ReadonlySet<string>;
 }): ReactElement {
   const { launch } = message;
   const [expanded, setExpanded] = useState(false);
@@ -121,6 +124,7 @@ function MessageView({
         source={message.body}
         fileIndex={fileIndex}
         onPostQuestions={message.role === "agent" ? onPostQuestions : undefined}
+        skills={message.role === "user" ? skills : undefined}
       />
     </div>
   );
@@ -151,6 +155,8 @@ export function ConversationPane({
     setChoice({ key: pr.key, name });
   }
   const [draft, setDraft] = useState<string>("");
+  // Refetched when the conversation grows so a skill added since the last message still links.
+  const skills: ReadonlySet<string> = useSkillNames(allMessages?.length);
   // Changed files for code-reference links, tagged with the PR and head they describe.
   const [files, setFiles] = useState<{ key: string; index: PrFileIndex | null }>({ key: "", index: null });
   const filesKey: string = `${pr.key}@${pr.headSha}`;
@@ -337,6 +343,7 @@ export function ConversationPane({
                   fileIndex={fileIndex}
                   queued={activity?.queuedMessageIds.includes(message.id) ?? false}
                   onPostQuestions={(body: string) => setCommentDraft({ key: pr.key, body })}
+                  skills={skills}
                 />
               </div>
             </div>
