@@ -9,7 +9,7 @@ import type { ChangeEvent } from "../shared/api";
 import type { GhAuthProblem } from "../shared/ghAuth";
 import { isGithubHttpsUrl } from "../shared/prInput";
 import { toSectionId } from "../shared/sections";
-import { toThemePreference } from "../shared/theme";
+import { isCursorPreference, toThemePreference } from "../shared/theme";
 import {
   DEFAULT_WINDOW_HEIGHT,
   DEFAULT_WINDOW_WIDTH,
@@ -222,6 +222,9 @@ function registerIpc(service: ReviewService): void {
     if (result.ok) nativeTheme.themeSource = preference;
     return result;
   });
+  ipcMain.handle(IPC.setCursor, (_event, cursor: unknown) =>
+    isCursorPreference(cursor) ? service.setCursor(cursor) : { ok: false, error: "Invalid cursor shape." },
+  );
   ipcMain.handle(IPC.setListWidth, (_event, width: unknown) => {
     return typeof width === "number" && Number.isFinite(width) ? service.setListWidth(width) : { ok: true };
   });

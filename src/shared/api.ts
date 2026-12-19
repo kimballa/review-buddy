@@ -5,6 +5,7 @@ import type {
   AddPrResult,
   AppSnapshot,
   ConversationMessage,
+  CursorPreference,
   SaveResult,
   SectionId,
   ThemePreference,
@@ -24,6 +25,7 @@ export const IPC = {
   sendMessage: "rb:sendMessage",
   postComment: "rb:postComment",
   setTheme: "rb:setTheme",
+  setCursor: "rb:setCursor",
   setListWidth: "rb:setListWidth",
   decideProposal: "rb:decideProposal",
   openExternal: "rb:openExternal",
@@ -66,6 +68,8 @@ export interface ReviewBuddyApi {
   postComment(key: string, body: string): Promise<SaveResult>;
   /** Persists the theme preference to the config file; fails while the file is invalid. */
   setTheme(theme: ThemePreference): Promise<SaveResult>;
+  /** Persists the composer cursor shape to the config file. */
+  setCursor(cursor: CursorPreference): Promise<SaveResult>;
   /** Persists the queue column width to the config file; fails while the file is invalid. */
   setListWidth(width: number): Promise<SaveResult>;
   /** Approves (applies to config) or rejects a pending proposal; fails while the file is invalid. */

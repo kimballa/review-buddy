@@ -1,18 +1,18 @@
-// Parses add-PR dialog input (a bare number or a GitHub PR URL) into a repository-qualified reference.
+// Parses add-PR dialog input into a repository-qualified PR or stack reference.
 
 import type { PrRef } from "./types";
 
 /** Outcome of parsing add-PR input. */
-export type PrInputResult = { ok: true; ref: PrRef } | { ok: false; error: string };
+export type PrInputResult = { ok: true; ref: PrRef; stack?: true } | { ok: false; error: string };
 
 export const REPO_PATTERN: RegExp = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const URL_PATTERN: RegExp =
-  /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)(?:[/?#].*)?$/;
+  /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(pull|stack)\/(\d+)(?:[/?#].*)?$/;
 
 /**
- * Parses add-PR input into a PR reference.
+ * Parses add-PR input into a PR or stack reference.
  *
- * @param input Raw text: `123`, `#123`, `owner/repo#123`, or a github.com pull URL (extra path
+ * @param input Raw text: `123`, `#123`, `owner/repo#123`, or a github.com pull or stack URL (extra path
  *   segments such as `/files` and query strings are ignored). Surrounding whitespace is ignored.
  * @param defaultRepo `owner/name` used for bare numbers; may be empty, in which case bare numbers fail.
  * @returns The parsed reference with the repository lowercased, or a user-facing error message.
@@ -20,7 +20,7 @@ const URL_PATTERN: RegExp =
 export function parsePrInput(input: string, defaultRepo: string): PrInputResult {
   const text: string = input.trim();
   if (text === "") {
-    return { ok: false, error: "Enter a PR number or a GitHub pull request URL." };
+    return { ok: false, error: "Enter a PR number or a GitHub PR or stack URL." };
   }
   const numberMatch: RegExpMatchArray | null = text.match(/^#?(\d+)$/);
   if (numberMatch) {
@@ -38,12 +38,16 @@ export function parsePrInput(input: string, defaultRepo: string): PrInputResult 
   }
   const urlMatch: RegExpMatchArray | null = text.match(URL_PATTERN);
   if (urlMatch) {
-    return toResult(`${urlMatch[1]}/${urlMatch[2]}`, urlMatch[3]);
+    const result: PrInputResult = toResult(`${urlMatch[1]}/${urlMatch[2]}`, urlMatch[4]);
+    return result.ok && urlMatch[3] === "stack" ? { ...result, stack: true } : result;
   }
-  return { ok: false, error: `Not a PR number or GitHub pull request URL: ${text}` };
+  return { ok: false, error: `Not a PR number or GitHub PR or stack URL: ${text}` };
 }
 
 function toResult(repo: string, digits: string): PrInputResult {
+  if (repo.split("/").some((part: string) => part === "." || part === "..")) {
+    return { ok: false, error: "Enter a valid GitHub repository." };
+  }
   const number: number = Number.parseInt(digits, 10);
   if (!Number.isSafeInteger(number) || number <= 0) {
     return { ok: false, error: "PR numbers must be positive integers." };

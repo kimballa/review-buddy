@@ -1,4 +1,4 @@
-// Modal dialog for adding a PR by number (default repo) or GitHub URL.
+// Modal dialog for adding PRs by number or GitHub PR or stack URL.
 
 import { useState } from "react";
 import type { FormEvent, ReactElement } from "react";
@@ -42,16 +42,16 @@ export function AddPrDialog({ defaultRepo, onClose }: AddPrDialogProps): ReactEl
         onSubmit={(event) => void submit(event)}
         onKeyDown={(event) => event.key === "Escape" && onClose()}
       >
-        <h2 id="add-pr-title">+ Track a pull request</h2>
+        <h2 id="add-pr-title">+ Track pull requests</h2>
         <p>
-          Paste a GitHub PR URL, or type a number for{" "}
+          Paste a GitHub PR or stack URL, or type a PR number for{" "}
           <span className="mono">{defaultRepo || "(no default_repo set)"}</span>.
         </p>
         <input
           autoFocus
           value={input}
           placeholder="1412  or  https://github.com/owner/repo/pull/1412"
-          aria-label="PR number or URL"
+          aria-label="PR number or GitHub PR or stack URL"
           onChange={(event) => {
             setInput(event.target.value);
             setError("");

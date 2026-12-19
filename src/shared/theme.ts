@@ -1,6 +1,6 @@
 // Resolves the system/light/dark theme preference into the concrete theme to render.
 
-import type { ResolvedTheme, ThemePreference } from "./types";
+import type { CursorPreference, ResolvedTheme, ThemePreference } from "./types";
 
 /**
  * Resolves a theme preference.
@@ -24,4 +24,9 @@ export function resolveTheme(preference: ThemePreference, systemPrefersDark: boo
  */
 export function toThemePreference(value: unknown): ThemePreference {
   return value === "light" || value === "dark" || value === "system" ? value : "system";
+}
+
+/** Checks whether a TOML or IPC value is a supported composer cursor shape. */
+export function isCursorPreference(value: unknown): value is CursorPreference {
+  return value === "bar" || value === "block" || value === "underscore";
 }

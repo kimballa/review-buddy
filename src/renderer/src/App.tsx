@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactElement } from "react";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth } from "../../shared/layout";
+import { isCursorPreference } from "../../shared/theme";
 import { SECTION_IDS } from "../../shared/types";
 import type {
   AppSnapshot,
@@ -145,14 +146,14 @@ export function App(): ReactElement {
   }
 
   return (
-    <div className="app">
+    <div className="app" data-cursor={snapshot.config.cursor}>
       <header className="topbar">
         <span className="logo">
           Review<span className="slash">{"//"}</span>Buddy
         </span>
         {snapshot.demo && <span className="demo-chip">DEMO</span>}
         <Tooltip content="Add a PR">
-          <button className="btn primary icon" aria-label="Add a PR" onClick={() => setAdding(true)}>
+          <button className="btn primary magenta icon" aria-label="Add a PR" onClick={() => setAdding(true)}>
             +
           </button>
         </Tooltip>
@@ -205,7 +206,32 @@ export function App(): ReactElement {
           </button>
         </Tooltip>
         {proposalBadge}
-        <div className="popup" id="settings" popover="auto" onClick={(e) => e.currentTarget.hidePopover()}>
+        <div
+          className="popup"
+          id="settings"
+          popover="auto"
+          onClick={(event) => {
+            if (event.target instanceof Element && event.target.closest("button")) {
+              event.currentTarget.hidePopover();
+            }
+          }}
+        >
+          <label className="cursor-setting">
+            Cursor
+            <select
+              className="select"
+              value={snapshot.config.cursor}
+              onChange={(event) => {
+                const cursor: string = event.target.value;
+                if (isCursorPreference(cursor))
+                  void window.reviewBuddy.setCursor(cursor).then(showSaveResult);
+              }}
+            >
+              <option value="bar">Bar</option>
+              <option value="block">Block</option>
+              <option value="underscore">Underscore</option>
+            </select>
+          </label>
           <button onClick={() => void window.reviewBuddy.openConfigFile()}>Edit config...</button>
           <button onClick={() => void window.reviewBuddy.openPrompts().then(setSaveError)}>
             Prompts directory

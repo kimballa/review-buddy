@@ -57,13 +57,13 @@ type Pluggable = PluggableList[number];
 
 /**
  * Handler for the questions card's "Post as comment" button, given the questions as markdown;
- * without a provider (e.g. the PR summary) the card shows no button.
+ * without a provider (e.g. the PR summary) the card only offers Copy.
  */
 const PostQuestionsContext = createContext<((markdown: string) => void) | undefined>(undefined);
 
-/** Renders the questions as a markdown bullet list, the starting text of the comment draft. */
+/** Renders the questions as a numbered Markdown list for copying and posting. */
 export function questionsMarkdown(questions: readonly string[]): string {
-  return questions.map((question: string) => `- ${question}`).join("\n");
+  return questions.map((question: string, index: number) => `${index + 1}. ${question}`).join("\n");
 }
 
 /** Inline card for a classification, questions, or config-proposal directive. */
@@ -87,21 +87,7 @@ function DirectiveCard({ lang, body }: { lang: string; body: string }): ReactEle
   if (lang === QUESTIONS_LANG) {
     const directive = parseQuestions(body);
     if (!directive) return null;
-    return (
-      <div className="card questions">
-        <div className="card-title">? Questions for the implementer</div>
-        <ol>
-          {directive.questions.map((question: string, index: number) => (
-            <li key={index}>{question}</li>
-          ))}
-        </ol>
-        {postQuestions && (
-          <button className="btn" onClick={() => postQuestions(questionsMarkdown(directive.questions))}>
-            Post as comment…
-          </button>
-        )}
-      </div>
-    );
+    return <QuestionsCard questions={directive.questions} onPost={postQuestions} />;
   }
   const proposal = parseProposal(body);
   if (!proposal) return null;
@@ -110,6 +96,64 @@ function DirectiveCard({ lang, body }: { lang: string; body: string }): ReactEle
       <div className="card-title">⚙ Config proposal · {proposal.key}</div>
       <div className="mono">{JSON.stringify(proposal.value)}</div>
       <div>{proposal.reason} Review it in the proposals queue.</div>
+    </div>
+  );
+}
+
+/** Shows the questions and actions that use their Markdown list. */
+function QuestionsCard({
+  questions,
+  onPost,
+}: {
+  questions: readonly string[];
+  onPost: ((markdown: string) => void) | undefined;
+}): ReactElement {
+  const [copyStatus, setCopyStatus] = useState<string>("");
+  const markdown: string = questionsMarkdown(questions);
+
+  async function copyQuestions(): Promise<void> {
+    setCopyStatus("");
+    try {
+      await navigator.clipboard.writeText(markdown);
+      setCopyStatus("Copied");
+    } catch {
+      setCopyStatus("Could not copy");
+    }
+  }
+
+  return (
+    <div className="card questions">
+      <div className="card-title">? Questions for the implementer</div>
+      <ol>
+        {questions.map((question: string, index: number) => (
+          <li key={index}>{question}</li>
+        ))}
+      </ol>
+      <div className="question-actions">
+        {onPost && (
+          <button className="btn" type="button" onClick={() => onPost(markdown)}>
+            Post as comment…
+          </button>
+        )}
+        <button className="btn" type="button" onClick={() => void copyQuestions()}>
+          <svg
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            aria-hidden="true"
+          >
+            <rect x="5.5" y="5.5" width="8.5" height="8.5" rx="1.4" />
+            <path d="M3.5 10.5h-.1A1.4 1.4 0 0 1 2 9.1V3.4A1.4 1.4 0 0 1 3.4 2h5.7a1.4 1.4 0 0 1 1.4 1.4v.1" />
+          </svg>
+          Copy
+        </button>
+        <span className="copy-status" role="status">
+          {copyStatus}
+        </span>
+      </div>
     </div>
   );
 }

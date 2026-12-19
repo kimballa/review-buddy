@@ -119,6 +119,9 @@ async function stubGh(args: string[]): Promise<string> {
     if (graphqlDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, graphqlDelayMs));
     return graphql(args);
   }
+  if (args[0] === "api" && args.includes("repos/o/r/stacks/42")) {
+    return JSON.stringify({ pull_requests: [{ number: 7 }, { number: 8 }, { number: 9 }] });
+  }
   if (args[0] === "api" && args[1] === "user") return "reviewer\n";
   if (args[0] === "api" && args.includes("--jq")) return JSON.stringify(compareResult);
   return "diff --git a/x b/x\n+changed\n";
@@ -460,6 +463,29 @@ describe("ReviewService", () => {
     });
     expect(await service.addPr("o/r#9")).toMatchObject({ ok: false });
     expect(store.listPrs()).toHaveLength(2);
+  });
+
+  it("adds the missing members of a GitHub stack once", async () => {
+    const store: Store = await Store.open(":memory:");
+    const service: ReviewService = makeService(store);
+    await service.addPr("7");
+    await service.turns.whenIdle("o/r#7");
+
+    const url: string = "https://github.com/O/R/stack/42?source=review";
+    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#8" });
+    await Promise.all([service.turns.whenIdle("o/r#8"), service.turns.whenIdle("o/r#9")]);
+    expect(
+      store
+        .listPrs()
+        .map((item) => item.key)
+        .sort(),
+    ).toEqual(["o/r#7", "o/r#8", "o/r#9"]);
+
+    const beforeReimport: number = calls.length;
+    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#7" });
+    expect(calls.slice(beforeReimport)).toEqual([
+      ["api", "-H", "X-GitHub-Api-Version: 2026-03-10", "repos/o/r/stacks/42"],
+    ]);
   });
 
   it("records the last completed CI result and keeps it through the next run", async () => {

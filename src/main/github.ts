@@ -104,6 +104,8 @@ export function diffAnchor(path: string): string {
 
 /** GitHub operations ReviewBuddy needs; implemented by `gh` and by a demo fake. */
 export interface GitHubClient {
+  /** Fetches the PR numbers in a stack, in GitHub's order. */
+  fetchStack(repo: string, stackNumber: number): Promise<number[]>;
   /**
    * Fetches a PR snapshot.
    *
@@ -346,6 +348,25 @@ export class GhCliClient implements GitHubClient {
    */
   constructor(run: GhRunner = ghRunner()) {
     this.run = run;
+  }
+
+  /** @inheritdoc */
+  async fetchStack(repo: string, stackNumber: number): Promise<number[]> {
+    const stdout: string = await this.run([
+      "api",
+      "-H",
+      "X-GitHub-Api-Version: 2026-03-10",
+      `repos/${repo}/stacks/${stackNumber}`,
+    ]);
+    const members: unknown = obj(JSON.parse(stdout)).pull_requests;
+    if (!Array.isArray(members)) throw new Error("GitHub returned an invalid stack.");
+    return members.map((member: unknown): number => {
+      const number: unknown = obj(member).number;
+      if (typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0) {
+        throw new Error("GitHub returned an invalid PR number in the stack.");
+      }
+      return number;
+    });
   }
 
   /** @inheritdoc */

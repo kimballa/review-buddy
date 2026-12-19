@@ -35,6 +35,8 @@ describe("config TOML", () => {
       'theme = "neon"\npoll_interval_seconds = 3\npersonal_code_paths = ["a/", 4]\n[agent]\nkind = "fake"\n',
     );
     expect(config.theme).toBe("system");
+    expect(config.cursor).toBe("bar");
+    expect(parseConfig('cursor = "invalid"').cursor).toBe("bar");
     expect(config.pollIntervalSeconds).toBe(15);
     expect(config.personalCodePaths).toEqual(["a/"]);
     expect(config.agent.kind).toBe("fake");
@@ -62,6 +64,7 @@ describe("config TOML", () => {
         ...defaultConfig(),
         defaultRepo: "o/r",
         theme: "dark",
+        cursor: "underscore",
         prefersReducedMotion: true,
         window: { listWidth: 300, width: 1400, height: 900, x: -20, y: 40, maximized: true },
         tools: { ghPath: "/opt/homebrew/bin/gh", codexPath: "~/bin/codex" },
