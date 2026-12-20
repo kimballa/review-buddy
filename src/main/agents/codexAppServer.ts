@@ -10,7 +10,7 @@ import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { errorText, log } from "../log";
 import { ReviewThreadResumeError } from "./agent";
-import type { AgentConversation, AgentReply, NativeReviewerEvent } from "./agent";
+import type { AgentConversation, AgentReply, AgentToolCall, NativeReviewerEvent } from "./agent";
 import { requestedReads } from "./codexPermissions";
 
 type RecordValue = Record<string, unknown>;
@@ -50,7 +50,6 @@ function fields(value: unknown): RecordValue {
   return value && typeof value === "object" ? (value as RecordValue) : {};
 }
 
-/** Names and action types are enough to show progress without retaining command arguments or outputs. */
 function toolDescription(item: RecordValue): string | undefined {
   switch (item.type) {
     case "commandExecution": {
@@ -83,6 +82,42 @@ function toolDescription(item: RecordValue): string | undefined {
     default:
       return undefined;
   }
+}
+
+const TOOL_OUTPUT_FIELDS = new Set([
+  "aggregatedOutput",
+  "exitCode",
+  "durationMs",
+  "status",
+  "output",
+  "result",
+  "results",
+  "error",
+  "contentItems",
+  "success",
+  "agentsStates",
+  "agentStatus",
+  "newThreadId",
+  "generationId",
+  "savedPath",
+  "failure",
+]);
+
+function toolCallDetails(id: string, item: RecordValue, completed: boolean): AgentToolCall {
+  const fields = Object.entries(item).filter(
+    ([key, value]) => key !== "id" && key !== "type" && value != null,
+  );
+  const input = fields.filter(([key]) => !TOOL_OUTPUT_FIELDS.has(key));
+  const output = fields.filter(([key]) => TOOL_OUTPUT_FIELDS.has(key));
+  return {
+    id,
+    input: JSON.stringify(Object.fromEntries(input), null, 2),
+    output: completed
+      ? output.length
+        ? JSON.stringify(Object.fromEntries(output), null, 2)
+        : ""
+      : undefined,
+  };
 }
 
 class AppServerError extends Error {
@@ -692,9 +727,9 @@ export class CodexAppServer {
     this.childAgent(parent, thread.id, reconcile ? status : undefined, name);
   }
 
-  private reportTool(route: Route, threadId: string, description: string): void {
-    if (route.child) route.report({ threadId, tool: description });
-    else this.turns.get(threadId)?.onTool?.(description);
+  private reportTool(route: Route, threadId: string, description: string, call?: AgentToolCall): void {
+    if (route.child) route.report({ threadId, tool: description, ...(call && { toolCall: call }) });
+    else this.turns.get(threadId)?.onTool?.(description, call);
   }
 
   private notification(method: string, params: RecordValue): void {
@@ -717,13 +752,18 @@ export class CodexAppServer {
     const turn = this.turns.get(id);
     const item = fields(params.item);
     if (route.child || (turn && (!turn.id || params.turnId === turn.id))) {
-      const description =
-        method === "item/autoApprovalReview/started"
-          ? "Codex is reviewing a permission request."
-          : method === "item/started"
-            ? toolDescription(item)
-            : undefined;
-      if (description) this.reportTool(route, id, description);
+      if (method === "item/autoApprovalReview/started") {
+        this.reportTool(route, id, "Codex is reviewing a permission request.");
+      }
+      if (method === "item/started" || method === "item/completed") {
+        const description = toolDescription(item);
+        if (description && typeof item.id === "string" && typeof params.turnId === "string") {
+          const callId = JSON.stringify([id, params.turnId, item.id]);
+          this.reportTool(route, id, description, toolCallDetails(callId, item, method === "item/completed"));
+        } else if (description && method === "item/started") {
+          this.reportTool(route, id, description);
+        }
+      }
     }
     if ((method === "item/started" || method === "item/completed") && item.type === "collabAgentToolCall") {
       const states = fields(item.agentsStates);

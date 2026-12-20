@@ -1,6 +1,6 @@
 // Minimal internal agent interface so the app can run real (Codex) or fake agents interchangeably.
 
-import type { ConversationMessage } from "../../shared/types";
+import type { ConversationMessage, ToolCallDetails } from "../../shared/types";
 import type { AgentTurnSettings } from "../config";
 
 /** Conversation context handed to an agent for one turn. */
@@ -14,7 +14,7 @@ export interface AgentConversation {
   signal?: AbortSignal;
   workingDirectory?: string;
   settings?: AgentTurnSettings;
-  onTool?: (description: string) => void;
+  onTool?: (description: string, call?: AgentToolCall) => void;
   onReadApproval?: (
     signal: AbortSignal,
     paths: string[],
@@ -27,6 +27,10 @@ export interface AgentConversation {
   onNativeReviewer?: (event: NativeReviewerEvent) => void;
   model?: string;
   reasoning?: string;
+}
+
+export interface AgentToolCall extends ToolCallDetails {
+  id: string;
 }
 
 /** A confirmed reason a stored Codex conversation cannot be resumed. */
@@ -47,6 +51,7 @@ export interface NativeReviewerEvent {
   text?: string;
   reasoningSummary?: string;
   tool?: string;
+  toolCall?: AgentToolCall;
 }
 
 /** Result of one agent turn. */

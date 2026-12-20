@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
 import { migrate } from "./migrations";
+import type { AgentToolCall } from "./agents/agent";
 import type { ReviewSnapshot } from "./reviewWave";
 import type { PromptContext } from "./skills";
 import { emptyOrder, moveInOrder } from "../shared/sections";
@@ -132,6 +133,12 @@ function rowToMessage(row: Row): ConversationMessage {
     ...(row.native_thread_id && { nativeThreadId: String(row.native_thread_id) }),
     reviewer: row.reviewer ? String(row.reviewer) : undefined,
     template: row.template ? String(row.template) : undefined,
+    ...(typeof row.tool_input === "string" && {
+      toolCall: {
+        input: row.tool_input,
+        output: typeof row.tool_output === "string" ? row.tool_output : undefined,
+      },
+    }),
     body: String(row.body),
     createdAt: String(row.created_at),
   };
@@ -470,6 +477,39 @@ export class Store {
         nativeThreadId ?? null,
       ) as Row;
     return rowToMessage(row);
+  }
+
+  /** Records a tool start or fills in the existing entry when the call finishes. */
+  recordToolActivity(
+    prKey: string,
+    description: string,
+    call: AgentToolCall | undefined,
+    { reviewer, nativeThreadId }: Pick<ConversationMessage, "reviewer" | "nativeThreadId">,
+  ): void {
+    if (!call) {
+      this.addMessage(prKey, "tool", description, { reviewer, nativeThreadId });
+      return;
+    }
+    this.db
+      .prepare(
+        `
+        INSERT INTO messages (pr_key, role, body, created_at, reviewer, native_thread_id, tool_call_id, tool_input, tool_output)
+        VALUES (?, 'tool', ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(pr_key, tool_call_id) WHERE tool_call_id IS NOT NULL
+        DO UPDATE SET tool_input = excluded.tool_input, tool_output = excluded.tool_output
+        WHERE excluded.tool_output IS NOT NULL
+      `,
+      )
+      .run(
+        prKey,
+        description,
+        this.timestamp(),
+        reviewer ?? null,
+        nativeThreadId ?? null,
+        call.id,
+        call.input,
+        call.output ?? null,
+      );
   }
 
   /**

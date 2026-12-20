@@ -1876,10 +1876,10 @@ export class ReviewService {
               true,
               paths,
             ),
-          onTool: (description) => {
-            if (signal.aborted) return;
+          onTool: (description, call) => {
+            if (trackingSignal.aborted || (signal.aborted && call?.output === undefined)) return;
             try {
-              this.deps.store.addMessage(key, "tool", description, { reviewer });
+              this.deps.store.recordToolActivity(key, description, call, { reviewer });
               this.deps.onChange(key);
             } catch (error: unknown) {
               log.error("agent", "could not record tool activity", error);
@@ -1950,7 +1950,7 @@ export class ReviewService {
         changed = true;
       }
       if (event.tool) {
-        store.addMessage(key, "tool", event.tool, { reviewer, nativeThreadId });
+        store.recordToolActivity(key, event.tool, event.toolCall, { reviewer, nativeThreadId });
         changed = true;
       }
       if (event.reasoningSummary?.trim()) {

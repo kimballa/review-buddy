@@ -556,11 +556,21 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         assert.equal(params.approvalPolicy.granular.request_permissions, true);
         assert.equal(params.approvalPolicy.granular.sandbox_approval, false);
         send({id, result: {turn: {id: "current"}}});
+        const search = {
+          id: "search", type: "commandExecution", command: "rg -n needle",
+          commandActions: [{type: "search", query: "needle"}],
+        };
         event("item/started", {threadId: "main", turnId: "current", item: {
-          type: "commandExecution", commandActions: [{type: "search", query: "secret"}],
+          ...search, status: "inProgress",
+        }});
+        event("item/completed", {threadId: "main", turnId: "current", item: {
+          ...search, status: "completed", aggregatedOutput: "notes.md:1:needle\\n", exitCode: 0,
         }});
         event("thread/started", {thread: {id: "specialist", parentThreadId: "main"}});
-        event("item/started", {threadId: "specialist", turnId: "child", item: {type: "mcpToolCall", tool: "ReadFile"}});
+        event("item/completed", {threadId: "specialist", turnId: "child", item: {
+          id: "read-file", type: "mcpToolCall", tool: "ReadFile",
+          arguments: {path: "notes.md"}, result: {content: [{type: "text", text: "needle"}]},
+        }});
         send({id: "read", method: "item/permissions/requestApproval", params: {
           threadId: "specialist", turnId: "child", reason: "Read the notes", permissions: {
             network: {enabled: true},
@@ -582,7 +592,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
     `,
   );
   const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
-  const mainTools: string[] = [];
+  const mainTools: Parameters<NonNullable<AgentConversation["onTool"]>>[] = [];
   const childTools: NativeReviewerEvent[] = [];
   const approvals: unknown[] = [];
   try {
@@ -591,7 +601,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
       threadId: "",
       history: [],
       workingDirectory: checkout,
-      onTool: (description) => mainTools.push(description),
+      onTool: (...event) => mainTools.push(event),
       onNativeReviewer: (event) => {
         if (event.tool) childTools.push(event);
       },
@@ -600,9 +610,25 @@ it("limits mixed native grants to user-approved reads on the same thread", async
       },
     };
     const { threadId } = await agent.runTurn(conversation, "Review");
-    expect(mainTools).toEqual(["Searching files."]);
-    expect(childTools).toEqual([
-      { threadId: "specialist", tool: "Calling ReadFile." },
+    expect(mainTools.map(([description]) => description)).toEqual(["Searching files.", "Searching files."]);
+    const [started, completed] = mainTools.map(([, call]) => call!);
+    expect(started.id).toBe(completed.id);
+    expect(started.output).toBeUndefined();
+    expect(JSON.parse(started.input)).toMatchObject({ command: "rg -n needle" });
+    expect(JSON.parse(completed.output!)).toEqual({
+      status: "completed",
+      aggregatedOutput: "notes.md:1:needle\n",
+      exitCode: 0,
+    });
+    expect(childTools).toMatchObject([
+      {
+        threadId: "specialist",
+        tool: "Calling ReadFile.",
+        toolCall: {
+          input: expect.stringContaining('"path": "notes.md"'),
+          output: expect.stringContaining('"text": "needle"'),
+        },
+      },
       { threadId: "specialist", tool: "Requested filesystem read access." },
     ]);
     expect(approvals).toEqual([

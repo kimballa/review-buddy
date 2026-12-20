@@ -1,7 +1,7 @@
 // Right-pane view of one PR: header with summary, the agent conversation and activity feed, and a composer.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent, ReactElement, RefObject } from "react";
+import type { CSSProperties, KeyboardEvent, ReactElement, RefObject } from "react";
 import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
@@ -30,7 +30,7 @@ import { TagChips } from "./TagChips";
 import { Tooltip } from "./Tooltip";
 
 /** Length of the `msg-enter` animation in app.css, plus a frame of slack for keeping the view pinned. */
-const ENTER_FOLLOW_MS: number = 240;
+const ENTER_FOLLOW_MS: number = 220;
 
 /** Composer hint for the platform's newline chord. */
 const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "Ctrl+↵";
@@ -92,50 +92,79 @@ function MessageView({
   onPostQuestions: (markdown: string) => void;
   skills: ReadonlySet<string>;
 }): ReactElement {
-  const { launch } = message;
-  const [expanded, setExpanded] = useState(false);
+  const { launch, template, toolCall } = message;
+  const [disclosure, setDisclosure] = useState<"unopened" | "open" | "closed">("unopened");
+  const expanded = disclosure === "open";
   if (message.role === "activity" || message.role === "tool") {
+    const detailsLabel = toolCall ? "tool details" : "prompt";
+    const detailsId = `activity-details-${message.id}`;
     return (
       <>
         <div className="msg activity">
           <span className="prompt">›</span>
           <span className="time">{timeOf(message.createdAt)}</span>
-          {message.role === "tool" ? (
-            <span>{message.body}</span>
-          ) : launch ? (
-            <span>
-              Launching{" "}
-              <a
-                href="#conversation"
-                onClick={(e) => {
-                  e.preventDefault();
-                  select(reviewerConversationId(launch, message.nativeThreadId));
-                }}
-              >
-                {launch}
-              </a>
-              ...
-            </span>
-          ) : (
-            <Markdown source={displayReclassification(message.body)} fileIndex={fileIndex} />
-          )}
-          {message.template && (
-            <Tooltip content={expanded ? "Hide prompt" : "Show prompt"}>
+          <div
+            className="activity-text typed-line"
+            style={{ "--status-characters": Math.max(1, [...message.body].length) } as CSSProperties}
+          >
+            <div className="typed-text">
+              {message.role === "tool" ? (
+                message.body
+              ) : launch ? (
+                <>
+                  Launching{" "}
+                  <a
+                    href="#conversation"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      select(reviewerConversationId(launch, message.nativeThreadId));
+                    }}
+                  >
+                    {launch}
+                  </a>
+                  ...
+                </>
+              ) : (
+                <Markdown source={displayReclassification(message.body)} fileIndex={fileIndex} />
+              )}
+            </div>
+          </div>
+          {(toolCall || template) && (
+            <Tooltip content={`${expanded ? "Hide" : "Show"} ${detailsLabel}`}>
               <button
                 className="prompt-toggle"
-                aria-label="Toggle prompt"
+                type="button"
+                aria-label={`Toggle ${detailsLabel}`}
                 aria-expanded={expanded}
-                onClick={() => setExpanded(!expanded)}
+                aria-controls={detailsId}
+                onClick={() => setDisclosure(expanded ? "closed" : "open")}
               >
                 …
               </button>
             </Tooltip>
           )}
         </div>
-        {expanded && (
-          <pre className="prompt-panel">
-            <PromptText text={message.template ?? ""} />
-          </pre>
+        {(toolCall || template) && (
+          <div className="activity-details" id={detailsId} data-expanded={expanded} inert={!expanded}>
+            <div className="activity-details-clip">
+              {disclosure !== "unopened" &&
+                (toolCall ? (
+                  <pre className="prompt-panel tool-panel">
+                    <strong>Input</strong>
+                    {"\n"}
+                    {toolCall.input}
+                    {"\n\n"}
+                    <strong>Output</strong>
+                    {"\n"}
+                    {(toolCall.output ?? "No output recorded yet.") || "No output returned."}
+                  </pre>
+                ) : (
+                  <pre className="prompt-panel">
+                    <PromptText text={template ?? ""} />
+                  </pre>
+                ))}
+            </div>
+          </div>
         )}
       </>
     );
@@ -408,6 +437,7 @@ export function ConversationPane({
     !reviewerId && activity
       ? `${queuedCount > 0 ? ` · ${queuedCount} message(s) queued` : ""}${activity.pendingFollowUp ? " · follow-up pending" : ""}`
       : "";
+  const workingText = `${reviewer || agentName} is working${queueStatus}`;
 
   return (
     <section className="content" aria-label={`Conversation for ${pr.key}`} onKeyDown={typeInComposer}>
@@ -562,19 +592,6 @@ export function ConversationPane({
           >
             {messages?.length === 0 && <div className="msg activity">No activity yet.</div>}
             {entries.map(({ message, reasoning }) => {
-              if (reasoning) {
-                return (
-                  <details className="reasoning" key={message.id}>
-                    <summary>Reasoning</summary>
-                    <ReactMarkdown
-                      allowedElements={["p", "strong", "em", "ul", "ol", "li", "pre", "code", "br"]}
-                      unwrapDisallowed
-                    >
-                      {reasoning.join("\n\n")}
-                    </ReactMarkdown>
-                  </details>
-                );
-              }
               const entering: boolean = message.id > appendedAfter && !settled.has(message.id);
               return (
                 <div
@@ -587,23 +604,39 @@ export function ConversationPane({
                   }}
                 >
                   <div className="msg-clip">
-                    <MessageView
-                      message={message}
-                      agentName={reviewer || agentName}
-                      select={select}
-                      fileIndex={fileIndex}
-                      queued={activity?.queuedMessageIds.includes(message.id) ?? false}
-                      onPostQuestions={onPostComment}
-                      skills={skills}
-                    />
+                    {reasoning ? (
+                      <details className="reasoning">
+                        <summary>Reasoning</summary>
+                        <ReactMarkdown
+                          allowedElements={["p", "strong", "em", "ul", "ol", "li", "pre", "code", "br"]}
+                          unwrapDisallowed
+                        >
+                          {reasoning.join("\n\n")}
+                        </ReactMarkdown>
+                      </details>
+                    ) : (
+                      <MessageView
+                        message={message}
+                        agentName={reviewer || agentName}
+                        select={select}
+                        fileIndex={fileIndex}
+                        queued={activity?.queuedMessageIds.includes(message.id) ?? false}
+                        onPostQuestions={onPostComment}
+                        skills={skills}
+                      />
+                    )}
                   </div>
                 </div>
               );
             })}
             {running && (
               <div className="status">
-                <span className="thinking">
-                  {reviewer || agentName} is working{queueStatus}
+                <span
+                  key={reviewerId}
+                  className="thinking typed-line"
+                  style={{ "--status-characters": [...workingText].length } as CSSProperties}
+                >
+                  <span className="typed-text">{workingText}</span>
                 </span>
               </div>
             )}

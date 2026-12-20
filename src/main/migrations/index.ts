@@ -11,6 +11,7 @@ import { reviewerRequests } from "./reviewerRequests";
 import { reviewerSelectionAttempt } from "./reviewerSelectionAttempt";
 import { reviewerSelectionRetry } from "./reviewerSelectionRetry";
 import { specialistRecovery } from "./specialistRecovery";
+import { toolCalls } from "./toolCalls";
 import { tracking } from "./tracking";
 
 // Explicit imports keep migrations in the Electron main bundle.
@@ -27,6 +28,7 @@ const migrations = [
   reviewerSelectionRetry,
   specialistRecovery,
   reviewerSelectionAttempt,
+  toolCalls,
 ];
 
 /** Hold the SQLite write lock from reading the ledger through committing all pending changes. */

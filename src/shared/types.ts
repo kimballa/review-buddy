@@ -118,10 +118,16 @@ export type MessageRole = "user" | "agent" | "activity" | "system" | "reasoning"
 /** State of a trusted additional reviewer request. */
 export type ReviewerRequestStatus = "pending" | "queued" | "running" | "completed" | "retry";
 
+export interface ToolCallDetails {
+  input: string;
+  output?: string;
+}
+
 /** One entry in a PR's conversation thread or activity feed. */
 export interface ConversationMessage {
   reviewer?: string;
   template?: string;
+  toolCall?: ToolCallDetails;
   launch?: string;
   reviewerRequest?: ReviewerRequestStatus;
   /** Originating approval card or chat review request for a persisted outcome. */
