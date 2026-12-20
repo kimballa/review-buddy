@@ -1172,6 +1172,10 @@ body.resizing {
   margin-bottom: 4px;
 }
 
+:root[data-theme="light"] .card.bottom-line .card-title {
+  color: var(--text);
+}
+
 .card.proposal {
   border-color: var(--accent-3);
   background: color-mix(in srgb, var(--accent-3) 7%, transparent);

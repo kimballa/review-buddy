@@ -74,11 +74,15 @@ it("recognizes prior classifications without changing links in the reason", () =
   });
 });
 
-it("shows only the recorded destination for saved reclassification activity", () => {
+it.each([
+  ["kimballa", "Approve", "Approve"],
+  ["Jane Doe", "quickGlance", "Quick glance"],
+  ["Jane A. Doe", "needsReview", "Needs review"],
+])("keeps the saved prior recommendation in the explanation for %s", (author, prior, title) => {
   const detail = "Follow up in [the helper](https://example.com/quickGlance.ts).";
   expect(
     displayReclassification(
-      `Reclassified → **Needs review** at 6:15 PM; latest update by kimballa. Was approve: ${detail}`,
+      `Reclassified → **Needs review** at 6:15 PM; latest update by ${author}. Was ${prior}: ${detail}`,
     ),
-  ).toBe(`Reclassified: **Needs review** at 6:15 PM; latest update by kimballa. ${detail}`);
+  ).toBe(`Reclassified: **Needs review** at 6:15 PM; latest update by ${author}. Was ${title}: ${detail}`);
 });

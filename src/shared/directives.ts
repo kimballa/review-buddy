@@ -105,10 +105,15 @@ export function classificationReason(reason: string): { previous?: string; detai
 
 /** Formats saved activity messages that recorded only the destination section. */
 export function displayReclassification(body: string): string {
-  const match = /^Reclassified → (\*\*[^*]+\*\* at .+?; latest update by \S+?\.)(?: |$)/.exec(body);
-  if (!match) return body;
-  const { detail } = classificationReason(body.slice(match[0].length));
-  return `Reclassified: ${match[1]}${detail ? " " + detail : ""}`;
+  const legacy = /^Reclassified → (?=\*\*)/;
+  if (!legacy.test(body)) return body;
+
+  const summary = body.replace(legacy, "Reclassified: ");
+  const header = /^Reclassified: \*\*[^*]+\*\* at .+?; latest update by .+?\. (?=Was )/i.exec(summary);
+  if (!header) return summary;
+
+  const { previous, detail } = classificationReason(summary.slice(header[0].length));
+  return previous ? `${header[0]}Was ${previous}:${detail ? " " + detail : ""}` : summary;
 }
 
 /**
