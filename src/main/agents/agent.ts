@@ -29,8 +29,9 @@ export interface AgentConversation {
   reasoning?: string;
 }
 
-export interface AgentToolCall extends ToolCallDetails {
+export interface AgentToolCall extends Pick<ToolCallDetails, "input" | "output"> {
   id: string;
+  disconnected?: boolean;
 }
 
 /** A confirmed reason a stored Codex conversation cannot be resumed. */

@@ -1877,7 +1877,11 @@ export class ReviewService {
               paths,
             ),
           onTool: (description, call) => {
-            if (trackingSignal.aborted || (signal.aborted && call?.output === undefined)) return;
+            if (
+              trackingSignal.aborted ||
+              (signal.aborted && call?.output === undefined && !call?.disconnected)
+            )
+              return;
             try {
               this.deps.store.recordToolActivity(key, description, call, { reviewer });
               this.deps.onChange(key);

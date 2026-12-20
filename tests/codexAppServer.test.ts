@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { CodexAgent } from "../src/main/agents/codexAgent";
 import type { AgentConversation, NativeReviewerEvent } from "../src/main/agents/agent";
 import { parseConfig } from "../src/main/config";
+import { Store } from "../src/main/store";
 
 function nativeAgentPolicyReplies(reply = "(id, result) => send({ id, result })"): string {
   return `
@@ -19,6 +20,87 @@ function nativeAgentPolicyReplies(reply = "(id, result) => send({ id, result })"
     }
   `;
 }
+
+it("updates tool rows after their turn and reconciles disconnected calls when Codex replays a result", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-tool-results-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const { existsSync } = require("node:fs");
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+    const item = (id, status) => ({id, status, type: "commandExecution", command: "cat notes.md"});
+    const event = (method, value) => ({method, params: {threadId: "main", turnId: "first", item: value}});
+    const thread = {thread: {id: "main"}, activePermissionProfile: {id: "reviewbuddy"}, approvalsReviewer: "user"};
+    let resumed = false;
+    createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params} = JSON.parse(line);
+      if (method === "initialize") send({id, result: {}});
+      ${nativeAgentPolicyReplies()}
+      if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
+      if (method === "thread/start") send({id, result: thread});
+      if (method === "thread/resume") {
+        resumed = true;
+        const completion = event("item/completed", {...item("replay", "completed"), aggregatedOutput: "replayed output"});
+        process.stdout.write([JSON.stringify({id, result: thread}), JSON.stringify(completion), ""].join("\\n"));
+      }
+      if (method === "turn/start") {
+        const turn = {id: resumed ? "next" : "first", status: "completed"};
+        send({id, result: {turn}});
+        if (!resumed) {
+          send(event("item/started", item("late", "inProgress")));
+          send(event("item/started", item("replay", "inProgress")));
+        }
+        send({method: "turn/completed", params: {threadId: "main", turn}});
+        if (!resumed) {
+          const poll = setInterval(() => {
+            if (!existsSync("turn-returned")) return;
+            clearInterval(poll);
+            send(event("item/completed", {...item("late", "completed"), aggregatedOutput: "late output"}));
+            process.stdout.end(() => process.exit(0));
+          }, 10);
+        }
+      }
+    });
+    `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  const path = join(cwd, "state.sqlite");
+  let store = await Store.open(path);
+  const prKey = "o/r#7";
+  const messages = () => store.listMessages(prKey);
+  const conversation: AgentConversation = {
+    prKey,
+    threadId: "",
+    history: [],
+    model: "default",
+    reasoning: "medium",
+    onTool: (description, call) => store.recordToolActivity(prKey, description, call, {}),
+  };
+  try {
+    const { threadId } = await agent.runTurn(conversation, "Review");
+    const [late, replay] = messages();
+    expect(late.toolCall?.pending).toBe(true);
+    expect(replay.toolCall?.pending).toBe(true);
+    writeFileSync(join(cwd, "turn-returned"), "");
+    await vi.waitFor(() => {
+      const [finished, disconnected] = messages();
+      expect(finished.toolCall?.output).toContain("late output");
+      expect(disconnected.toolCall?.pending).toBeUndefined();
+    });
+
+    store.close();
+    store = await Store.open(path);
+    expect(messages()[1].toolCall).toEqual(replay.toolCall && { input: replay.toolCall.input });
+    await agent.runTurn({ ...conversation, threadId }, "Continue");
+    expect(messages().map(({ id }) => id)).toEqual([late.id, replay.id]);
+    expect(messages()[1].toolCall?.output).toContain("replayed output");
+  } finally {
+    agent.close();
+    store.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
 
 it.each(["recreate", "start", "metadata", "neither"] as const)(
   "recovers after deleting the project (failure at %s)",

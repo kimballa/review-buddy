@@ -1037,7 +1037,7 @@ describe("ReviewService", () => {
       const tool = { threadId: "child-thread", tool: "Reading files." };
       context.onNativeReviewer?.({ ...tool, toolCall: call });
       const started = service.messages(context.prKey).find(({ role }) => role === "tool");
-      expect(started?.toolCall).toEqual({ input: call.input });
+      expect(started?.toolCall).toEqual({ input: call.input, pending: true });
       context.onNativeReviewer?.({ threadId: "child-thread", reasoningSummary: "Checking the patch." });
       context.onNativeReviewer?.({ ...tool, toolCall: { ...call, output: "file contents" } });
       expect(service.messages(context.prKey).filter(({ role }) => role === "tool")).toMatchObject([

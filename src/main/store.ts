@@ -121,7 +121,7 @@ function rowToPr(row: Row, userTags: string[]): TrackedPr {
   };
 }
 
-function rowToMessage(row: Row): ConversationMessage {
+function rowToMessage(row: Row, pendingToolCalls?: ReadonlySet<string>): ConversationMessage {
   return {
     id: Number(row.id),
     prKey: String(row.pr_key),
@@ -137,6 +137,7 @@ function rowToMessage(row: Row): ConversationMessage {
       toolCall: {
         input: row.tool_input,
         output: typeof row.tool_output === "string" ? row.tool_output : undefined,
+        ...(row.tool_output == null && pendingToolCalls?.has(String(row.tool_call_id)) && { pending: true }),
       },
     }),
     body: String(row.body),
@@ -158,6 +159,9 @@ function rowToProposal(row: Row): ConfigProposal {
 
 /** Persistent app state in one SQLite database. */
 export class Store {
+  // Only calls observed on a live connection are pending. The saved row can outlive that connection.
+  private readonly pendingToolCalls = new Map<string, Set<string>>();
+
   listIssues(key: string): Issue[] {
     return this.db
       .prepare("SELECT id,source,data FROM issues WHERE pr_key=? ORDER BY id")
@@ -268,6 +272,7 @@ export class Store {
         .run(key);
       this.db.prepare("DELETE FROM pending_chat_reviews WHERE pr_key=?").run(key);
     });
+    this.pendingToolCalls.delete(key);
   }
 
   /** Reuse the original key, including legacy repository casing, and its local history. */
@@ -490,14 +495,18 @@ export class Store {
       this.addMessage(prKey, "tool", description, { reviewer, nativeThreadId });
       return;
     }
-    this.db
+    if (call.disconnected) {
+      this.pendingToolCalls.get(prKey)?.delete(call.id);
+      return;
+    }
+    const { changes } = this.db
       .prepare(
         `
         INSERT INTO messages (pr_key, role, body, created_at, reviewer, native_thread_id, tool_call_id, tool_input, tool_output)
         VALUES (?, 'tool', ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(pr_key, tool_call_id) WHERE tool_call_id IS NOT NULL
         DO UPDATE SET tool_input = excluded.tool_input, tool_output = excluded.tool_output
-        WHERE excluded.tool_output IS NOT NULL
+        WHERE messages.tool_output IS NULL OR excluded.tool_output IS NOT NULL
       `,
       )
       .run(
@@ -510,6 +519,13 @@ export class Store {
         call.input,
         call.output ?? null,
       );
+    if (call.output !== undefined) {
+      this.pendingToolCalls.get(prKey)?.delete(call.id);
+    } else if (changes) {
+      const pending = this.pendingToolCalls.get(prKey) ?? new Set<string>();
+      pending.add(call.id);
+      this.pendingToolCalls.set(prKey, pending);
+    }
   }
 
   /**
@@ -519,8 +535,9 @@ export class Store {
    * @returns Messages in insertion order.
    */
   listMessages(prKey: string): ConversationMessage[] {
+    const pending = this.pendingToolCalls.get(prKey);
     return (this.db.prepare("SELECT * FROM messages WHERE pr_key = ? ORDER BY id").all(prKey) as Row[]).map(
-      rowToMessage,
+      (row) => rowToMessage(row, pending),
     );
   }
 

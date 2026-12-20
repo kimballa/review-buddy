@@ -1678,7 +1678,8 @@ body.resizing {
 .approval-menu-button {
   white-space: nowrap;
 }
-.approval-announcements {
+.approval-announcements,
+.tool-announcement {
   position: absolute;
   width: 1px;
   height: 1px;

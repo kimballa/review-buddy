@@ -94,6 +94,7 @@ function MessageView({
 }): ReactElement {
   const { launch, template, toolCall } = message;
   const [disclosure, setDisclosure] = useState<"unopened" | "open" | "closed">("unopened");
+  const [hadOutputOnMount] = useState(toolCall?.output !== undefined);
   const expanded = disclosure === "open";
   if (message.role === "activity" || message.role === "tool") {
     const detailsLabel = toolCall ? "tool details" : "prompt";
@@ -145,7 +146,13 @@ function MessageView({
           )}
         </div>
         {(toolCall || template) && (
-          <div className="activity-details" id={detailsId} data-expanded={expanded} inert={!expanded}>
+          <div
+            className="activity-details"
+            id={detailsId}
+            data-expanded={expanded}
+            inert={!expanded}
+            aria-live={toolCall ? "off" : undefined}
+          >
             <div className="activity-details-clip">
               {disclosure !== "unopened" &&
                 (toolCall ? (
@@ -156,7 +163,9 @@ function MessageView({
                     {"\n\n"}
                     <strong>Output</strong>
                     {"\n"}
-                    {(toolCall.output ?? "No output recorded yet.") || "No output returned."}
+                    {(toolCall.output ??
+                      (toolCall.pending ? "No output recorded yet." : "Output unavailable.")) ||
+                      "No output returned."}
                   </pre>
                 ) : (
                   <pre className="prompt-panel">
@@ -165,6 +174,11 @@ function MessageView({
                 ))}
             </div>
           </div>
+        )}
+        {toolCall && (
+          <span className="tool-announcement" role="status">
+            {!hadOutputOnMount && toolCall.output !== undefined ? "Tool call finished." : null}
+          </span>
         )}
       </>
     );
@@ -319,6 +333,7 @@ export function ConversationPane({
   const viewedThread = useRef("");
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const lastId: number = messages?.at(-1)?.id ?? 0;
+  const completedToolCount = messages?.filter(({ toolCall }) => toolCall?.output !== undefined).length ?? 0;
 
   // Newest message already present when this PR's conversation loaded; only later ones animate in,
   // so the first render and switching PRs never animate. Set during render (not in an effect) so
@@ -358,7 +373,7 @@ export function ConversationPane({
     };
     frame = requestAnimationFrame(follow);
     return () => cancelAnimationFrame(frame);
-  }, [lastId, pr.key, reviewerId, animatingAppend, running, showIssues]);
+  }, [lastId, completedToolCount, pr.key, reviewerId, animatingAppend, running, showIssues]);
 
   // Size the composer to its content; CSS caps it at 8 lines.
   useLayoutEffect(() => {

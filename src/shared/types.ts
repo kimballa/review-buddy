@@ -121,6 +121,8 @@ export type ReviewerRequestStatus = "pending" | "queued" | "running" | "complete
 export interface ToolCallDetails {
   input: string;
   output?: string;
+  /** The current App Server connection is still tracking this call. */
+  pending?: boolean;
 }
 
 /** One entry in a PR's conversation thread or activity feed. */
