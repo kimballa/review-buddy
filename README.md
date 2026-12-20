@@ -76,6 +76,8 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
 - **Stop** interrupts an active turn. In the main conversation it also stops active specialists and
   pauses queued work, including across restarts, until you click **Resume** or send a new message.
 - Use **Issues** to track findings from you, ReviewBuddy, and its specialist reviewers within each PR.
+- [Connect Codex or Claude Code via MCP](#mcp-setup) so your coding agent can read ReviewBuddy’s
+  findings and fix them in your checkout.
 - Agents can inspect a local checkout for a deeper review when one is configured for the repository.
 - The agent can query GitHub on its own (for example with `gh`) only if you opt in to `[agent]
   network_access` (see below).
