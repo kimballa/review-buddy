@@ -201,9 +201,9 @@ export class TurnQueue {
   }
 
   /** Transfer stopped follow-up notes to the store while retaining the job's queue priority. */
-  pause(prKey: string, save?: (followUp?: FollowUpWork) => void): void {
+  pause(prKey: string, save?: (followUp?: FollowUpWork) => void, stopping = true): void {
     const state = this.state(prKey);
-    const active = state.running?.kind === "followUp" ? state.running : undefined;
+    const active = !state.stopping && state.running?.kind === "followUp" ? state.running : undefined;
     const followUp =
       active || state.followUpPending
         ? {
@@ -218,7 +218,7 @@ export class TurnQueue {
       state.activity = save ? [] : followUp.activity;
     }
     state.paused = true;
-    state.stopping = !!state.running;
+    state.stopping ||= stopping && !!state.running;
   }
 
   resume(prKey: string): void {

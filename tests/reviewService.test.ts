@@ -16,7 +16,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConversation, AgentReply, ReviewAgent } from "../src/main/agents/agent";
-import { ReviewThreadResumeError } from "../src/main/agents/agent";
+import {
+  ReviewStopTimeoutError,
+  ReviewThreadBusyError,
+  ReviewThreadResumeError,
+} from "../src/main/agents/agent";
 import { FakeAgent } from "../src/main/agents/fakeAgent";
 import { ConfigFile, defaultConfig } from "../src/main/config";
 import { GhCliClient, GhCommentError } from "../src/main/github";
@@ -2278,6 +2282,7 @@ describe("chat review controls", () => {
     const run = agent.runTurn.bind(agent);
     agent.runTurn = async (c, p) => {
       if (!p.startsWith("[skill:chat]")) return run(c, p);
+      c.onChatDelivery?.("accepted");
       await c.tools!.call("StartReviewer", { name: "Database", focus: "Check locks" });
       throw new Error("Simulated disconnect before triage");
     };
@@ -2349,22 +2354,25 @@ describe("chat review controls", () => {
     const nextReply = new Promise<AgentReply>((resolve) => {
       finishNext = resolve;
     });
-    const run = vi.spyOn(agent, "runTurn").mockImplementation(async ({ signal, tools, threadId }, prompt) => {
-      if (prompt.startsWith("[skill:specialist]")) {
+    const run = vi
+      .spyOn(agent, "runTurn")
+      .mockImplementation(async ({ signal, tools, threadId, onChatDelivery }, prompt) => {
+        onChatDelivery?.("accepted");
+        if (prompt.startsWith("[skill:specialist]")) {
+          signals.push(signal!);
+          await tools!.call("CreateIssue", { body: "Late write" }).catch(() => undefined);
+          return { threadId, text: "Late specialist reply" };
+        }
+        if (prompt.includes("Launch reviews")) {
+          signals.push(signal!);
+          await Promise.allSettled(
+            ["Docs", "Tests"].map((name) => tools!.call("StartReviewer", { name, focus: "Read the patch" })),
+          );
+          return { threadId, text: "Late main reply" };
+        }
         signals.push(signal!);
-        await tools!.call("CreateIssue", { body: "Late write" }).catch(() => undefined);
-        return { threadId, text: "Late specialist reply" };
-      }
-      if (prompt.includes("Launch reviews")) {
-        signals.push(signal!);
-        await Promise.allSettled(
-          ["Docs", "Tests"].map((name) => tools!.call("StartReviewer", { name, focus: "Read the patch" })),
-        );
-        return { threadId, text: "Late main reply" };
-      }
-      signals.push(signal!);
-      return nextReply;
-    });
+        return nextReply;
+      });
     service.sendMessage(key, "Launch reviews");
     await vi.waitFor(() => expect(service.snapshot().permissions).toHaveLength(2));
     const mainTurn = activity().stoppableTurns![""];
@@ -2397,6 +2405,58 @@ describe("chat review controls", () => {
     store.close();
   });
 
+  it("holds waiting chat after an unconfirmed Stop and preserves it when Resume finds Codex busy", async () => {
+    const { store, service } = await setup();
+    let fail!: (error: Error) => void;
+    const stopped = new Promise<AgentReply>((_resolve, reject) => {
+      fail = reject;
+    });
+    const run = vi
+      .spyOn(agent, "runTurn")
+      .mockImplementationOnce(({ onChatDelivery }) => {
+        onChatDelivery?.("dispatching");
+        return stopped;
+      })
+      .mockRejectedValueOnce(new ReviewThreadBusyError("Codex is still finishing the previous turn."));
+    service.sendMessage(key, "Possibly delivered");
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    service.sendMessage(key, "Waiting question");
+    const [waitingId] = service.turns.activity(key).queuedMessageIds;
+    service.stopTurn(key, "", service.snapshot().activity[key].stoppableTurns![""]);
+    service.resumeTurns(key);
+    fail(new ReviewStopTimeoutError());
+    await service.turns.whenIdle(key);
+    expect(service.turns.activity(key)).toMatchObject({
+      paused: true,
+      running: false,
+      queuedMessageIds: [waitingId],
+    });
+    expect(service.messages(key).some(({ body }) => body.includes("Message delivery is unconfirmed"))).toBe(
+      true,
+    );
+    expect(run).toHaveBeenCalledTimes(1);
+
+    service.resumeTurns(key);
+    await service.turns.whenIdle(key);
+    expect(service.turns.activity(key)).toMatchObject({
+      paused: true,
+      running: false,
+      queuedMessageIds: [waitingId],
+    });
+    expect(store.pendingChatMessages()).toEqual([{ prKey: key, id: waitingId, body: "Waiting question" }]);
+    expect(store.pausedTurns()).toEqual([key]);
+    service.resumeTurns(key);
+    await service.turns.whenIdle(key);
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(run.mock.calls.slice(1).map(([, prompt]) => prompt)).toEqual([
+      expect.stringContaining("Waiting question"),
+      expect.stringContaining("Waiting question"),
+    ]);
+    expect(run.mock.calls[2][1]).not.toContain("Possibly delivered");
+    expect(store.pendingChatMessages()).toEqual([]);
+    store.close();
+  });
+
   it.each(["new revision", "same head"] as const)(
     "retains a stopped %s follow-up and later activity",
     async (kind) => {
@@ -2420,6 +2480,21 @@ describe("chat review controls", () => {
 
       pr.comments = 3;
       await service.pollPr(key);
+      if (kind === "new revision") {
+        vi.spyOn(GhCliClient.prototype, "fetchCompareDiff").mockRejectedValueOnce(
+          new Error("Compare diff temporarily unavailable"),
+        );
+        service.resumeTurns(key);
+        await service.turns.whenIdle(key);
+        expect(run).toHaveBeenCalledOnce();
+        expect(store.getPr(key)?.lastReviewedSha).toBe("aaaaaaa1");
+        expect(service.turns.activity(key)).toMatchObject({
+          paused: true,
+          pendingFollowUp: true,
+          queuedMessageIds: [expect.any(Number)],
+        });
+        expect(store.pausedTurns()).toEqual([key]);
+      }
       service.resumeTurns(key);
       await service.turns.whenIdle(key);
       const prompts = run.mock.calls.slice(1).map(([, prompt]) => prompt);
@@ -2494,44 +2569,56 @@ describe("chat review controls", () => {
     }
   });
 
-  it("stops a specialist without interrupting the main turn or other specialists", async () => {
-    const { store, service } = await setup();
-    const signals = new Map<string, AbortSignal>();
-    agent.runTurn = async ({ signal, tools, threadId }, prompt) => {
-      if (prompt.startsWith("[skill:specialist]")) {
-        const name = prompt.includes("Check wording") ? "Docs" : "Tests";
-        signals.set(name, signal!);
-        await tools!.call("CreateIssue", { body: name }).catch(() => undefined);
-        return { threadId, text: `${name} reply` };
+  it.each(["late reply", "stop timeout"] as const)(
+    "stops a specialist without interrupting the main turn or other specialists (%s)",
+    async (outcome) => {
+      const { store, service } = await setup();
+      const signals = new Map<string, AbortSignal>();
+      agent.runTurn = async ({ signal, tools, threadId }, prompt) => {
+        if (prompt.startsWith("[skill:specialist]")) {
+          const name = prompt.includes("Check wording") ? "Docs" : "Tests";
+          signals.set(name, signal!);
+          await tools!.call("CreateIssue", { body: name }).catch(() => undefined);
+          if (signal?.aborted && outcome === "stop timeout") throw new ReviewStopTimeoutError();
+          return { threadId, text: `${name} reply` };
+        }
+        signals.set("main", signal!);
+        await Promise.allSettled([
+          tools!.call("StartReviewer", { name: "Docs", focus: "Check wording" }),
+          tools!.call("StartReviewer", { name: "Tests", focus: "Check coverage" }),
+        ]);
+        return { threadId, text: "Main reply" };
+      };
+      service.sendMessage(key, "Review the docs and tests");
+      await vi.waitFor(() => expect(service.snapshot().permissions).toHaveLength(2));
+      const docsTurn = service.snapshot().activity[key].stoppableTurns!["reviewer:Docs"];
+      service.stopTurn(key, "reviewer:Docs", docsTurn);
+      expect(signals.get("Docs")?.aborted).toBe(true);
+      expect(signals.get("Tests")?.aborted).toBe(false);
+      expect(signals.get("main")?.aborted).toBe(false);
+      expect(service.snapshot().activity[key].stoppableTurns?.["reviewer:Docs"]).toBeUndefined();
+      const [remaining] = service.snapshot().permissions;
+      expect(remaining.conversationId).toBe("reviewer:Tests");
+      service.decideTool(remaining.id, false);
+      await service.turns.whenIdle(key);
+      expect(service.messages(key)).toContainEqual(
+        expect.objectContaining({ reviewer: "Docs", body: "Stopped by you." }),
+      );
+      expect(service.messages(key).map(({ body }) => body)).toContain("Tests reply");
+      expect(service.messages(key).map(({ body }) => body)).not.toContain("Docs reply");
+      if (outcome === "stop timeout") {
+        expect(service.messages(key)).toContainEqual(
+          expect.objectContaining({
+            reviewer: "Docs",
+            body: new ReviewStopTimeoutError().message,
+          }),
+        );
       }
-      signals.set("main", signal!);
-      await Promise.allSettled([
-        tools!.call("StartReviewer", { name: "Docs", focus: "Check wording" }),
-        tools!.call("StartReviewer", { name: "Tests", focus: "Check coverage" }),
-      ]);
-      return { threadId, text: "Main reply" };
-    };
-    service.sendMessage(key, "Review the docs and tests");
-    await vi.waitFor(() => expect(service.snapshot().permissions).toHaveLength(2));
-    const docsTurn = service.snapshot().activity[key].stoppableTurns!["reviewer:Docs"];
-    service.stopTurn(key, "reviewer:Docs", docsTurn);
-    expect(signals.get("Docs")?.aborted).toBe(true);
-    expect(signals.get("Tests")?.aborted).toBe(false);
-    expect(signals.get("main")?.aborted).toBe(false);
-    expect(service.snapshot().activity[key].stoppableTurns?.["reviewer:Docs"]).toBeUndefined();
-    const [remaining] = service.snapshot().permissions;
-    expect(remaining.conversationId).toBe("reviewer:Tests");
-    service.decideTool(remaining.id, false);
-    await service.turns.whenIdle(key);
-    expect(service.messages(key)).toContainEqual(
-      expect.objectContaining({ reviewer: "Docs", body: "Stopped by you." }),
-    );
-    expect(service.messages(key).map(({ body }) => body)).toContain("Tests reply");
-    expect(service.messages(key).map(({ body }) => body)).not.toContain("Docs reply");
-    expect(service.messages(key).at(-1)?.body).toBe("Main reply");
-    expect(service.snapshot().activity[key]?.paused).toBeUndefined();
-    store.close();
-  });
+      expect(service.messages(key).at(-1)?.body).toBe("Main reply");
+      expect(service.snapshot().activity[key]?.paused).toBeUndefined();
+      store.close();
+    },
+  );
 
   it("requires approval for specialist issue writes in Auto mode", async () => {
     const { store, service } = await setup();

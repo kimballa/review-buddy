@@ -5,6 +5,16 @@ import type { AgentTurnSettings } from "../config";
 
 export const USER_STOPPED_TURN = new Error("Stopped by user.");
 
+export type ChatDelivery = "pending" | "dispatching" | "accepted";
+
+export class ReviewThreadBusyError extends Error {}
+
+export class ReviewStopTimeoutError extends Error {
+  constructor() {
+    super("Codex did not confirm that the stopped turn ended.");
+  }
+}
+
 /** Conversation context handed to an agent for one turn. */
 export interface AgentConversation {
   /** PR key the conversation is about. */
@@ -16,6 +26,8 @@ export interface AgentConversation {
   signal?: AbortSignal;
   workingDirectory?: string;
   settings?: AgentTurnSettings;
+  /** Dispatch can be uncertain until the agent accepts or explicitly rejects the prompt. */
+  onChatDelivery?: (delivery: ChatDelivery) => void;
   onTool?: (description: string, call?: AgentToolCall) => void;
   onReadApproval?: (
     signal: AbortSignal,

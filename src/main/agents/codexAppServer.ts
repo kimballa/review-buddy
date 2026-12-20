@@ -10,7 +10,12 @@ import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { errorText, log } from "../log";
 import { renderToolPreview } from "../toolPayload";
-import { ReviewThreadResumeError, USER_STOPPED_TURN } from "./agent";
+import {
+  ReviewStopTimeoutError,
+  ReviewThreadBusyError,
+  ReviewThreadResumeError,
+  USER_STOPPED_TURN,
+} from "./agent";
 import type { AgentConversation, AgentReply, AgentToolCall, NativeReviewerEvent } from "./agent";
 import { requestedReads } from "./codexPermissions";
 
@@ -31,6 +36,7 @@ type Turn = {
   id?: string;
   cancelled?: boolean;
   onReasoning?: AgentConversation["onReasoning"];
+  onStarted: (turnId: string) => void;
   lifecycle: AbortController;
   pendingReasoning: Map<string, string[]>;
   replies: Map<string, string>;
@@ -47,6 +53,7 @@ type PendingReadApproval = {
 
 const INTERRUPT_CONFIRMATION_MS = 5_000;
 const INTERRUPTED_THREAD_POLL_MS = 1_000;
+const USER_STOP_DEADLINE_MS = 10_000;
 
 function fields(value: unknown): RecordValue {
   return value && typeof value === "object" ? (value as RecordValue) : {};
@@ -298,7 +305,7 @@ export class CodexAppServer {
       status === "active" ||
       (this.unconfirmedTurns.has(id) && status !== "idle" && status !== "notLoaded")
     ) {
-      throw new Error("Codex is still finishing the previous turn. Try again once it is idle.");
+      throw new ReviewThreadBusyError("Codex is still finishing the previous turn.");
     }
     this.unconfirmedTurns.delete(id);
     const profile = fields(result.activePermissionProfile).id;
@@ -318,22 +325,31 @@ export class CodexAppServer {
     route.onReadApproval = onReadApproval;
     this.routes.set(id, route);
     const lifecycle = new AbortController();
+    let active!: Turn;
     const final = new Promise<string>((resolve, reject) => {
-      this.turns.set(id, {
+      active = {
         replies: new Map(),
         completed: new Map(),
         pendingReasoning: new Map(),
         resolve,
         reject,
         onReasoning,
+        onStarted: (turnId) => {
+          active.id ??= turnId;
+          if (signal?.aborted) interrupt();
+        },
         lifecycle,
         tools,
-      });
+      };
+      this.turns.set(id, active);
     });
     let confirmation: ReturnType<typeof setTimeout> | undefined;
+    let stopDeadline: ReturnType<typeof setTimeout> | undefined;
     const confirmStoppedTurn = async (turnId: string): Promise<void> => {
-      const result = await this.request("thread/read", { threadId: id }).catch(() => undefined);
-      if (this.unconfirmedTurns.get(id) !== turnId) return;
+      const result = await this.request("thread/read", { threadId: id }, INTERRUPTED_THREAD_POLL_MS).catch(
+        () => undefined,
+      );
+      if (this.turns.get(id) !== active || this.unconfirmedTurns.get(id) !== turnId) return;
       const status = fields(fields(fields(result).thread).status).type;
       if (status === "idle" || status === "notLoaded") {
         this.unconfirmedTurns.delete(id);
@@ -344,8 +360,15 @@ export class CodexAppServer {
     };
     const interrupt = (): void => {
       const turn = this.turns.get(id);
-      if (!turn) return;
+      if (turn !== active) return;
       turn.lifecycle.abort();
+      if (signal?.reason === USER_STOPPED_TURN && !stopDeadline) {
+        stopDeadline = setTimeout(() => {
+          // The thread can still be active even if its start response never arrived.
+          this.unconfirmedTurns.set(id, turn.id);
+          turn.reject(new ReviewStopTimeoutError());
+        }, USER_STOP_DEADLINE_MS);
+      }
       if (!turn.id || turn.cancelled) return;
       turn.cancelled = true;
       if (turn.completed.has(turn.id)) {
@@ -365,42 +388,47 @@ export class CodexAppServer {
       void this.request("turn/interrupt", { threadId: id, turnId }).catch(() => undefined);
     };
     signal?.addEventListener("abort", interrupt, { once: true });
-    const start = this.request("turn/start", {
-      ...turnOptions,
-      ...defaults,
-      threadId: id,
-      input: [{ type: "text", text: input, text_elements: [] }],
-      outputSchema,
-    })
-      .then((result) => {
-        const turnId = fields(fields(result).turn).id;
-        if (typeof turnId !== "string") throw new Error("Codex App Server did not return a turn ID.");
-        const turn = this.turns.get(id);
-        if (turn) {
-          if (turn.id && turn.id !== turnId)
-            throw new Error("Codex App Server returned a different turn ID.");
-          turn.id = turnId;
-          if (signal?.aborted) {
-            interrupt();
-            return;
-          }
-          for (const summary of turn.pendingReasoning.get(turnId) ?? []) turn.onReasoning?.(summary);
-          turn.pendingReasoning.clear();
-          this.finish(turn);
-        }
-      })
-      .catch((error: unknown) => {
-        // A transport error leaves the start outcome unknown. Require a confirmed idle thread before retrying.
-        if (!(error instanceof AppServerError) && !this.closed)
-          this.unconfirmedTurns.set(id, this.turns.get(id)?.id);
-        throw error;
-      });
     try {
+      conversation.onChatDelivery?.("dispatching");
+      const start = this.request("turn/start", {
+        ...turnOptions,
+        ...defaults,
+        threadId: id,
+        input: [{ type: "text", text: input, text_elements: [] }],
+        outputSchema,
+      })
+        .then((result) => {
+          const turnId = fields(fields(result).turn).id;
+          if (typeof turnId !== "string") throw new Error("Codex App Server did not return a turn ID.");
+          const turn = this.turns.get(id);
+          if (turn === active) {
+            if (turn.id && turn.id !== turnId)
+              throw new Error("Codex App Server returned a different turn ID.");
+            conversation.onChatDelivery?.("accepted");
+            turn.onStarted(turnId);
+            if (signal?.aborted) return;
+            for (const summary of turn.pendingReasoning.get(turnId) ?? []) turn.onReasoning?.(summary);
+            turn.pendingReasoning.clear();
+            this.finish(turn);
+          }
+        })
+        .catch((error: unknown) => {
+          // A transport error leaves the start outcome unknown. Require a confirmed idle thread before retrying.
+          if (this.turns.get(id) === active && !this.closed) {
+            if (error instanceof AppServerError) {
+              conversation.onChatDelivery?.("pending");
+            } else {
+              this.unconfirmedTurns.set(id, active.id);
+            }
+          }
+          throw error;
+        });
       const [, text] = await Promise.all([start, final]);
       if (signal?.aborted) throw new Error("Review turn cancelled.");
       return { text, threadId: id };
     } finally {
       clearTimeout(confirmation);
+      clearTimeout(stopDeadline);
       signal?.removeEventListener("abort", interrupt);
       lifecycle.abort();
       this.turns.delete(id);
@@ -554,14 +582,14 @@ export class CodexAppServer {
     this.child.stdin.write(JSON.stringify(message) + "\n");
   }
 
-  private request(method: string, params: RecordValue): Promise<unknown> {
+  private request(method: string, params: RecordValue, timeoutMs = 30_000): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error("Codex App Server disconnected."));
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Codex App Server did not answer ${method}.`));
-      }, 30000);
+      }, timeoutMs);
       this.pending.set(id, {
         resolve: (result) => {
           clearTimeout(timeout);
@@ -859,9 +887,7 @@ export class CodexAppServer {
           this.cancelReadApprovals(id, route.childTurn.id);
         route.childTurn = { id: turnId, ended: false };
         this.reportChild(route, { threadId: id, status: "Running" });
-      } else if (turn) {
-        turn.id ??= turnId;
-      }
+      } else if (turn) turn.onStarted(turnId);
     }
     if (method === "thread/status/changed" && route.child) {
       const status = fields(params.status).type;

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { CodexAgent } from "../src/main/agents/codexAgent";
 import type { AgentConversation, AgentToolCall, NativeReviewerEvent } from "../src/main/agents/agent";
-import { USER_STOPPED_TURN } from "../src/main/agents/agent";
+import { ReviewStopTimeoutError, ReviewThreadBusyError, USER_STOPPED_TURN } from "../src/main/agents/agent";
 import { parseConfig } from "../src/main/config";
 import { Store } from "../src/main/store";
 import { MAX_TOOL_PAYLOAD_BYTES } from "../src/main/toolPayload";
@@ -1069,6 +1069,112 @@ it("keeps resumed messages queued while a stopped Codex turn is still active", a
     rmSync(cwd, { recursive: true, force: true });
   }
 }, 12_000);
+
+it.each([
+  "active status",
+  "failed status checks",
+  "unanswered start",
+  "Stop before the start response",
+] as const)("bounds interruption recovery and protects the thread after %s", async (scenario) => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-stop-deadline-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+      const fs = require("node:fs");
+      const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+      const scenario = ${JSON.stringify(scenario)};
+      let starts = 0;
+      require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
+        const {id, method, params} = JSON.parse(line);
+        const idle = fs.existsSync("release");
+        if (method === "initialize") send({id, result: {}});
+        ${nativeAgentPolicyReplies()}
+        if (method === "thread/read") {
+          fs.writeFileSync("checked", "");
+          if (scenario === "failed status checks") {
+            send({id, error: {code: -1, message: "status unavailable"}});
+            return;
+          }
+        }
+        if (method === "thread/resume" || method === "thread/read") send({id, result: {
+          thread: {id: "parent", status: {type: starts === 0 || idle ? "idle" : "active"}},
+          activePermissionProfile: {id: "reviewbuddy"}, approvalsReviewer: "user",
+        }});
+        if (method === "turn/start") {
+          const turnId = "turn-" + ++starts;
+          fs.writeFileSync("starts", String(starts));
+          if (starts === 1 && ["unanswered start", "Stop before the start response"].includes(scenario)) return;
+          if (fs.existsSync("deny")) {
+            send({id, error: {code: -1, message: "prompt rejected"}});
+            return;
+          }
+          send({id, result: {turn: {id: turnId}}});
+          if (starts > 1) send({method: "turn/completed", params: {
+            threadId: "parent", turn: {id: turnId, status: "completed"},
+          }});
+        }
+        if (method === "turn/interrupt") send({id, error: {code: -1, message: "interrupt failed"}});
+      });
+      `,
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  const stop = new AbortController();
+  const delivery = vi.fn();
+  const conversation = {
+    prKey: "o/r#7",
+    threadId: "parent",
+    history: [],
+    model: "fixture",
+    reasoning: "low",
+    onChatDelivery: delivery,
+  };
+  try {
+    const outcome = agent
+      .runTurn({ ...conversation, signal: stop.signal }, "Previous prompt")
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => expect(existsSync(join(cwd, "starts"))).toBe(true));
+    if (scenario === "unanswered start") {
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(outcome).resolves.toMatchObject({
+        message: "Codex App Server did not answer turn/start.",
+      });
+      expect(delivery.mock.calls).toEqual([["dispatching"]]);
+    } else if (scenario === "Stop before the start response") {
+      stop.abort(USER_STOPPED_TURN);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(outcome).resolves.toBeInstanceOf(ReviewStopTimeoutError);
+      expect(delivery.mock.calls).toEqual([["dispatching"]]);
+    } else {
+      await vi.waitFor(() => expect(delivery).toHaveBeenCalledWith("accepted"));
+      stop.abort(USER_STOPPED_TURN);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(existsSync(join(cwd, "checked"))).toBe(true));
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(outcome).resolves.toBeInstanceOf(ReviewStopTimeoutError);
+    }
+    delivery.mockClear();
+    await expect(agent.runTurn(conversation, "Waiting question")).rejects.toBeInstanceOf(
+      ReviewThreadBusyError,
+    );
+    expect(delivery).not.toHaveBeenCalled();
+    expect(readFileSync(join(cwd, "starts"), "utf8")).toBe("1");
+    writeFileSync(join(cwd, "release"), "");
+    writeFileSync(join(cwd, "deny"), "");
+    await expect(agent.runTurn(conversation, "Waiting question")).rejects.toThrow("prompt rejected");
+    expect(delivery.mock.calls).toEqual([["dispatching"], ["pending"]]);
+    rmSync(join(cwd, "deny"));
+    delivery.mockClear();
+    await expect(agent.runTurn(conversation, "Waiting question")).resolves.toMatchObject({
+      threadId: "parent",
+    });
+    expect(delivery.mock.calls).toEqual([["dispatching"], ["accepted"]]);
+  } finally {
+    agent.close();
+    vi.useRealTimers();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
 
 it.each(["agents enabled", "managed v2"] as const)(
   "refuses to start or resume a review when Codex reports %s",

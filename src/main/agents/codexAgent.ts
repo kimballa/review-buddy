@@ -187,10 +187,15 @@ export class CodexAgent implements ReviewAgent {
     const thread = conversation.threadId
       ? codex.resumeThread(conversation.threadId, this.threadOptions(conversation))
       : codex.startThread(this.threadOptions(conversation));
+    conversation.signal?.throwIfAborted();
+    conversation.onChatDelivery?.("dispatching");
     const { events } = await thread.runStreamed(input, { outputSchema, signal: conversation.signal });
     let text = "";
     for await (const event of events) {
-      if (event.type === "turn.started") text = "";
+      if (event.type === "turn.started") {
+        conversation.onChatDelivery?.("accepted");
+        text = "";
+      }
       if (event.type === "turn.failed") throw new Error(event.error.message);
       if (event.type !== "item.completed") continue;
       if (event.item.type === "agent_message") text = event.item.text;

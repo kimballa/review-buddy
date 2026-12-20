@@ -3,7 +3,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
 import { migrate } from "./migrations";
-import type { AgentToolCall } from "./agents/agent";
+import type { AgentToolCall, ChatDelivery } from "./agents/agent";
 import type { ReviewSnapshot } from "./reviewWave";
 import type { PromptContext } from "./skills";
 import { protectDatabaseFiles, protectDatabaseSidecars } from "./statePermissions";
@@ -75,6 +75,9 @@ const COLUMN_FOR_FIELD: Readonly<Record<keyof PrUpdate, string>> = {
 };
 
 type Row = Record<string, SQLInputValue>;
+
+// A dispatch without a result may have reached Codex. Restore only pending messages at startup.
+const CHAT_DELIVERY: Record<ChatDelivery, number> = { accepted: 0, pending: 1, dispatching: 2 };
 
 interface AutomaticReviewPlan {
   reviewers: Reviewer[];
@@ -279,7 +282,7 @@ export class Store {
         )
         .run(key);
       this.db.prepare("DELETE FROM pending_chat_reviews WHERE pr_key=?").run(key);
-      this.db.prepare("UPDATE messages SET chat_pending=0 WHERE pr_key=? AND chat_pending=1").run(key);
+      this.db.prepare("UPDATE messages SET chat_pending=0 WHERE pr_key=? AND chat_pending<>0").run(key);
     });
     this.pendingToolCalls.delete(key);
   }
@@ -472,10 +475,10 @@ export class Store {
       .map(({ pr_key, id, body }) => ({ prKey: String(pr_key), id: Number(id), body: String(body) }));
   }
 
-  markChatHandedOff(key: string, ids: number[]): void {
+  setChatDelivery(key: string, ids: number[], delivery: ChatDelivery): void {
     this.transaction(() => {
-      const update = this.db.prepare("UPDATE messages SET chat_pending=0 WHERE pr_key=? AND id=?");
-      for (const id of ids) update.run(key, id);
+      const update = this.db.prepare("UPDATE messages SET chat_pending=? WHERE pr_key=? AND id=?");
+      for (const id of ids) update.run(CHAT_DELIVERY[delivery], key, id);
     });
   }
 

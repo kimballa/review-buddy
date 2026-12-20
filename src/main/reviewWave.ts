@@ -1,4 +1,5 @@
 import type { PrDetails } from "./skills";
+import type { ChatDelivery } from "./agents/agent";
 
 export interface ReviewSnapshot {
   details: PrDetails & { headSha: string };
@@ -14,6 +15,8 @@ export class ReviewWave {
   readonly reviewers = new Map<string, { id: number; controller: AbortController }>();
   parentRunning = false;
   recovering = false;
+  chatDelivery?: ChatDelivery;
+  stopTimedOut = false;
   snapshot?: Promise<ReviewSnapshot>;
   requestId?: number;
   stoppedTracking = false;

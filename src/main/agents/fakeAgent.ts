@@ -20,6 +20,8 @@ export class FakeAgent implements ReviewAgent {
 
   /** @inheritdoc */
   async runTurn(conversation: AgentConversation, prompt: string): Promise<AgentReply> {
+    conversation.signal?.throwIfAborted();
+    conversation.onChatDelivery?.("accepted");
     await setTimeout(this.delayMs, undefined, { signal: conversation.signal });
     if (conversation.reviewerNames) {
       return {

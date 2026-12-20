@@ -37,7 +37,12 @@ import type {
   TrackedPr,
 } from "../shared/types";
 import type { AgentConversation, AgentReply, NativeReviewerEvent, ReviewAgent } from "./agents/agent";
-import { ReviewThreadResumeError, USER_STOPPED_TURN } from "./agents/agent";
+import {
+  ReviewStopTimeoutError,
+  ReviewThreadBusyError,
+  ReviewThreadResumeError,
+  USER_STOPPED_TURN,
+} from "./agents/agent";
 import {
   applyConfigChange,
   applySettings,
@@ -819,15 +824,8 @@ export class ReviewService {
       });
     } else {
       if (wave.id !== turnId) return;
-      const { store } = this.deps;
-      this.queue.pause(key, (followUp) =>
-        store.transaction(() => {
-          store.setTurnsPaused(key, true);
-          if (followUp) store.deferFollowUp(key, followUp.activity, followUp.newRevision);
-          store.addMessage(key, "activity", "Stop requested. Queued work is paused.");
-        }),
-      );
-      if (wave.recovering) this.queue.restoreChat(key);
+      this.pauseTurns(key, "Stop requested. Queued work is paused.", true);
+      if (wave.chatDelivery === "pending") this.queue.restoreChat(key);
       wave.parent.abort(USER_STOPPED_TURN);
       wave.specialists.abort(USER_STOPPED_TURN);
     }
@@ -838,6 +836,20 @@ export class ReviewService {
     if (!this.queue.activity(key).paused) return;
     this.deps.store.setTurnsPaused(key, false);
     this.queue.resume(key);
+  }
+
+  private pauseTurns(key: string, message: string, stopping = false): void {
+    const { store } = this.deps;
+    this.queue.pause(
+      key,
+      (followUp) =>
+        store.transaction(() => {
+          store.setTurnsPaused(key, true);
+          if (followUp) store.deferFollowUp(key, followUp.activity, followUp.newRevision);
+          store.addMessage(key, stopping ? "activity" : "system", message);
+        }),
+      stopping,
+    );
   }
 
   private startNamedReviewer(pr: TrackedPr, name: string, approval: string): SaveResult | undefined {
@@ -1372,7 +1384,15 @@ export class ReviewService {
     const { store } = this.deps;
     const reviewerCatchUpAttempted = job.kind === "reviewers" && this.reviewerCatchUps.delete(job.requestId);
     const followUpActivity = job.kind === "followUp" ? job.activity : [];
-    let chatPending = job.kind === "chat";
+    const chatIds = job.kind === "chat" ? this.queue.activeChatIds(key) : undefined;
+    if (chatIds) wave.chatDelivery = "pending";
+    const onChatDelivery: AgentConversation["onChatDelivery"] = chatIds
+      ? (delivery) => {
+          if (wave.stoppedTracking || wave.chatDelivery === "accepted") return;
+          store.setChatDelivery(key, chatIds, delivery);
+          wave.chatDelivery = delivery;
+        }
+      : undefined;
     try {
       const pending = store.pendingChatReview(key);
       if (pending) {
@@ -1514,8 +1534,6 @@ export class ReviewService {
           prompt += "\n\n" + wholePrContext(context, details, patch);
         }
         this.handOff(key, "your message", template);
-        store.markChatHandedOff(key, this.queue.activeChatIds(key));
-        chatPending = false;
       }
       const started: number = Date.now();
       log.info(
@@ -1523,12 +1541,13 @@ export class ReviewService {
         `${key} sending ${prompt.length} chars to ${this.deps.agent.name}${threadId ? " (resuming thread)" : " (new thread)"}`,
       );
       const reply = await this.runAgent(
-        { prKey: key, threadId, history: this.mainHistory(key) },
+        { prKey: key, threadId, history: this.mainHistory(key), onChatDelivery },
         prompt,
         undefined,
         job.kind === "chat",
         reviewedSha ?? chatHeadSha,
       );
+      onChatDelivery?.("accepted");
       log.info(
         "agent",
         `${key} ${this.deps.agent.name} replied in ${elapsed(started)} (${reply.text.length} chars)`,
@@ -1554,19 +1573,35 @@ export class ReviewService {
           store.changeReviewerRequest(key, job.requestId, "running", "retry");
         }
       }
-      if (wave.parent.signal.reason === USER_STOPPED_TURN) return;
+      if (wave.parent.signal.reason === USER_STOPPED_TURN) {
+        if (wave.chatDelivery === "pending") this.queue.restoreChat(key);
+        return;
+      }
       const message: string = error instanceof Error ? error.message : String(error);
       log.error("agent", `${key} ${this.deps.agent.name} turn failed`, error);
       let failure = `${this.deps.agent.name} could not run: ${message}`;
+      const failedRevisionPrerequisite =
+        job.kind === "followUp" &&
+        job.newRevision &&
+        (store.deferredFollowUp(key)?.newRevision || this.queue.activity(key).queuedMessageIds.length > 0);
+      if (error instanceof ReviewThreadBusyError || failedRevisionPrerequisite) {
+        if (wave.chatDelivery === "pending") this.queue.restoreChat(key);
+        this.pauseTurns(key, failure + " Queued work is paused. Select Resume to try again.");
+        this.deps.onChange(key);
+        await this.noteGhFailure(error, false);
+        return;
+      }
       if (wave.recovering && job.kind === "chat") {
         this.queue.pauseChat(key);
         failure =
           "Specialist triage recovery failed. Your messages are queued. Send “Retry chat” to try again.";
       } else if (wave.recovering) {
         failure = "Specialist triage recovery failed. Send “Retry specialist triage” to try again.";
-      } else if (chatPending) {
+      } else if (wave.chatDelivery === "pending") {
         this.queue.pauseChat(key);
         failure += " Your messages are queued. Send “Retry chat” to try again.";
+      } else if (wave.chatDelivery === "dispatching") {
+        failure += " Message delivery is unconfirmed. Check the conversation before resending.";
       } else if (job.kind === "reviewerSelection") {
         store.finishReviewerSelectionAttempt(key, job.requestId);
         failure = "Reviewer selection retry failed. Send “Retry reviewer selection” to try again.";
@@ -2020,6 +2055,23 @@ export class ReviewService {
       if (chat && wave.pending.size) throw new Error("Parent ended before its specialists finished.");
       if (!this.deps.store.getPr(key)) throw new Error("PR is no longer tracked.");
       return reply;
+    } catch (error: unknown) {
+      if (error instanceof ReviewStopTimeoutError && !wave.stoppedTracking && this.deps.store.getPr(key)) {
+        if (wave.parent.signal.reason === USER_STOPPED_TURN && !wave.stopTimedOut) {
+          wave.stopTimedOut = true;
+          const delivery =
+            wave.chatDelivery === "dispatching"
+              ? " Message delivery is unconfirmed. Check the conversation before resending."
+              : "";
+          this.pauseTurns(
+            key,
+            error.message + delivery + " Queued work is paused. Select Resume to try again.",
+          );
+        } else if (reviewer) {
+          this.deps.store.addMessage(key, "system", error.message, { reviewer });
+        }
+      }
+      throw error;
     } finally {
       controller.abort();
       if (!reviewer) {
