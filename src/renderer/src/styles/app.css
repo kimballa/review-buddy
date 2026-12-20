@@ -713,7 +713,7 @@ body.resizing {
 }
 
 .chip.needs-attention {
-  background: color-mix(in srgb, var(--approval-border) 10%, transparent);
+  background: color-mix(in srgb, var(--approval-border) 20%, transparent);
   border-color: var(--approval-border);
   color: var(--approval-border);
 }
