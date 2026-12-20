@@ -16,6 +16,7 @@ import { dirname } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { REPO_PATTERN } from "../shared/prInput";
+import { isPollInterval, MAX_POLL_SECONDS, MIN_POLL_SECONDS } from "../shared/settings";
 import type { AgentSandboxMode, RepositorySettings, SettingsFields, SettingsView } from "../shared/settings";
 import { isCursorPreference, toThemePreference } from "../shared/theme";
 import type { CursorPreference, ProposableConfigKey, Reviewer, ThemePreference } from "../shared/types";
@@ -220,7 +221,7 @@ export function parseConfig(text: string): AppConfig {
     showDone: typeof data.show_done === "boolean" ? data.show_done : defaults.showDone,
     pollIntervalSeconds:
       typeof poll === "number" && Number.isFinite(poll)
-        ? Math.max(15, Math.round(poll))
+        ? Math.min(MAX_POLL_SECONDS, Math.max(MIN_POLL_SECONDS, Math.round(poll)))
         : DEFAULT_POLL_SECONDS,
     repositories,
     unassignedPersonalCodePaths: hasDefaultScope ? [] : legacyPaths,
@@ -356,7 +357,7 @@ export function applyConfigChange(
     case "default_repo":
       return { ...config, defaultRepo: String(value) };
     case "poll_interval_seconds":
-      return { ...config, pollIntervalSeconds: Math.max(15, Number(value)) };
+      return applySettings(config, { pollIntervalSeconds: value });
     case "personal_code_paths": {
       if (!repo || !REPO_PATTERN.test(repo)) throw new Error("The proposal needs an originating repository.");
       const key = repo.toLowerCase();
@@ -449,14 +450,8 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
   ) {
     throw new Error("Choose a valid motion preference.");
   }
-  if (
-    pollIntervalSeconds !== undefined &&
-    (typeof pollIntervalSeconds !== "number" ||
-      !Number.isInteger(pollIntervalSeconds) ||
-      pollIntervalSeconds < 15 ||
-      pollIntervalSeconds > 2_147_483)
-  ) {
-    throw new Error("Enter a whole poll interval between 15 and 2,147,483 seconds.");
+  if (pollIntervalSeconds !== undefined && !isPollInterval(pollIntervalSeconds)) {
+    throw new Error("Enter a whole poll interval between 15 and 86,400 seconds (24 hours).");
   }
   if (
     sandboxMode !== undefined &&

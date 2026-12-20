@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactElement, ReactNode } from "react";
+import { MAX_POLL_SECONDS, MIN_POLL_SECONDS } from "../../../shared/settings";
 import { REPO_PATTERN } from "../../../shared/prInput";
 import type {
   RepositorySettings,
@@ -160,7 +161,8 @@ function ConfigFields({
           Poll interval (seconds)
           <input
             type="number"
-            min={15}
+            min={MIN_POLL_SECONDS}
+            max={MAX_POLL_SECONDS}
             step={1}
             value={Number.isNaN(current.pollIntervalSeconds) ? "" : current.pollIntervalSeconds}
             onChange={(event) => change("pollIntervalSeconds", event.target.valueAsNumber)}

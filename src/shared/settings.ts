@@ -1,5 +1,17 @@
 import type { CursorPreference, SaveResult, ThemePreference } from "./types";
 
+export const MIN_POLL_SECONDS = 15;
+export const MAX_POLL_SECONDS = 24 * 60 * 60;
+
+export function isPollInterval(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= MIN_POLL_SECONDS &&
+    value <= MAX_POLL_SECONDS
+  );
+}
+
 export type AgentSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
 export interface SettingsFields {

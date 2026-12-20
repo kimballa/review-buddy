@@ -1,5 +1,6 @@
 // Parses the structured `reviewbuddy-*` fenced blocks that agents embed in markdown replies.
 
+import { isPollInterval } from "./settings";
 import { toSectionId } from "./sections";
 import { RECOMMENDATIONS } from "./types";
 import type { ProposableConfigKey, Recommendation, SectionId } from "./types";
@@ -146,8 +147,8 @@ export function validateProposal(data: unknown): ProposalDirective | undefined {
       }
       return undefined;
     case "poll_interval_seconds":
-      if (typeof value === "number" && Number.isFinite(value) && value >= 15) {
-        return { key: "poll_interval_seconds", value: Math.round(value), reason };
+      if (isPollInterval(value)) {
+        return { key: "poll_interval_seconds", value, reason };
       }
       return undefined;
     case "default_repo":

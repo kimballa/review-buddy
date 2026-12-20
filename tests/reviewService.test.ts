@@ -1252,6 +1252,7 @@ describe("chat review controls", () => {
       for (const invalid of [
         { key: "network_access", value: true },
         { key: "poll_interval_seconds", value: 1 },
+        { key: "poll_interval_seconds", value: 86401 },
         { reason: "" },
         { value: "src/" },
       ]) {
@@ -1262,7 +1263,7 @@ describe("chat review controls", () => {
     };
     service.sendMessage(key, "I own src/orders/. Remember that.");
     await service.turns.whenIdle(key);
-    expect(errors).toHaveLength(4);
+    expect(errors).toHaveLength(5);
     const pending = service.snapshot().proposals;
     expect(pending).toHaveLength(before + 1);
     const saved = pending.at(-1)!;

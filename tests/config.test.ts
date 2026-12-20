@@ -38,6 +38,14 @@ describe("resolveAppPaths", () => {
 });
 
 describe("config TOML", () => {
+  it("caps file intervals at one day and rejects oversized edits and saved proposals", () => {
+    const config = defaultConfig();
+    expect(parseConfig("poll_interval_seconds = 2592000").pollIntervalSeconds).toBe(86400);
+    expect(applyConfigChange(config, "poll_interval_seconds", 86400).pollIntervalSeconds).toBe(86400);
+    expect(() => applySettings(config, { pollIntervalSeconds: 86401 })).toThrow("24 hours");
+    expect(() => applyConfigChange(config, "poll_interval_seconds", 2592000)).toThrow("24 hours");
+  });
+
   it("applies defaults and validates values", () => {
     const config: AppConfig = parseConfig(
       'theme = "neon"\npoll_interval_seconds = 3\n[agent]\nkind = "fake"\n[repos."O/R"]\npersonal_code_paths = ["a/", 4]\n',
