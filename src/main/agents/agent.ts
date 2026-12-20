@@ -27,6 +27,7 @@ export interface AgentConversation {
   history: ConversationMessage[];
   signal?: AbortSignal;
   workingDirectory?: string;
+  skills?: { name: string; path: string }[];
   settings?: AgentTurnSettings;
   /** Dispatch can be uncertain until the agent accepts or explicitly rejects the prompt. */
   onChatDelivery?: (delivery: ChatDelivery) => void;

@@ -27,6 +27,7 @@ import type { Issue } from "../../../shared/types";
 import { CiIndicator } from "./CiIndicator";
 import { Markdown } from "./Markdown";
 import { PromptText } from "./PromptText";
+import { useSkillPicker } from "../useSkillPicker";
 import { useSkillNames } from "../useSkillNames";
 import { PrLink } from "./PrLink";
 import { TagChips } from "./TagChips";
@@ -406,6 +407,7 @@ export function ConversationPane({
   const followThread = useRef(true);
   const viewedThread = useRef("");
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const picker = useSkillPicker(composerRef, skills, setDraft);
   const lastId: number = messages?.at(-1)?.id ?? 0;
   const followDetails = useCallback((): void => {
     const thread = threadRef.current;
@@ -514,12 +516,13 @@ export function ConversationPane({
     event.preventDefault();
     box.focus();
     box.setRangeText(event.key, box.selectionStart, box.selectionEnd, "end");
-    setDraft(box.value);
+    picker.edit(box);
   }
 
   function send(): void {
     const text: string = draft.trim();
     if (!text || reviewer) return;
+    picker.close();
     setDraft("");
     attach();
     void window.reviewBuddy.sendMessage(pr.key, attachment ? issueDiscussion(attachment, text) : text);
@@ -784,42 +787,51 @@ export function ConversationPane({
               </div>
             )}
             <div className="composer">
-              <textarea
-                ref={composerRef}
-                disabled={!!reviewer}
-                value={reviewer ? "" : draft}
-                placeholder={
-                  reviewer
-                    ? "Read-only conversation"
-                    : attachment
-                      ? `Discuss this issue… (${NEWLINE_HINT} to send)`
-                      : !attached
-                        ? "Message ReviewBuddy…"
-                        : `Ask ${agentName} about this PR… (↵ to send, ${NEWLINE_HINT} for a new line)`
-                }
-                aria-label="Message the agent"
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  const action: ComposerKeyAction = composerKeyAction({
-                    key: event.key,
-                    isComposing: event.nativeEvent.isComposing,
-                    keyCode: event.keyCode,
-                    metaKey: event.metaKey,
-                    ctrlKey: event.ctrlKey,
-                    shiftKey: event.shiftKey,
-                  });
-                  if (action === "none") return;
-                  event.preventDefault();
-                  if (action === "submit" || (attachment && (event.metaKey || event.ctrlKey))) {
-                    send();
-                    return;
+              <div className="composer-input">
+                {picker.menu}
+                <textarea
+                  ref={composerRef}
+                  disabled={!!reviewer}
+                  value={reviewer ? "" : draft}
+                  placeholder={
+                    reviewer
+                      ? "Read-only conversation"
+                      : attachment
+                        ? `Discuss this issue… (${NEWLINE_HINT} to send)`
+                        : !attached
+                          ? "Message ReviewBuddy…"
+                          : `Ask ${agentName} about this PR… (↵ to send, ${NEWLINE_HINT} for a new line)`
                   }
-                  // Cmd/Ctrl+Enter insert nothing natively, so add the newline at the caret ourselves.
-                  const textarea: HTMLTextAreaElement = event.currentTarget;
-                  textarea.setRangeText("\n", textarea.selectionStart, textarea.selectionEnd, "end");
-                  setDraft(textarea.value);
-                }}
-              />
+                  aria-label="Message the agent"
+                  aria-autocomplete="list"
+                  aria-controls={picker.listId}
+                  aria-activedescendant={picker.activeId}
+                  onBlur={picker.close}
+                  onSelect={(event) => picker.select(event.currentTarget)}
+                  onChange={(event) => picker.edit(event.currentTarget)}
+                  onKeyDown={(event) => {
+                    if (picker.handleKey(event)) return;
+                    const action: ComposerKeyAction = composerKeyAction({
+                      key: event.key,
+                      isComposing: event.nativeEvent.isComposing,
+                      keyCode: event.keyCode,
+                      metaKey: event.metaKey,
+                      ctrlKey: event.ctrlKey,
+                      shiftKey: event.shiftKey,
+                    });
+                    if (action === "none") return;
+                    event.preventDefault();
+                    if (action === "submit" || (attachment && (event.metaKey || event.ctrlKey))) {
+                      send();
+                      return;
+                    }
+                    // Cmd/Ctrl+Enter insert nothing natively, so add the newline at the caret ourselves.
+                    const textarea: HTMLTextAreaElement = event.currentTarget;
+                    textarea.setRangeText("\n", textarea.selectionStart, textarea.selectionEnd, "end");
+                    picker.edit(textarea);
+                  }}
+                />
+              </div>
               <div className="composer-actions">
                 <button className="btn primary magenta" onClick={send} disabled={!!reviewer || !draft.trim()}>
                   Send

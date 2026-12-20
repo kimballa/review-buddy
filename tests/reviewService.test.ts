@@ -159,6 +159,7 @@ function makeService(store: Store): ReviewService {
   const configFile = new ConfigFile(join(dir, "config.toml"));
   return new ReviewService({
     promptsDir: dir,
+    skillRoots: [join(dir, "skills")],
     store,
     github: new GhCliClient(stubGh),
     agent,
@@ -2837,6 +2838,35 @@ it("chooses tips from Codex registration, checkout and applicable reviewers", as
     expect(service.showTip(add(3))).toBeNull();
   } finally {
     vi.unstubAllEnvs();
+    store.close();
+  }
+});
+
+it("invokes slash skills only for the requesting chat turn and preserves the original transcript", async () => {
+  const store = await Store.open(":memory:");
+  try {
+    const service = makeService(store);
+    const folder = join(dir, "skills", "audit");
+    mkdirSync(folder, { recursive: true });
+    const path = join(folder, "SKILL.md");
+    writeFileSync(path, "Check boundaries.");
+    patchText += "+ Run /audit\n";
+    await service.addPr("o/r#7");
+    await service.turns.whenIdle("o/r#7");
+    expect(agent.contexts[0].skills).toBeUndefined();
+    for (const key of ["o/r#7", service.newChat()]) {
+      service.sendMessage(key, "Please /audit");
+      await service.turns.whenIdle(key);
+      expect(agent.contexts.at(-1)?.skills).toEqual([{ name: "audit", path }]);
+      expect(agent.prompts.at(-1)).toContain("Please $audit");
+      expect(store.listMessages(key).findLast((message) => message.role === "user")?.body).toBe(
+        "Please /audit",
+      );
+      service.sendMessage(key, "Explain `/audit`");
+      await service.turns.whenIdle(key);
+      expect(agent.contexts.at(-1)?.skills).toEqual([]);
+    }
+  } finally {
     store.close();
   }
 });

@@ -90,7 +90,13 @@ async function run() {
   });
   ipcMain.handle("rb:getIssues", () => []);
   ipcMain.handle("rb:getPrFiles", () => null);
-  ipcMain.handle("rb:listSkills", () => []);
+  ipcMain.handle("rb:listSkills", () => [
+    "first-look",
+    "setup-mcp",
+    "follow-up",
+    "a".repeat(200),
+    ...Array.from({ length: 12 }, (_, i) => "test-" + i),
+  ]);
 
   const render = (read, ...args) =>
     window.webContents.executeJavaScript(`(${read})(...${JSON.stringify(args)})`);
@@ -198,14 +204,66 @@ async function run() {
   assert.deepEqual(sent, []);
   assert.equal(await render(() => document.querySelector(".pr-header .sync")), null);
   await render(() => document.querySelector(".composer textarea").focus());
-  await window.webContents.insertText("Hello");
+  const key = (key) =>
+    render(
+      (key) =>
+        document
+          .querySelector(".composer textarea")
+          .dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })),
+      key,
+    );
+  const value = () => render(() => document.querySelector(".composer textarea").value);
+  const selected = () =>
+    render(() => document.querySelector(".skill-picker [aria-selected=true]")?.textContent);
+  await window.webContents.insertText("Hello /");
+  await waitFor(selected);
+  assert.deepEqual(
+    await render(() => {
+      const menu = document.querySelector(".skill-picker");
+      const box = document.querySelector(".composer textarea").getBoundingClientRect();
+      const rect = menu.getBoundingClientRect();
+      return [
+        rect.width === box.width,
+        rect.bottom <= box.top,
+        menu.scrollHeight > menu.clientHeight,
+        menu.clientHeight / menu.firstElementChild.offsetHeight,
+      ];
+    }),
+    [true, true, true, 10],
+  );
+  await key("ArrowDown");
+  assert.equal(await selected(), "/first-look");
+  await key("ArrowUp");
+  assert.equal(await selected(), "/" + "a".repeat(200));
+  await window.webContents.insertText("setp");
+  assert.equal(await selected(), "/setup-mcp");
+  await key("Enter");
+  assert.equal(await value(), "Hello /setup-mcp ");
+  await window.webContents.insertText("/fol");
+  await key("Tab");
+  assert.equal(await value(), "Hello /setup-mcp /follow-up ");
+  await window.webContents.insertText("/");
+  await key("Escape");
+  assert.equal(await selected(), undefined);
+  await window.webContents.insertText(" /");
+  await render(() => {
+    const row = document.querySelectorAll(".skill-picker [role=option]")[1];
+    row.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+  });
+  assert.equal(await selected(), "/first-look");
+  await render(() => document.querySelector(".skill-picker [aria-selected=true]").click());
+  assert.equal(await value(), "Hello /setup-mcp /follow-up / /first-look ");
+  assert.deepEqual(sent, []);
+  await window.webContents.insertText("\n```r\n/");
+  assert.equal(await selected(), undefined);
+  const finalDraft = await value();
   await render(() =>
     document
       .querySelector(".composer textarea")
       .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
   );
   await waitFor(() => sent.length > 0);
-  assert.deepEqual(sent, [["chat:1", "Hello"]]);
+  assert.deepEqual(sent, [["chat:1", finalDraft]]);
 }
 
 async function waitFor(check) {

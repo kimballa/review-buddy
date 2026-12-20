@@ -418,7 +418,10 @@ export class CodexAppServer {
         ...turnOptions,
         ...defaults,
         threadId: id,
-        input: [{ type: "text", text: input, text_elements: [] }],
+        input: [
+          { type: "text", text: input, text_elements: [] },
+          ...(conversation.skills ?? []).map(({ name, path }) => ({ type: "skill", name, path })),
+        ],
         outputSchema,
       })
         .then((result) => {

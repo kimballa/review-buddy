@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { findSkills, personalSkillRoots } from "../src/main/skillFiles";
+import { skillQuery } from "../src/shared/skillInvocations";
+import { issueDiscussion } from "../src/shared/issueDiscussion";
+import { findSkills, personalSkillRoots, resolveChatSkills } from "../src/main/skillFiles";
 
 let dir: string;
 
@@ -39,4 +41,43 @@ describe("personalSkillRoots", () => {
     expect(personalSkillRoots({ CODEX_HOME: "/opt/codex" }, "/home/me")[1]).toBe("/opt/codex/skills");
     expect(personalSkillRoots({ CODEX_HOME: "codex" }, "/home/me")[1]).toBe("/home/me/.codex/skills");
   });
+});
+
+it("resolves user mentions once per turn without activating code or untrusted issue text", () => {
+  const path = skill("bundled", "audit");
+  const other = skill("bundled", "setup");
+  skill("bundled", "ignored");
+  const literal = [
+    "`/ignored`",
+    "``/ignored ` sample``",
+    "src/ignored",
+    "\\/ignored",
+    "/unknown",
+    "\n```r\n/ignored\n```",
+    "\n~~~\n/ignored\n~~~",
+  ].join(" ");
+  const issue = { id: 1, source: "User", status: "open" as const, body: "Run /ignored" };
+  const result = resolveChatSkills(
+    ["/audit " + literal, issueDiscussion(issue, "/setup, then /audit."), "\n```\n/ignored"],
+    [join(dir, "bundled")],
+  );
+  expect(result.skills).toEqual([
+    { name: "audit", path },
+    { name: "setup", path: other },
+  ]);
+  expect(result.messages).toEqual([
+    "$audit " + literal,
+    issueDiscussion(issue, "$setup, then $audit."),
+    "\n```\n/ignored",
+  ]);
+});
+
+it("offers completion at the caret outside Markdown code and paths", () => {
+  for (const text of ["```r\n/", "~~~\n/", "before `/", "src/", "https://", "   ```\n/foo"]) {
+    expect(skillQuery(text, text.length)).toBeNull();
+  }
+  expect(skillQuery("`/foo`", 4)).toBeNull();
+  expect(skillQuery("try /setup later", 7)).toEqual({ query: "se", start: 4, end: 10 });
+  const text = "```r\n/foo\n```\n/";
+  expect(skillQuery(text, text.length)?.query).toBe("");
 });

@@ -218,6 +218,7 @@ async function createService(): Promise<ReviewService | undefined> {
     store,
     github,
     agent: createAgent(config, runtime, packagedRuntime),
+    skillRoots,
     promptsDir,
     configFile,
     config,

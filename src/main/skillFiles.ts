@@ -2,6 +2,8 @@
 
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { parseIssueDiscussion } from "../shared/issueDiscussion";
+import { slashInvocations } from "../shared/skillInvocations";
 
 /** Skill name to the path of its `SKILL.md`. */
 export type SkillIndex = ReadonlyMap<string, string>;
@@ -45,4 +47,27 @@ export function findSkills(roots: readonly string[]): SkillIndex {
     }
   }
   return skills;
+}
+
+/** Resolve only this turn's user prose, before adding history, templates or PR data. */
+export function resolveChatSkills(
+  messages: string[],
+  roots: readonly string[],
+): { messages: string[]; skills: { name: string; path: string }[] } {
+  if (!messages.some((message) => message.includes("/"))) return { messages, skills: [] };
+  const files = findSkills(roots);
+  const known = new Set(files.keys());
+  const selected = new Map<string, string>();
+  const translated = messages.map((message) => {
+    const feedback = parseIssueDiscussion(message)?.feedback ?? message;
+    let output = message.slice(0, message.length - feedback.length);
+    let cursor = 0;
+    for (const { skill, index, text } of slashInvocations(feedback, known)) {
+      selected.set(skill, files.get(skill)!);
+      output += feedback.slice(cursor, index) + "$" + skill;
+      cursor = index + text.length;
+    }
+    return output + feedback.slice(cursor);
+  });
+  return { messages: translated, skills: Array.from(selected, ([name, path]) => ({ name, path })) };
 }

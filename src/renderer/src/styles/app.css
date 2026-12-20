@@ -1278,7 +1278,44 @@ body.resizing {
   box-shadow: var(--panel-shadow);
 }
 
+.composer-input {
+  position: relative;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.skill-picker {
+  --option-height: 32px;
+  position: absolute;
+  inset: auto 0 calc(100% + 10px);
+  z-index: 5;
+  max-height: min(calc(10 * var(--option-height) + 2px), 55vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel-strong);
+  box-shadow: var(--panel-shadow);
+}
+
+.skill-picker [role="option"] {
+  padding: 0 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  font: 13px/var(--option-height) var(--font-mono);
+}
+
+.skill-picker [aria-selected="true"] {
+  background: var(--row-selected);
+  color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
+}
+
 .composer textarea {
+  min-width: 0;
   resize: none;
   line-height: 1.4;
   min-height: 58px;
