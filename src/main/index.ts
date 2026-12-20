@@ -231,6 +231,9 @@ function registerIpc(service: ReviewService): void {
     return result;
   });
   ipcMain.handle(IPC.addPr, (_event, input: unknown) => service.addPr(String(input ?? "")));
+  ipcMain.handle(IPC.stopTracking, (_event, key: unknown) => {
+    if (typeof key === "string") service.stopTracking(key);
+  });
   ipcMain.handle(IPC.movePr, (_event, key: unknown, section: unknown, index: unknown) => {
     const target = toSectionId(section);
     if (typeof key === "string" && target && typeof index === "number") service.movePr(key, target, index);

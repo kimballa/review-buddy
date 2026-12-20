@@ -634,6 +634,16 @@ body.resizing {
   text-shadow: var(--glow);
 }
 
+.row-link.stop-tracking {
+  grid-area: 3 / 3;
+  align-self: end;
+  font-size: 18px;
+}
+.row-link.stop-tracking:hover {
+  color: var(--danger);
+  text-shadow: none;
+}
+
 .row-meta {
   grid-column: 2 / 4;
   display: flex;
@@ -643,6 +653,19 @@ body.resizing {
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--text-dim);
+}
+
+.row-meta:last-child {
+  grid-column: 2;
+  min-width: 0;
+}
+
+.row-meta .chip {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: 17px;
 }
 
 .chip {

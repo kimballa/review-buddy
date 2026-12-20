@@ -449,6 +449,15 @@ export class ReviewService {
     try {
       snap = await this.deps.github.fetchPr(ref, await this.reviewerLogin());
       this.noteGhSuccess();
+      const restored = this.deps.store.restorePr(key);
+      if (restored) {
+        this.applySnapshot(restored.key, snap);
+        const section = sectionForState(restored.section, snap.state);
+        this.deps.store.movePr(restored.key, section, restored.position);
+        this.deps.onChange(restored.key);
+        if (isPolledSection(section)) this.requestCatchUp(restored.key, snap.headSha);
+        return { ok: true, key: restored.key };
+      }
       this.deps.store.insertPr({
         ...ref,
         title: snap.title,
@@ -482,6 +491,17 @@ export class ReviewService {
   /** Case-insensitive lookup, so rows stored before keys were lowercased still count as duplicates. */
   private findTracked(key: string): TrackedPr | undefined {
     return this.deps.store.listPrs().find((pr: TrackedPr) => pr.key.toLowerCase() === key);
+  }
+
+  stopTracking(key: string): void {
+    if (!this.deps.store.getPr(key)) return;
+    this.deps.store.stopTracking(key);
+    this.catchUpRequested.delete(key);
+    this.fileIndexes.delete(key);
+    for (const { request, decide } of this.permissions.values()) {
+      if (request.key === key) decide(false);
+    }
+    this.deps.onChange(key);
   }
 
   /**
@@ -909,6 +929,7 @@ export class ReviewService {
       await this.noteGhFailure(error, false);
       return;
     }
+    if (!this.deps.store.getPr(key)) return;
     this.noteGhSuccess();
     const notes: string[] = [];
     if (pr.headSha && snap.headSha !== pr.headSha) {
@@ -1162,6 +1183,7 @@ export class ReviewService {
       this.applyDirectives(key, parseDirectives(reply.text));
       if (firstLook) await this.specialistReviews(pr, context, firstLook.details, firstLook.patch);
     } catch (error: unknown) {
+      if (!this.deps.store.getPr(key)) return;
       if (job.kind === "reviewers") {
         const { store } = this.deps;
         if (!store.changeReviewerRequest(key, job.requestId, "queued", "retry")) {
@@ -1207,6 +1229,7 @@ export class ReviewService {
       specs: reviewer ? issueTools : [...issueTools, startReviewerTool],
       call: async (tool, args) => {
         signal.throwIfAborted();
+        if (!store.getPr(key)) throw new Error("PR is no longer tracked.");
         if (selection) throw new Error("Selection only.");
         if (tool === "ListIssues") return this.issues(key);
         if (tool === "StartReviewer" && chat) {
@@ -1267,7 +1290,8 @@ export class ReviewService {
     chat = false,
   ): Promise<AgentReply> {
     const { prKey: key } = conversation;
-    const pr = this.deps.store.getPr(key)!;
+    const pr = this.deps.store.getPr(key);
+    if (!pr) throw new Error("PR is no longer tracked.");
     const available = reviewersFor(this.config.reviewAgents, pr.repo);
     const controller = new AbortController();
     const tools = this.reviewTools(
@@ -1289,7 +1313,7 @@ export class ReviewService {
       prompt +=
         "\nReport findings for ReviewBuddy to file and prioritize. Only change issues if specifically instructed. Never launch other reviewers.";
     try {
-      return await this.deps.agent.runTurn(
+      const reply = await this.deps.agent.runTurn(
         {
           ...conversation,
           tools,
@@ -1312,6 +1336,8 @@ export class ReviewService {
         },
         prompt,
       );
+      if (!this.deps.store.getPr(key)) throw new Error("PR is no longer tracked.");
+      return reply;
     } finally {
       controller.abort();
     }

@@ -190,7 +190,9 @@ export class Store {
    * @returns PRs sorted by section display order, then position.
    */
   listPrs(): TrackedPr[] {
-    const rows: Row[] = this.db.prepare("SELECT * FROM prs ORDER BY position").all() as Row[];
+    const rows: Row[] = this.db
+      .prepare("SELECT * FROM prs WHERE tracked = 1 ORDER BY position")
+      .all() as Row[];
     const tags: Map<string, string[]> = new Map();
     for (const tag of this.db
       .prepare("SELECT pr_key, tag FROM pr_tags ORDER BY created_at, rowid")
@@ -212,9 +214,35 @@ export class Store {
    * @returns The PR, or undefined when not tracked.
    */
   getPr(key: string): TrackedPr | undefined {
-    const row: Row | undefined = this.db.prepare("SELECT * FROM prs WHERE key = ?").get(key) as
-      Row | undefined;
+    const row: Row | undefined = this.db
+      .prepare("SELECT * FROM prs WHERE key = ? AND tracked = 1")
+      .get(key) as Row | undefined;
     return row ? rowToPr(row, this.userTags(key)) : undefined;
+  }
+
+  stopTracking(key: string): void {
+    this.transaction(() => {
+      const row = this.db
+        .prepare("UPDATE prs SET tracked = 0 WHERE key = ? AND tracked = 1 RETURNING section,position")
+        .get(key);
+      if (!row) return;
+      this.db
+        .prepare("UPDATE prs SET position = position - 1 WHERE tracked = 1 AND section = ? AND position > ?")
+        .run(row.section, row.position);
+      this.db
+        .prepare(
+          "UPDATE messages SET reviewer_request = 'retry' WHERE pr_key = ? AND reviewer_request IN ('queued', 'running')",
+        )
+        .run(key);
+    });
+  }
+
+  /** Reuse the original key, including legacy repository casing, and its local history. */
+  restorePr(key: string): TrackedPr | undefined {
+    const restored = this.db
+      .prepare("UPDATE prs SET tracked = 1 WHERE key = ? COLLATE NOCASE AND tracked = 0 RETURNING key")
+      .get(key);
+    return restored ? this.getPr(String(restored.key)) : undefined;
   }
 
   private userTags(key: string): string[] {
@@ -279,7 +307,9 @@ export class Store {
     const key: string = `${pr.repo}#${pr.number}`;
     const now: string = this.timestamp();
     const row: Row = this.db
-      .prepare("SELECT COALESCE(MAX(position) + 1, 0) AS next FROM prs WHERE section = 'untriaged'")
+      .prepare(
+        "SELECT COALESCE(MAX(position) + 1, 0) AS next FROM prs WHERE tracked = 1 AND section = 'untriaged'",
+      )
       .get() as Row;
     this.db
       .prepare(
@@ -547,7 +577,11 @@ export class Store {
    */
   listPendingProposals(): ConfigProposal[] {
     return (
-      this.db.prepare("SELECT * FROM proposals WHERE status = 'pending' ORDER BY id").all() as Row[]
+      this.db
+        .prepare(
+          "SELECT * FROM proposals WHERE status = 'pending' AND pr_key NOT IN (SELECT key FROM prs WHERE tracked = 0) ORDER BY id",
+        )
+        .all() as Row[]
     ).map(rowToProposal);
   }
 

@@ -1039,3 +1039,33 @@ it("can run a one-off review without a pending card or saved reviewer", async ()
   expect(service.currentConfig.reviewAgents).toEqual([]);
   store.close();
 });
+
+it("stops tracking across restarts and restores local history when added again", async () => {
+  const path = join(dir, "tracking.sqlite");
+  const store = await Store.open(path);
+  const service = makeService(store);
+  const key = "o/r#7";
+  await service.addPr("7");
+  await service.turns.whenIdle(key);
+  service.saveIssue(key, { body: "Keep this" });
+  service.addUserTag(key, "keep");
+  const messages = service.messages(key);
+  const poll = service.pollPr(key);
+  service.stopTracking(key);
+  await poll;
+  expect(service.snapshot().prs).toHaveLength(0);
+  store.close();
+
+  const reopened = await Store.open(path);
+  const second = makeService(reopened);
+  const before = calls.length;
+  await second.pollAll();
+  await second.pollPr(key);
+  expect(calls).toHaveLength(before);
+  expect(await second.addPr("O/R#7")).toEqual({ ok: true, key });
+  await second.turns.whenIdle(key);
+  expect(second.snapshot().prs).toMatchObject([{ key, userTags: ["keep"] }]);
+  expect(second.issues(key)).toMatchObject([{ body: "Keep this" }]);
+  expect(second.messages(key)).toEqual(messages);
+  reopened.close();
+});

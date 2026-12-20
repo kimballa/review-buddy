@@ -66,7 +66,8 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
     run has completed yet. A running PR whose previous run failed breathes red.
   - Finished runs show steadily in their own color. Gray means no checks.
 - The `repo#N` text (and the full `owner/repo#N` in the conversation header) is a link that opens
-  the PR on GitHub in your default browser, as does ↗.
+  the PR on GitHub in your default browser, as does ↗. Click × below the arrow to stop tracking
+  the PR. Adding it again restores its conversation, tags, and local issues.
 - The right pane is a conversation with the agent: first look, follow-ups, your questions, and
   an activity feed (new commits, thread resolutions, CI results, agent handoffs, reclassifications).
   Code references in agent text, such as `service.py:38`, `src/foo.ts:120-135`, `path/x.py#L38`, or

@@ -63,6 +63,7 @@ export function PrRow(props: PrRowProps): ReactElement {
       draggable
       onClick={props.onSelect}
       onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           props.onSelect();
@@ -87,6 +88,18 @@ export function PrRow(props: PrRowProps): ReactElement {
           }}
         >
           ↗
+        </button>
+      </Tooltip>
+      <Tooltip content="Stop tracking this PR">
+        <button
+          className="row-link stop-tracking"
+          aria-label="Stop tracking this PR"
+          onClick={(event) => {
+            event.stopPropagation();
+            void window.reviewBuddy.stopTracking(pr.key);
+          }}
+        >
+          ×
         </button>
       </Tooltip>
       <span className="row-meta">

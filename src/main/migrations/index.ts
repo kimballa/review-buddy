@@ -6,6 +6,7 @@ import { messageReview } from "./messageReview";
 import { reviewerDetails } from "./reviewerDetails";
 import { reviewerRequestProgress } from "./reviewerRequestProgress";
 import { reviewerRequests } from "./reviewerRequests";
+import { tracking } from "./tracking";
 
 // Explicit imports keep migrations in the Electron main bundle.
 const migrations = [
@@ -15,6 +16,7 @@ const migrations = [
   reviewerRequestProgress,
   reviewerDetails,
   issues,
+  tracking,
 ];
 
 /** Hold the SQLite write lock from reading the ledger through committing all pending changes. */
