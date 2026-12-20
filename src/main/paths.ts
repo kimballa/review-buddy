@@ -1,6 +1,6 @@
 // Resolves ReviewBuddy's XDG config and data locations so a future CLI can share them.
 
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 /** Folder name used under both XDG roots. */
 export const APP_FOLDER: string = "ReviewBuddy";
@@ -46,5 +46,5 @@ export function resolveAppPaths(
 }
 
 function absoluteOr(value: string | undefined, fallback: string): string {
-  return value && value.startsWith("/") ? value : fallback;
+  return value && isAbsolute(value) ? value : fallback;
 }

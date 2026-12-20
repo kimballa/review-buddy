@@ -38,19 +38,23 @@ vi.mock(import("node:fs"), async (importOriginal) => {
 });
 
 describe("resolveAppPaths", () => {
+  const root = process.platform === "win32" ? "C:\\" : "/";
+  const home = join(root, "home", "u");
+
   it("uses ~/.config and ~/.local/share by default", () => {
-    expect(resolveAppPaths({}, "/home/u")).toEqual({
-      configDir: "/home/u/.config/ReviewBuddy",
-      configFile: "/home/u/.config/ReviewBuddy/config.toml",
-      dataDir: "/home/u/.local/share/ReviewBuddy",
-      databaseFile: "/home/u/.local/share/ReviewBuddy/state.sqlite",
+    expect(resolveAppPaths({}, home)).toEqual({
+      configDir: join(home, ".config", "ReviewBuddy"),
+      configFile: join(home, ".config", "ReviewBuddy", "config.toml"),
+      dataDir: join(home, ".local", "share", "ReviewBuddy"),
+      databaseFile: join(home, ".local", "share", "ReviewBuddy", "state.sqlite"),
     });
   });
 
   it("honors absolute XDG overrides and ignores relative ones", () => {
-    const paths = resolveAppPaths({ XDG_CONFIG_HOME: "/cfg", XDG_DATA_HOME: "relative/data" }, "/home/u");
-    expect(paths.configFile).toBe("/cfg/ReviewBuddy/config.toml");
-    expect(paths.dataDir).toBe("/home/u/.local/share/ReviewBuddy");
+    const configRoot = join(root, "cfg");
+    const paths = resolveAppPaths({ XDG_CONFIG_HOME: configRoot, XDG_DATA_HOME: "relative/data" }, home);
+    expect(paths.configFile).toBe(join(configRoot, "ReviewBuddy", "config.toml"));
+    expect(paths.dataDir).toBe(join(home, ".local", "share", "ReviewBuddy"));
   });
 });
 

@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { errorText, log } from "../log";
-import { limitToolPayload } from "../toolPayload";
+import { renderToolPreview } from "../toolPayload";
 import { ReviewThreadResumeError } from "./agent";
 import type { AgentConversation, AgentReply, AgentToolCall, NativeReviewerEvent } from "./agent";
 import { requestedReads } from "./codexPermissions";
@@ -105,19 +105,19 @@ const TOOL_OUTPUT_FIELDS = new Set([
 ]);
 
 function toolCallDetails(id: string, item: RecordValue, completed: boolean): AgentToolCall {
-  const fields = Object.entries(item).filter(
-    ([key, value]) => key !== "id" && key !== "type" && value != null,
+  const input = renderToolPreview(
+    item,
+    (key, value) => key !== "id" && key !== "type" && value != null && !TOOL_OUTPUT_FIELDS.has(key),
   );
-  const input = fields.filter(([key]) => !TOOL_OUTPUT_FIELDS.has(key));
-  const output = fields.filter(([key]) => TOOL_OUTPUT_FIELDS.has(key));
+  if (!completed) return { id, input };
+  const output = renderToolPreview(
+    Object.fromEntries([...TOOL_OUTPUT_FIELDS].map((key) => [key, item[key]])),
+    (_, value) => value != null,
+  );
   return {
     id,
-    input: limitToolPayload(JSON.stringify(Object.fromEntries(input), null, 2)),
-    output: completed
-      ? output.length
-        ? limitToolPayload(JSON.stringify(Object.fromEntries(output), null, 2))
-        : ""
-      : undefined,
+    input,
+    output: output === "{}" ? "" : output,
   };
 }
 

@@ -122,42 +122,97 @@ describe("SQLite migrations", () => {
     store.close();
   });
 
-  it("keeps new and existing conversation databases private inside a shared data directory", async () => {
-    const shared = dirname(tempDb());
-    chmodSync(shared, 0o755);
-    const directory = join(shared, "ReviewBuddy");
-    const file = join(directory, "state.sqlite");
-    const paths = [file, file + "-wal", file + "-shm"];
-    const mode = (path: string): number => statSync(path).mode & 0o777;
-    const store = await Store.open(file);
-    try {
-      store.addMessage(add(store, 1), "user", "Saved conversation");
-      expect(mode(directory)).toBe(0o700);
-      expect(paths.map(mode)).toEqual([0o600, 0o600, 0o600]);
-
-      chmodSync(directory, 0o755);
-      for (const path of paths) chmodSync(path, 0o644);
-      if (process.platform === "darwin") {
-        execFileSync("/bin/chmod", ["+a", "everyone allow list,search", directory]);
-        execFileSync("/bin/chmod", ["+a", "everyone allow read", ...paths]);
-      }
-      const reopened = await Store.open(file);
+  it.skipIf(process.platform === "win32")(
+    "keeps new and existing conversation databases private inside a shared data directory",
+    async () => {
+      const shared = dirname(tempDb());
+      chmodSync(shared, 0o755);
+      const directory = join(shared, "ReviewBuddy");
+      const file = join(directory, "state.sqlite");
+      const paths = [file, file + "-wal", file + "-shm"];
+      const mode = (path: string): number => statSync(path).mode & 0o777;
+      const store = await Store.open(file);
       try {
-        expect(mode(shared)).toBe(0o755);
+        store.addMessage(add(store, 1), "user", "Saved conversation");
         expect(mode(directory)).toBe(0o700);
         expect(paths.map(mode)).toEqual([0o600, 0o600, 0o600]);
+
+        chmodSync(directory, 0o755);
+        for (const path of paths) chmodSync(path, 0o644);
         if (process.platform === "darwin") {
-          const listing = execFileSync("/bin/ls", ["-lde", directory, ...paths], { encoding: "utf8" });
-          expect(listing).not.toContain("everyone allow");
+          execFileSync("/bin/chmod", ["+a", "everyone allow list,search", directory]);
+          execFileSync("/bin/chmod", ["+a", "everyone allow read", ...paths]);
         }
-        expect(reopened.listMessages("o/r#1")[0].body).toBe("Saved conversation");
+        const reopened = await Store.open(file);
+        try {
+          expect(mode(shared)).toBe(0o755);
+          expect(mode(directory)).toBe(0o700);
+          expect(paths.map(mode)).toEqual([0o600, 0o600, 0o600]);
+          if (process.platform === "darwin") {
+            const listing = execFileSync("/bin/ls", ["-lde", directory, ...paths], { encoding: "utf8" });
+            expect(listing).not.toContain("everyone allow");
+          }
+          expect(reopened.listMessages("o/r#1")[0].body).toBe("Saved conversation");
+        } finally {
+          reopened.close();
+        }
       } finally {
-        reopened.close();
+        store.close();
       }
-    } finally {
-      store.close();
-    }
-  });
+    },
+  );
+
+  it.skipIf(process.platform !== "win32")(
+    "restricts Windows state to the owner with inheritable access",
+    async () => {
+      const file = join(dirname(tempDb()), "ReviewBuddy", "state.sqlite");
+      const store = await Store.open(file);
+      try {
+        store.addMessage(add(store, 1), "user", "Private conversation");
+        const powershell = join(
+          process.env.SystemRoot ?? "C:\\Windows",
+          "System32",
+          "WindowsPowerShell",
+          "v1.0",
+          "powershell.exe",
+        );
+        const script = `
+        $ErrorActionPreference = 'Stop'
+        $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        foreach ($path in (ConvertFrom-Json $env:REVIEWBUDDY_TEST_STATE_PATHS)) {
+          $acl = Get-Acl -LiteralPath $path
+          $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+          if ($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid -or $rules[0].AccessControlType -ne 'Allow') {
+            throw "Unexpected state access rules: $path"
+          }
+        }
+      `;
+        execFileSync(
+          powershell,
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            Buffer.from(script, "utf16le").toString("base64"),
+          ],
+          {
+            env: {
+              ...process.env,
+              REVIEWBUDDY_TEST_STATE_PATHS: JSON.stringify([
+                dirname(file),
+                file,
+                file + "-wal",
+                file + "-shm",
+              ]),
+            },
+            windowsHide: true,
+          },
+        );
+      } finally {
+        store.close();
+      }
+    },
+  );
 
   it("bounds tool previews and loads them by conversation and message", async () => {
     const store = await Store.open(":memory:");

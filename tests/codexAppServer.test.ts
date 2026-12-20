@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { CodexAgent } from "../src/main/agents/codexAgent";
-import type { AgentConversation, NativeReviewerEvent } from "../src/main/agents/agent";
+import type { AgentConversation, AgentToolCall, NativeReviewerEvent } from "../src/main/agents/agent";
 import { parseConfig } from "../src/main/config";
 import { Store } from "../src/main/store";
+import { MAX_TOOL_PAYLOAD_BYTES } from "../src/main/toolPayload";
 
 function nativeAgentPolicyReplies(reply = "(id, result) => send({ id, result })"): string {
   return `
@@ -20,6 +21,68 @@ function nativeAgentPolicyReplies(reply = "(id, result) => send({ id, result })"
     }
   `;
 }
+
+it("keeps handling App Server notifications with deep and oversized tool data", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-tool-preview-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+    const deep = "[".repeat(20000) + "0" + "]".repeat(20000);
+    createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params} = JSON.parse(line);
+      if (method === "initialize") send({id, result: {}});
+      ${nativeAgentPolicyReplies()}
+      if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
+      if (method === "thread/start") send({id, result: {
+        thread: {id: "main"}, activePermissionProfile: {id: "reviewbuddy"}, approvalsReviewer: "user",
+      }});
+      if (method === "turn/start") {
+        const turn = {id: "review", status: "completed"};
+        send({id, result: {turn}});
+        process.stdout.write(
+          '{"method":"item/completed","params":{"threadId":"main","turnId":"review","item":' +
+          '{"id":"deep","type":"mcpToolCall","tool":"Deep","arguments":' + deep + ',"result":' + deep + '}}}\\n'
+        );
+        send({method: "item/completed", params: {
+          threadId: "main", turnId: "review", item: {
+            id: "big", type: "mcpToolCall", tool: "Big",
+            arguments: {path: "a".repeat(1000000)}, result: {text: "🧪".repeat(200000)},
+          },
+        }});
+        send({method: "turn/completed", params: {threadId: "main", turn}});
+      }
+    });
+    `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  const calls: AgentToolCall[] = [];
+  try {
+    await agent.runTurn(
+      {
+        prKey: "o/r#7",
+        threadId: "",
+        history: [],
+        onTool: (_, call) => {
+          if (call) calls.push(call);
+        },
+      },
+      "Review",
+    );
+    expect(calls).toHaveLength(2);
+    expect(calls[0].input).toContain("nesting truncated");
+    expect(calls[0].output).toContain("nesting truncated");
+    for (const preview of [calls[1].input, calls[1].output!]) {
+      expect(Buffer.byteLength(preview)).toBeLessThanOrEqual(MAX_TOOL_PAYLOAD_BYTES);
+      expect(preview).toContain("truncated");
+    }
+    expect(calls[1].output).toContain("🧪");
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
 
 it("updates tool rows after their turn and reconciles disconnected calls when Codex replays a result", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "rb-tool-results-"));
