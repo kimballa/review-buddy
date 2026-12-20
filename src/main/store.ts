@@ -74,6 +74,7 @@ const COLUMN_FOR_FIELD: Readonly<Record<keyof PrUpdate, string>> = {
   summary: "summary",
   triageTag: "triage_tag",
   commentCount: "comment_count",
+  reviewUpdateMessageId: "review_update_message_id",
 };
 
 type Row = Record<string, SQLInputValue>;
@@ -102,6 +103,14 @@ export interface PendingChatReview {
 interface DeferredFollowUp {
   activity: string[];
   newRevision: boolean;
+  /** Issue state before the first outstanding change, or null for a new finding. */
+  issueBaselines?: Record<number, Issue | null>;
+}
+
+function sameIssue(before: Issue | null | undefined, after: Issue): boolean {
+  if (!before) return false;
+  const fields = Object.keys({ ...before, ...after }) as Array<keyof Issue>;
+  return fields.every((field) => before[field] === after[field]);
 }
 
 function rowToPr(row: Row, userTags: string[]): TrackedPr {
@@ -126,6 +135,9 @@ function rowToPr(row: Row, userTags: string[]): TrackedPr {
     threadsUnresolved: Number(row.threads_unresolved),
     summary: String(row.summary),
     triageTag: String(row.triage_tag),
+    ...(typeof row.review_update_message_id === "number" && {
+      reviewUpdateMessageId: row.review_update_message_id,
+    }),
     userTags,
     addedAt: String(row.added_at),
     updatedAt: String(row.updated_at),
@@ -362,6 +374,14 @@ export class Store {
       .prepare("UPDATE prs SET tracked = 1 WHERE key = ? COLLATE NOCASE AND tracked = 0 RETURNING key")
       .get(key);
     return restored ? this.getPr(String(restored.key)) : undefined;
+  }
+
+  viewReviewUpdate(key: string, messageId: number): boolean {
+    return !!this.db
+      .prepare(
+        "UPDATE prs SET review_update_message_id=NULL WHERE key=? AND tracked=1 AND review_update_message_id=?",
+      )
+      .run(key, messageId).changes;
   }
 
   private userTags(key: string): string[] {
@@ -882,14 +902,31 @@ export class Store {
       : undefined;
   }
 
-  deferFollowUp(key: string, activity: string[], newRevision: boolean): void {
-    this.transaction(() => {
+  deferFollowUp(
+    key: string,
+    activity: string[],
+    newRevision: boolean,
+    issueChange?: { before?: Issue; after: Issue },
+  ): DeferredFollowUp | undefined {
+    if (issueChange && sameIssue(issueChange.before, issueChange.after)) return undefined;
+    return this.transaction(() => {
       const previous = this.deferredFollowUp(key);
       const next: DeferredFollowUp = {
+        ...previous,
         activity: [...(previous?.activity ?? []), ...activity],
         newRevision: !!previous?.newRevision || newRevision,
       };
+      if (issueChange) {
+        const { before, after } = issueChange;
+        const baselines = next.issueBaselines ?? {};
+        const baseline = Object.hasOwn(baselines, after.id) ? baselines[after.id] : (before ?? null);
+        if (sameIssue(baseline, after)) delete baselines[after.id];
+        else baselines[after.id] = baseline;
+        if (Object.keys(baselines).length) next.issueBaselines = baselines;
+        else delete next.issueBaselines;
+      }
       this.db.prepare("UPDATE prs SET deferred_follow_up=? WHERE key=?").run(JSON.stringify(next), key);
+      return next;
     });
   }
 

@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { RunnableMigration } from "umzug";
 
 export const conversations: RunnableMigration<DatabaseSync> = {
-  name: "015-conversations",
+  name: "016-conversations",
   async up({ context: db }) {
     db.exec(`
       CREATE TABLE chats (

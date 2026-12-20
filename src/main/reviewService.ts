@@ -31,6 +31,7 @@ import type {
   MessageDetails,
   PostCommentResult,
   PrRef,
+  Recommendation,
   Reviewer,
   SaveResult,
   SectionId,
@@ -119,6 +120,17 @@ function reviewerRequestBody(reviewers: string[]): string {
   return ["```" + ADDITIONAL_REVIEWERS_LANG, body, "```"].join("\n");
 }
 
+function latestRecommendation(history: ConversationMessage[]): Recommendation | undefined {
+  for (const message of history.toReversed()) {
+    if (message.role !== "agent") continue;
+    const recommendation = parseDirectives(message.body).classification?.recommendation;
+    if (recommendation) return recommendation;
+  }
+  return undefined;
+}
+
+type SaveFollowUpIssue = (save: () => Issue, previous?: Issue) => Issue;
+
 function settingsSaveError(error: unknown, autoDisabled: boolean): SaveResult {
   const detail = error instanceof Error ? error.message : String(error);
   return {
@@ -138,7 +150,7 @@ export class ReviewService {
   /** Approval policy for the running session. Unrelated config saves can pick up hand edits. */
   private autoApprove: boolean;
   private autoApproveRequest = 0;
-  private settingsDraft?: { revision: string; config: AppConfig };
+  private readonly settingsDrafts = new Map<number, { revision: string; config: AppConfig }>();
   private savingSettings = false;
   private readonly queue: TurnQueue;
   private readonly waves = new Map<string, ReviewWave>();
@@ -192,25 +204,30 @@ export class ReviewService {
     return this.deps.promptsDir;
   }
 
-  getSettings(): SettingsResult {
+  getSettings(windowId = 0): SettingsResult {
     try {
       const config = this.deps.configFile.read();
       const repos = this.deps.store.listPrs().map(({ repo }) => repo);
       const revision = randomUUID();
-      this.settingsDraft = { revision, config };
+      this.settingsDrafts.set(windowId, { revision, config });
       return { ok: true, settings: settingsView(config, repos), revision };
     } catch (error: unknown) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 
+  discardSettingsDraft(windowId: number): void {
+    this.settingsDrafts.delete(windowId);
+  }
+
   async saveSettings(
     revision: unknown,
     value: unknown,
     authorizeExecutionChanges: (settings: AppConfig) => Promise<boolean>,
+    windowId = 0,
   ): Promise<SaveResult> {
     if (this.savingSettings) return { ok: false, error: "Another settings save is in progress." };
-    const draft = this.settingsDraft;
+    const draft = this.settingsDrafts.get(windowId);
     if (!draft || draft.revision !== revision) {
       return { ok: false, error: "Reopen Edit config before saving your changes." };
     }
@@ -226,6 +243,9 @@ export class ReviewService {
       const needsApproval = approvedExecution !== executionSettings(preview);
       if (needsApproval && !(await authorizeExecutionChanges(proposed))) {
         throw new Error("Executable and agent permissions changes were canceled.");
+      }
+      if (this.settingsDrafts.get(windowId) !== draft) {
+        throw new Error("Reopen Edit config before saving your changes.");
       }
       if (autoRequest !== undefined) this.checkAutoApproveRequest(autoRequest);
       const before = this.config;
@@ -244,7 +264,7 @@ export class ReviewService {
           this.config.reviewerLogin !== before.reviewerLogin)
       )
         this.startPolling();
-      if (this.settingsDraft === draft) this.settingsDraft = undefined;
+      this.discardSettingsDraft(windowId);
       return result;
     } catch (error: unknown) {
       return settingsSaveError(error, autoApprove === false && !this.autoApprove);
@@ -254,11 +274,16 @@ export class ReviewService {
     }
   }
 
-  saveReviewers(value: unknown): SaveResult {
-    const result = this.updateConfig(
-      (fresh) => ({ ...fresh, reviewAgents: validateReviewers(value) }),
-      "review agents",
-    );
+  saveReviewers(value: unknown, baseline: unknown = this.config.reviewAgents): SaveResult {
+    // TOML groups reviewers by repository, so compare order within each scope.
+    const rosterVersion = (roster: unknown): string =>
+      JSON.stringify(validateReviewers(roster).sort((a, b) => a.repo.localeCompare(b.repo)));
+    const result = this.updateConfig((fresh) => {
+      if (rosterVersion(fresh.reviewAgents) !== rosterVersion(baseline)) {
+        throw new Error("The review agents changed. Reopen Review agents before saving your changes.");
+      }
+      return { ...fresh, reviewAgents: validateReviewers(value) };
+    }, "review agents");
     if (result.ok) this.deps.onChange();
     return result;
   }
@@ -317,6 +342,10 @@ export class ReviewService {
     if (!pending?.request.needsAttention) return;
     pending.request = { ...pending.request, needsAttention: false };
     this.deps.onChange();
+  }
+
+  viewReviewUpdate(key: string, messageId: number): void {
+    if (this.deps.store.viewReviewUpdate(key, messageId)) this.deps.onChange(key);
   }
 
   decideTool(id: number, allow: boolean): void {
@@ -780,19 +809,21 @@ export class ReviewService {
    * Records a user message and schedules (or queues) the agent's reply.
    *
    * @param key PR key.
-   * @param text Message text; blank messages are ignored.
+   * @param text Message text.
+   * @returns Whether the message or chat command was accepted.
    */
-  sendMessage(key: string, text: string): void {
+  sendMessage(key: string, text: string): SaveResult {
     const body: string = text.trim();
     const pr = this.deps.store.getPr(key);
-    if (!body || (!pr && !this.deps.store.hasChat(key))) return;
+    if (!pr && !this.deps.store.hasChat(key)) return { ok: false, error: "That PR is no longer tracked." };
+    if (!body) return { ok: false, error: "The message is empty." };
     if (/^retry chat$/i.test(body) && this.queue.retryChat(key)) {
       this.deps.store.setTurnsPaused(key, false);
-      return;
+      return { ok: true };
     }
     if (!pr) {
       this.queue.submitMessage(key, this.deps.store.submitChat(key, body));
-      return;
+      return { ok: true };
     }
     if (/^retry reviewer selection$/i.test(body)) {
       const { store, onChange } = this.deps;
@@ -803,7 +834,7 @@ export class ReviewService {
           this.queue.requestReviewerSelection(key, id);
           this.resumeTurns(key);
         }
-        return;
+        return { ok: true };
       }
       store.addMessage(
         key,
@@ -813,7 +844,7 @@ export class ReviewService {
           : "Reviewer selection has no outstanding failure for the reviewed revision.",
       );
       onChange(key);
-      return;
+      return { ok: true };
     }
     if (/^retry specialist triage$/i.test(body)) {
       const { store, onChange } = this.deps;
@@ -826,7 +857,7 @@ export class ReviewService {
         store.addMessage(key, "system", "Specialist triage has no saved work to retry.");
         onChange(key);
       }
-      return;
+      return { ok: true };
     }
     const named = /^start\s+(?:the\s+)?(.+?)\s+reviewer[.!]?$/i.exec(body)?.[1];
     if (named) {
@@ -838,7 +869,7 @@ export class ReviewService {
           this.deps.store.addMessage(key, "system", result.error);
           this.deps.onChange(key);
         }
-        return;
+        return { ok: true };
       }
     }
     if (/^(start|retry) reviewers$/i.test(body)) {
@@ -860,11 +891,12 @@ export class ReviewService {
         this.deps.store.addMessage(key, "system", result.error);
         this.deps.onChange(key);
       }
-      return;
+      return { ok: true };
     }
     log.info("agent", `${key} you sent a message (${body.length} chars)`);
     const message = this.deps.store.submitChat(key, body);
     this.queue.submitMessage(key, message);
+    return { ok: true };
   }
 
   stopTurn(key: string, conversationId: string, turnId: number): void {
@@ -1571,7 +1603,7 @@ export class ReviewService {
         );
         return;
       }
-      const deferredFollowUp = job.kind === "followUp" ? store.deferredFollowUp(key) : undefined;
+      let deferredFollowUp = job.kind === "followUp" ? store.deferredFollowUp(key) : undefined;
       const threadId: string = store.getAgentThreadId(key);
       let prompt: string;
       const template = templateFor(
@@ -1627,6 +1659,12 @@ export class ReviewService {
           },
           !threadId && !template.includes("[PATCH]") ? template + "\n\n[PATCH]" : template,
         );
+        if (deferredFollowUp?.issueBaselines) {
+          prompt +=
+            "\n\nAn earlier attempt saved changes to issues " +
+            Object.keys(deferredFollowUp.issueBaselines).join(", ") +
+            ". Check ListIssues and account for those changes in your reply.";
+        }
         reviewedSha = to;
         this.handOff(key, handOffText, template);
       } else {
@@ -1646,24 +1684,52 @@ export class ReviewService {
         "agent",
         `${key} sending ${prompt.length} chars to ${this.deps.agent.name}${threadId ? " (resuming thread)" : " (new thread)"}`,
       );
+      const history = this.mainHistory(key);
+      const saveFollowUpIssue: SaveFollowUpIssue | undefined =
+        job.kind === "followUp"
+          ? (save, before) => {
+              const { issue, deferred } = store.transaction(() => {
+                const issue = save();
+                const deferred = store.deferFollowUp(key, followUpActivity, job.newRevision, {
+                  before,
+                  after: issue,
+                });
+                return { issue, deferred };
+              });
+              if (deferred) {
+                deferredFollowUp = deferred;
+                followUpActivity.length = 0;
+              }
+              return issue;
+            }
+          : undefined;
       const reply = await this.runAgent(
-        { prKey: key, threadId, history: this.mainHistory(key), onChatDelivery, skills: chat?.skills },
+        { prKey: key, threadId, history, onChatDelivery, skills: chat?.skills },
         prompt,
         undefined,
         job.kind === "chat",
         reviewedSha ?? chatHeadSha,
+        saveFollowUpIssue,
       );
       onChatDelivery?.("accepted");
       log.info(
         "agent",
         `${key} ${this.deps.agent.name} replied in ${elapsed(started)} (${reply.text.length} chars)`,
       );
+      const directives = parseDirectives(reply.text);
+      const recommendation = directives.classification?.recommendation;
+      const previous = job.kind === "followUp" && recommendation ? latestRecommendation(history) : undefined;
       store.transaction(() => {
         if (reply.threadId && reply.threadId !== threadId) store.setAgentThreadId(key, reply.threadId);
-        if (reply.text.trim())
-          store.addMessage(key, "agent", reply.text, { reviewerRequestId: wave.requestId });
+        const message =
+          reply.text.trim() || job.kind !== "chat"
+            ? store.addMessage(key, "agent", reply.text, { reviewerRequestId: wave.requestId })
+            : undefined;
         if (reviewedSha) store.updatePr(key, { lastReviewedSha: reviewedSha });
-        this.applyDirectives(key, parseDirectives(reply.text));
+        if (message && (deferredFollowUp?.issueBaselines || (previous && previous !== recommendation))) {
+          store.updatePr(key, { reviewUpdateMessageId: message.id });
+        }
+        this.applyDirectives(key, directives);
         if (wave.requestId) store.finishChatReview(key, wave.requestId);
         if (deferredFollowUp) store.finishDeferredFollowUp(key, deferredFollowUp);
       });
@@ -1701,11 +1767,12 @@ export class ReviewService {
       const message: string = error instanceof Error ? error.message : String(error);
       log.error("agent", `${key} ${this.deps.agent.name} turn failed`, error);
       let failure = `${this.deps.agent.name} could not run: ${message}`;
+      const savedFollowUp = job.kind === "followUp" ? store.deferredFollowUp(key) : undefined;
       const failedRevisionPrerequisite =
         job.kind === "followUp" &&
         job.newRevision &&
-        (store.deferredFollowUp(key)?.newRevision || this.queue.activity(key).queuedMessageIds.length > 0);
-      if (threadBusy || failedRevisionPrerequisite) {
+        (savedFollowUp?.newRevision || this.queue.activity(key).queuedMessageIds.length > 0);
+      if (threadBusy || failedRevisionPrerequisite || savedFollowUp?.issueBaselines) {
         if (wave.chatDelivery === "pending") this.queue.restoreChat(key);
         this.pauseTurns(key, failure + " Queued work is paused. Select Resume to try again.");
         this.deps.onChange(key);
@@ -1991,6 +2058,7 @@ export class ReviewService {
     chat: boolean,
     selection: boolean,
     reviewedHeadSha?: string,
+    saveFollowUpIssue?: SaveFollowUpIssue,
   ): NonNullable<AgentConversation["tools"]> {
     const { store, onChange } = this.deps;
     const actor = reviewer ?? "ReviewBuddy";
@@ -2106,7 +2174,9 @@ export class ReviewService {
           !!reviewer || changesUserContent,
         );
         signal.throwIfAborted();
-        const issue = previous ? store.editIssue(key, previous, data) : store.createIssue(key, author, data);
+        const save = (): Issue =>
+          previous ? store.editIssue(key, previous, data) : store.createIssue(key, author, data);
+        const issue = saveFollowUpIssue ? saveFollowUpIssue(save, previous) : save();
         onChange(key);
         return issue;
       },
@@ -2119,6 +2189,7 @@ export class ReviewService {
     reviewer?: string,
     chat = false,
     reviewedHeadSha?: string,
+    saveFollowUpIssue?: SaveFollowUpIssue,
   ): Promise<AgentReply> {
     const { prKey: key } = conversation;
     const pr = this.deps.store.getPr(key);
@@ -2142,6 +2213,7 @@ export class ReviewService {
       chat,
       !!conversation.reviewerNames,
       reviewedHeadSha,
+      saveFollowUpIssue,
     );
     if (!conversation.threadId && !reviewer && pr?.lastReviewedSha) {
       const reports = this.messages(key).flatMap((m) =>

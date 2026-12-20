@@ -2,6 +2,7 @@
 
 import { startTransition, useCallback, useEffect, useMemo, useOptimistic, useRef, useState } from "react";
 import type { CSSProperties, ReactElement } from "react";
+import { issueDiscussion } from "../../shared/issueDiscussion";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth } from "../../shared/layout";
 import { SECTION_IDS } from "../../shared/types";
 import type {
@@ -25,6 +26,7 @@ import { PrList } from "./components/PrList";
 import { ProposalsDialog } from "./components/ProposalsDialog";
 import { ReviewersDialog } from "./components/ReviewersDialog";
 import { Tooltip } from "./components/Tooltip";
+import { SettingsIcon } from "./components/icons/SettingsIcon";
 import { useAppliedTheme } from "./useAppliedTheme";
 import { useReducedMotion } from "./useReducedMotion";
 
@@ -99,16 +101,19 @@ export function App(): ReactElement {
   const [approvalChat, setApprovalChat] = useState<
     ApprovalChat & { key: string; fromApprovalsMenu: boolean }
   >();
+  const [reviewUpdate, setReviewUpdate] = useState<{ key: string; messageId: number }>();
   // The pane can remount when a filter hides the selected PR.
   const revealedApprovalRef = useRef<ApprovalChat | undefined>(undefined);
   const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [], issues: [] });
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
   const [repoFilter, setRepoFilter] = useState<string>("all");
+  const [showDoneFilter, setShowDoneFilter] = useState<boolean | undefined>(undefined);
   const [showConfig, setShowConfig] = useState(false);
   const [showAgents, setShowAgents] = useState(false);
   const [mine, setMine] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [attachments, setAttachments] = useState<Record<string, Issue | undefined>>({});
+  const sendingKeys = useRef(new Set<string>());
   const [commentEditors, setCommentEditors] = useState<
     Map<string, { body: string; location?: CommentLocation; prUrl: string }>
   >(() => new Map());
@@ -127,10 +132,25 @@ export function App(): ReactElement {
     [],
   );
 
+  const viewReviewUpdate = useCallback(async (key: string, messageId: number): Promise<boolean> => {
+    const error = "Could not mark the review update as seen.";
+    try {
+      if (!(await window.reviewBuddy.viewReviewUpdate(key, messageId))) return false;
+      setReviewUpdate((current) =>
+        current?.key === key && current.messageId === messageId ? undefined : current,
+      );
+      setSaveError((current) => (current === error ? "" : current));
+      return true;
+    } catch {
+      setSaveError(error);
+      return false;
+    }
+  }, []);
+
   useAppliedTheme(themeOverride ?? snapshot?.config.theme ?? "system");
   const reducedMotion: boolean = useReducedMotion(snapshot?.config.prefersReducedMotion ?? null);
 
-  const showDone: boolean = snapshot?.config.showDone ?? true;
+  const showDone: boolean = showDoneFilter ?? true;
   const available = (snapshot?.prs ?? []).filter((pr) => showDone || pr.section !== "done");
   const visible = available.filter(
     (pr) =>
@@ -160,6 +180,7 @@ export function App(): ReactElement {
     const load = (): void => {
       void window.reviewBuddy.getSnapshot().then((next: AppSnapshot) => {
         setSnapshot(next);
+        setShowDoneFilter((current) => current ?? next.config.showDone);
         // Remember the initial selection so completing it closes the pane without opening another PR.
         setSelectedKey(
           (current) =>
@@ -234,6 +255,11 @@ export function App(): ReactElement {
     setApprovalChat(
       request && { key, id: request.id, conversationId: request.conversationId, fromApprovalsMenu },
     );
+    const messageId =
+      !request && !fromApprovalsMenu
+        ? visible.find((pr) => pr.key === key)?.reviewUpdateMessageId
+        : undefined;
+    setReviewUpdate(messageId === undefined ? undefined : { key, messageId });
     setSelectedKey(key);
   }
 
@@ -242,8 +268,35 @@ export function App(): ReactElement {
     setPendingListWidth(clamped);
     void window.reviewBuddy.setListWidth(clamped).then((result: SaveResult) => {
       showSaveResult(result);
-      if (!result.ok) setPendingListWidth(undefined);
+      setPendingListWidth((current) => (current === clamped ? undefined : current));
     });
+  }
+
+  async function sendDraft(key: string): Promise<void> {
+    const draft = drafts[key];
+    const text = draft?.trim();
+    if (!text || sendingKeys.current.has(key)) return;
+    const attachment = attachments[key];
+    sendingKeys.current.add(key);
+    setSaveError("");
+    try {
+      const result = await window.reviewBuddy.sendMessage(
+        key,
+        attachment ? issueDiscussion(attachment, text) : text,
+      );
+      if (!result.ok) {
+        setSaveError(`${key}: ${result.error} Your draft was kept in this window.`);
+        return;
+      }
+      setDrafts((current) => (current[key] === draft ? { ...current, [key]: "" } : current));
+      setAttachments((current) => (current[key] === attachment ? { ...current, [key]: undefined } : current));
+    } catch {
+      setSaveError(
+        `Could not confirm that your message for ${key} was sent. Your draft was kept in this window.`,
+      );
+    } finally {
+      sendingKeys.current.delete(key);
+    }
   }
 
   function changeAutoApprove(enabled: boolean): void {
@@ -306,9 +359,11 @@ export function App(): ReactElement {
           <input
             type="checkbox"
             checked={showDone}
-            onChange={(event) =>
-              void window.reviewBuddy.setShowDone(event.target.checked).then(showSaveResult)
-            }
+            onChange={(event) => {
+              const checked = event.target.checked;
+              setShowDoneFilter(checked);
+              void window.reviewBuddy.setShowDone(checked).then(showSaveResult);
+            }}
           />
           show done
         </label>
@@ -347,16 +402,7 @@ export function App(): ReactElement {
         </Tooltip>
         <Tooltip content={proposalCount ? "Settings · " + proposalCount + " pending proposals" : "Settings"}>
           <button className="btn icon" aria-label="Settings" popoverTarget="settings">
-            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-              <path
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinejoin="round"
-                d="M10.3 2.5h3.4l.5 2.6 1.9.8 2.2-1.5 2.4 2.4-1.5 2.2.8 1.9 2.6.5v3.4l-2.6.5-.8 1.9 1.5 2.2-2.4 2.4-2.2-1.5-1.9.8-.5 2.6h-3.4l-.5-2.6-1.9-.8-2.2 1.5-2.4-2.4 1.5-2.2-.8-1.9-2.6-.5v-3.4l2.6-.5.8-1.9-1.5-2.2 2.4-2.4 2.2 1.5 1.9-.8z"
-              />
-              <circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" strokeWidth="1.8" />
-            </svg>
+            <SettingsIcon />
           </button>
         </Tooltip>
         {proposalBadge}
@@ -446,6 +492,8 @@ export function App(): ReactElement {
             onClose={() => selectPr("")}
             approvalChat={approvalChat}
             revealedApprovalRef={revealedApprovalRef}
+            reviewUpdate={reviewUpdate?.key === selected.key ? reviewUpdate : undefined}
+            onViewReviewUpdate={viewReviewUpdate}
             messages={messages}
             activity={snapshot.activity[selected.key]}
             permissions={snapshot.permissions.filter(({ key }) => key === selected.key)}
@@ -453,6 +501,7 @@ export function App(): ReactElement {
             reducedMotion={reducedMotion}
             draft={drafts[selected.key] ?? ""}
             setDraft={(draft) => setDrafts((current) => ({ ...current, [selected.key]: draft }))}
+            onSend={() => void sendDraft(selected.key)}
             onPostComment={(body, location) =>
               "url" in selected &&
               setCommentEditors((editors) =>

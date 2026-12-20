@@ -6,6 +6,7 @@ import { conversations } from "./conversations";
 import { initial } from "./initial";
 import { issues } from "./issues";
 import { messageReview } from "./messageReview";
+import { reviewUpdate } from "./reviewUpdate";
 import { reviewerDetails } from "./reviewerDetails";
 import { reviewerRequestProgress } from "./reviewerRequestProgress";
 import { reviewerRuns } from "./reviewerRuns";
@@ -33,6 +34,7 @@ const migrations = [
   reviewerSelectionAttempt,
   toolCalls,
   turnPause,
+  reviewUpdate,
   conversations,
   reviewerRuns,
 ];

@@ -18,13 +18,14 @@ import type {
 } from "../../../shared/types";
 import { ciIndicator } from "../../../shared/ciStatus";
 import { resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
-import { issueDiscussion, parseIssueDiscussion, type DiscussedIssue } from "../../../shared/issueDiscussion";
+import { parseIssueDiscussion, type DiscussedIssue } from "../../../shared/issueDiscussion";
 import { composerKeyAction } from "../../../shared/composerKeys";
 import type { ComposerKeyAction } from "../../../shared/composerKeys";
 import { PermissionCard } from "./PermissionCard";
 import { Issues } from "./Issues";
 import type { Issue } from "../../../shared/types";
 import { CiIndicator } from "./CiIndicator";
+import { CopyButton } from "./CopyButton";
 import { Markdown } from "./Markdown";
 import { PromptText } from "./PromptText";
 import { useSkillPicker } from "../useSkillPicker";
@@ -32,9 +33,13 @@ import { useSkillNames } from "../useSkillNames";
 import { PrLink } from "./PrLink";
 import { TagChips } from "./TagChips";
 import { Tooltip } from "./Tooltip";
+import { ConversationsIcon } from "./icons/ConversationsIcon";
+import { GitHubIcon } from "./icons/GitHubIcon";
+import { SyncIcon } from "./icons/SyncIcon";
 
 /** Length of the `msg-enter` animation in app.css, plus a frame of slack for keeping the view pinned. */
 const ENTER_FOLLOW_MS: number = 220;
+const VIEW_RETRY_MS = 1000;
 
 /** Composer hint for the platform's newline chord. */
 const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "Ctrl+↵";
@@ -56,6 +61,8 @@ export interface ConversationPaneProps {
   permissions: ToolPermission[];
   approvalChat?: ApprovalChat;
   revealedApprovalRef: RefObject<ApprovalChat | undefined>;
+  reviewUpdate?: { messageId: number };
+  onViewReviewUpdate: (key: string, messageId: number) => Promise<boolean>;
   /** Agent display name. */
   agentName: string;
   /** When true, new messages appear without animating in. */
@@ -63,6 +70,7 @@ export interface ConversationPaneProps {
   /** Current PR's unsent chat message. */
   draft: string;
   setDraft: (draft: string) => void;
+  onSend: () => void;
   onPostComment: (body: string, location?: CommentLocation) => void;
 }
 
@@ -259,12 +267,20 @@ function MessageView({
     return <div className="msg system">⚠ {message.body}</div>;
   }
   const discussion = message.role === "user" ? parseIssueDiscussion(message.body) : null;
+  const markdown = discussion
+    ? `${discussion.feedback}\n\n**Issue ${discussion.issue.code || "#" + discussion.issue.id}**\n\n${discussion.issue.body}`
+    : message.body;
   return (
     <div className={`msg ${message.role}`}>
       <div className="msg-head">
         <span className="who">{message.role === "agent" ? agentName : "You"}</span>
         <span>{timeOf(message.createdAt)}</span>
         {queued && <span className="msg-queued">Queued</span>}
+        <div className="msg-copy">
+          <Tooltip content="Copy to clipboard">
+            <CopyButton text={markdown} iconOnly aria-label="Copy to clipboard" />
+          </Tooltip>
+        </div>
       </div>
       <Markdown
         source={discussion?.feedback ?? message.body}
@@ -340,10 +356,13 @@ export function ConversationPane({
   permissions,
   approvalChat,
   revealedApprovalRef,
+  reviewUpdate,
+  onViewReviewUpdate,
   agentName,
   reducedMotion,
   draft,
   setDraft,
+  onSend,
   onPostComment,
 }: ConversationPaneProps): ReactElement {
   const attached = !("detached" in pr);
@@ -358,6 +377,12 @@ export function ConversationPane({
       if (requestedChat && !tabs.includes(requestedChat)) setTabs([...tabs, requestedChat]);
     }
   }
+  const [lastReviewUpdate, setLastReviewUpdate] = useState(reviewUpdate);
+  if (lastReviewUpdate !== reviewUpdate) {
+    setLastReviewUpdate(reviewUpdate);
+    if (reviewUpdate) setChoice("");
+  }
+  const reviewUpdateMessageId = reviewUpdate?.messageId;
   const showIssues = choice === "issues";
   const open = issues.filter((i) => i.status === "open").length;
   const reviewers = new Map<string, string>();
@@ -374,12 +399,15 @@ export function ConversationPane({
   const chatPermissions = permissions.filter(({ conversationId }) => conversationId === reviewerId);
   const revealApproval = !showIssues && chatPermissions.some(({ id }) => id === approvalChat?.id);
   const approvalRef = useRef<HTMLElement>(null);
+  const reviewUpdateRef = useRef<HTMLDivElement>(null);
   const reviewer = reviewers.get(reviewerId) ?? "";
   const messages = allMessages?.filter(
     (message) =>
       (message.reviewer ? reviewerConversationId(message.reviewer, message.nativeThreadId) : "") ===
       reviewerId,
   );
+  const revealReviewUpdate =
+    !showIssues && !reviewerId && messages?.some(({ id }) => id === reviewUpdateMessageId);
   const entries: Array<{ message: ConversationMessage; reasoning?: string[] }> = [];
   for (const message of messages ?? []) {
     if (message.role === "reasoning") {
@@ -418,7 +446,10 @@ export function ConversationPane({
   // so the first render and switching PRs never animate. Set during render (not in an effect) so
   // the loaded messages never render once as "new".
   const [baseline, setBaseline] = useState<{ key: string; lastId: number } | undefined>(undefined);
-  if (messages && baseline?.key !== pr.key) setBaseline({ key: pr.key, lastId });
+  // Give the jump its final layout even if some of these messages just arrived.
+  if (messages && (baseline?.key !== pr.key || (revealReviewUpdate && baseline.lastId < lastId))) {
+    setBaseline({ key: pr.key, lastId });
+  }
   const appendedAfter: number = baseline?.key === pr.key && !reducedMotion ? baseline.lastId : Infinity;
   // Messages whose enter animation has finished; their slots drop the clipping it needs.
   const [settled, setSettled] = useState<ReadonlySet<number>>(new Set());
@@ -453,6 +484,43 @@ export function ConversationPane({
     frame = requestAnimationFrame(follow);
     return () => cancelAnimationFrame(frame);
   }, [lastId, pr.key, reviewerId, animatingAppend, running, showIssues]);
+
+  useLayoutEffect(() => {
+    const reply = reviewUpdateRef.current;
+    if (!revealReviewUpdate || !reviewUpdate || !reply) return;
+    const doc = reply.ownerDocument;
+    let active = true;
+    let acknowledging = false;
+    let revealed = false;
+    let retry: number | undefined;
+    const reveal = (): void => {
+      if (acknowledging || doc.visibilityState !== "visible" || !doc.hasFocus()) return;
+      window.clearTimeout(retry);
+      if (!revealed) {
+        followThread.current = false;
+        reply.scrollIntoView({ block: "start", behavior: "instant" });
+        reply.focus({ preventScroll: true });
+        revealed = doc.activeElement === reply;
+      }
+      if (!revealed) return;
+      acknowledging = true;
+      void onViewReviewUpdate(pr.key, reviewUpdate.messageId).then((viewed) => {
+        if (!active || viewed) return;
+        acknowledging = false;
+        // Native focus can change between the renderer's check and the IPC call.
+        retry = window.setTimeout(reveal, VIEW_RETRY_MS);
+      });
+    };
+    reveal();
+    doc.addEventListener("visibilitychange", reveal);
+    window.addEventListener("focus", reveal);
+    return () => {
+      active = false;
+      window.clearTimeout(retry);
+      doc.removeEventListener("visibilitychange", reveal);
+      window.removeEventListener("focus", reveal);
+    };
+  }, [onViewReviewUpdate, pr.key, revealReviewUpdate, reviewUpdate]);
 
   // Size the composer to its content; CSS caps it at 8 lines.
   useLayoutEffect(() => {
@@ -520,12 +588,9 @@ export function ConversationPane({
   }
 
   function send(): void {
-    const text: string = draft.trim();
-    if (!text || reviewer) return;
+    if (!draft.trim() || reviewer) return;
     picker.close();
-    setDraft("");
-    attach();
-    void window.reviewBuddy.sendMessage(pr.key, attachment ? issueDiscussion(attachment, text) : text);
+    onSend();
   }
 
   const queuedCount: number = activity?.queuedMessageIds.length ?? 0;
@@ -573,21 +638,12 @@ export function ConversationPane({
                     disabled={!canSync || syncing}
                     aria-busy={syncing}
                   >
-                    <svg className="sync-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-                      <path
-                        d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9M18.5 3v4.2h-4.2M5.5 21v-4.2h4.2"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
+                    <SyncIcon className="sync-icon" />
                     Sync
                   </button>
                 </Tooltip>
                 <button className="btn" onClick={() => void window.reviewBuddy.openExternal(pr.url)}>
-                  <span className="github-icon" aria-hidden="true" />
+                  <GitHubIcon />
                   GitHub
                 </button>
               </>
@@ -599,16 +655,7 @@ export function ConversationPane({
                 popoverTarget="conversations"
                 disabled={reviewers.size === 0}
               >
-                <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
-                  <path
-                    d="M4 4h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-4 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm15 4h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2v3l-4-3h-4a2 2 0 0 1-2-2"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.7"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
+                <ConversationsIcon />
               </button>
             </Tooltip>
             <Tooltip content={attached ? "Close review" : "Close conversation"}>
@@ -711,6 +758,9 @@ export function ConversationPane({
               return (
                 <div
                   key={message.id}
+                  ref={message.id === reviewUpdateMessageId ? reviewUpdateRef : undefined}
+                  role={message.role === "agent" ? "article" : undefined}
+                  tabIndex={message.role === "agent" ? -1 : undefined}
                   className={`msg-slot${entering ? " enter" : ""}`}
                   onAnimationEnd={(event) => {
                     if (event.target === event.currentTarget) {

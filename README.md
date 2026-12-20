@@ -62,7 +62,9 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
 
 - Type `/` in the composer to search skills. Use ↑ and ↓ to choose one, Enter or Tab to insert it, and Escape to dismiss.
 - **New conversation** starts a private chat without a PR. Send the first message to begin.
-
+- **File → New Window** (⌘N on macOS, Ctrl+N on Windows and Linux) opens another view of the same
+  queue and conversations. Each window keeps its own PR selection, repository and state filters,
+  and unsent drafts.
 - **+** adds a PR: a number (in `default_repo`), `owner/repo#123`, or a GitHub PR URL.
 - The left pane groups PRs into categories. Drag rows to reorder them or move them between any two
   sections. Closed and merged PRs move to Done automatically and stop being polled.

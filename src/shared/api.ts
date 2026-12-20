@@ -35,6 +35,7 @@ export const IPC = {
   saveIssue: "rb:saveIssue",
   setAutoApprove: "rb:setAutoApprove",
   viewToolPermission: "rb:viewToolPermission",
+  viewReviewUpdate: "rb:viewReviewUpdate",
   decideTool: "rb:decideTool",
   getMessages: "rb:getMessages",
   getMessageDetails: "rb:getMessageDetails",
@@ -92,7 +93,8 @@ export interface ReviewBuddyApi {
     expectedLocation?: IssueLocation,
   ): Promise<SaveResult>;
   setAutoApprove(enabled: boolean): Promise<SaveResult>;
-  viewToolPermission(id: number): Promise<void>;
+  viewToolPermission(id: number): Promise<boolean>;
+  viewReviewUpdate(key: string, messageId: number): Promise<boolean>;
   decideTool(id: number, allow: boolean): Promise<void>;
   getMessages(key: string): Promise<ConversationMessage[]>;
   getMessageDetails(key: string, id: number): Promise<MessageDetails | null>;
@@ -103,7 +105,7 @@ export interface ReviewBuddyApi {
   /** Removes a user tag from a PR. */
   removeUserTag(key: string, tag: string): Promise<void>;
   /** Posts a user message; it is queued if the agent is mid-turn. */
-  sendMessage(key: string, text: string): Promise<void>;
+  sendMessage(key: string, text: string): Promise<SaveResult>;
   stopTurn(key: string, conversationId: string, turnId: number): Promise<void>;
   resumeTurns(key: string): Promise<void>;
   /** Approves an additional reviewer request in this PR conversation. */
@@ -126,7 +128,7 @@ export interface ReviewBuddyApi {
   openSkill(name: string): Promise<void>;
   /** Opens the TOML config file in the OS default editor. */
   openPrompts(): Promise<string>;
-  saveReviewers(value: Reviewer[]): Promise<SaveResult>;
+  saveReviewers(value: Reviewer[], baseline: Reviewer[]): Promise<SaveResult>;
   openConfigFile(): Promise<string>;
   /** Polls one PR immediately. */
   refreshPr(key: string): Promise<void>;

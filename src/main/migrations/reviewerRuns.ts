@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { RunnableMigration } from "umzug";
 
 export const reviewerRuns: RunnableMigration<DatabaseSync> = {
-  name: "016-reviewer-runs",
+  name: "017-reviewer-runs",
   async up({ context: db }) {
     db.exec(`
       ALTER TABLE messages ADD COLUMN review_head TEXT;

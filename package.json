@@ -18,7 +18,7 @@
     "format": "prettier --write src tests scripts",
     "format:check": "prettier --check src tests scripts",
     "test": "vitest run",
-    "test:renderer": "electron-vite build && electron tests/renderer/approvalAttention.mjs && electron tests/renderer/toolActivity.mjs",
+    "test:renderer": "electron-vite build && electron tests/renderer/approvalAttention.mjs && electron tests/renderer/toolActivity.mjs && electron tests/renderer/multiWindow.mjs",
     "screenshots": "electron-vite build && node scripts/captureScreenshots.mjs"
   },
   "dependencies": {

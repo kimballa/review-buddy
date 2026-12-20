@@ -58,7 +58,10 @@ async function run() {
     window.webContents.send("rb:changed", {});
     return "chat:1";
   });
-  ipcMain.handle("rb:sendMessage", (_event, key, body) => sent.push([key, body]));
+  ipcMain.handle("rb:sendMessage", (_event, key, body) => {
+    sent.push([key, body]);
+    return { ok: true };
+  });
   ipcMain.handle("rb:getSnapshot", () => ({
     autoApprove: false,
     activity: {},
@@ -269,6 +272,7 @@ async function run() {
   );
   await waitFor(() => sent.length > 0);
   assert.deepEqual(sent, [["chat:1", finalDraft]]);
+  await waitFor(async () => (await value()) === "");
 }
 
 async function waitFor(check) {

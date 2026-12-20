@@ -237,6 +237,142 @@ describe("ReviewService", () => {
     }
   });
 
+  it("links changed follow-ups to their replies and acknowledges only the displayed update", async () => {
+    const database = join(dir, "state.sqlite");
+    const store = await Store.open(database);
+    const service = makeService(store);
+    const key = "o/r#7";
+    const updateId = (): number | undefined => service.snapshot().prs[0].reviewUpdateMessageId;
+    const reply = (recommendation: string): string =>
+      "```reviewbuddy-classification\n" +
+      JSON.stringify({ section: "needsReview", recommendation }) +
+      "\n```";
+    const runFollowUp = async (change: Partial<FakePrState>): Promise<void> => {
+      Object.assign(pr, change);
+      await service.pollPr(key);
+      await service.turns.whenIdle(key);
+    };
+
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    expect(updateId()).toBeUndefined();
+
+    agent.runTurn = async ({ threadId }) => ({ threadId, text: reply("quickGlance") });
+    await runFollowUp({ head: "bbbbbbb2" });
+    const recommendationUpdate = service.messages(key).at(-1)!;
+    expect(recommendationUpdate).toMatchObject({ role: "agent", body: reply("quickGlance") });
+    expect(updateId()).toBe(recommendationUpdate.id);
+    expect(service.snapshot().prs[0].section).toBe("needsReview");
+
+    await runFollowUp({ comments: 1 });
+    expect(updateId()).toBe(recommendationUpdate.id);
+
+    expect(service.setAutoApprove(true).ok).toBe(true);
+    agent.runTurn = async ({ threadId, tools }) => {
+      await tools!.call("CreateIssue", { body: "New finding" });
+      return { threadId, text: "Filed a finding." };
+    };
+    await runFollowUp({ comments: 2 });
+    const created = service.messages(key).at(-1)!;
+    expect(created.body).toBe("Filed a finding.");
+    expect(updateId()).toBe(created.id);
+    service.viewReviewUpdate(key, recommendationUpdate.id);
+    expect(updateId()).toBe(created.id);
+
+    const id = service.issues(key)[0].id;
+    service.viewReviewUpdate(key, created.id);
+    agent.runTurn = async ({ threadId, tools }) => {
+      await tools!.call("EditIssue", { id, body: "Temporary revision" });
+      await tools!.call("EditIssue", { id, body: "New finding" });
+      return { threadId, text: reply("quickGlance") };
+    };
+    await runFollowUp({ comments: 3 });
+    expect(updateId()).toBeUndefined();
+
+    agent.runTurn = async ({ threadId, tools }) => {
+      await tools!.call("EditIssue", { id, body: "Revised finding", status: "resolved" });
+      return { threadId, text: "Resolved the finding." };
+    };
+    await runFollowUp({ head: "ccccccc3" });
+    const resolved = service.messages(key).at(-1)!;
+    expect(updateId()).toBe(resolved.id);
+    expect(service.issues(key)[0]).toMatchObject({ body: "Revised finding", status: "resolved" });
+    store.close();
+
+    const reopened = await Store.open(database);
+    const restarted = makeService(reopened);
+    expect(restarted.snapshot().prs[0].reviewUpdateMessageId).toBe(resolved.id);
+    restarted.viewReviewUpdate(key, resolved.id);
+    expect(restarted.snapshot().prs[0].reviewUpdateMessageId).toBeUndefined();
+    reopened.close();
+  });
+
+  it.each(["stopped", "disconnected"])(
+    "links saved issue changes after a %s follow-up resumes without another write",
+    async (interruption) => {
+      const database = join(dir, "state.sqlite");
+      const key = "o/r#7";
+      const finding = "Finding saved before interruption.";
+      const store = await Store.open(database);
+      const service = makeService(store);
+      await service.addPr(key);
+      await service.turns.whenIdle(key);
+      expect(service.setAutoApprove(true).ok).toBe(true);
+
+      const stopped = interruption === "stopped";
+      if (!stopped) expect(service.saveIssue(key, { body: finding }).ok).toBe(true);
+      agent.runTurn = async ({ signal, tools }) => {
+        if (!stopped) {
+          await tools!.call("EditIssue", { id: service.issues(key)[0].id, status: "resolved" });
+          throw new Error("Agent disconnected");
+        }
+        await tools!.call("CreateIssue", { body: finding });
+        signal!.throwIfAborted();
+        return new Promise<never>((_resolve, reject) => {
+          signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+        });
+      };
+
+      pr.comments = 1;
+      await service.pollPr(key);
+      if (stopped) {
+        await vi.waitFor(() => expect(service.issues(key)).toHaveLength(1));
+        service.stopTurn(key, "", service.snapshot().activity[key].stoppableTurns![""]);
+      }
+      await service.turns.whenIdle(key);
+      expect(service.turns.activity(key)).toMatchObject({ paused: true, pendingFollowUp: true });
+      expect(service.snapshot().prs[0].reviewUpdateMessageId).toBeUndefined();
+      const saved = service.issues(key);
+      expect(saved).toMatchObject([{ body: finding, status: stopped ? "open" : "resolved" }]);
+      service.close();
+      store.close();
+
+      const reply =
+        "Reviewed the saved finding.\n\n```reviewbuddy-classification\n" +
+        '{"section":"needsReview","recommendation":"needsReview"}\n```';
+      agent.runTurn = async ({ threadId, tools }, prompt) => {
+        expect(prompt.match(/1 new comment/g)).toHaveLength(1);
+        expect(prompt).toContain("An earlier attempt saved changes to issues");
+        expect(await tools!.call("ListIssues", {})).toEqual(saved);
+        return { threadId, text: reply };
+      };
+      const reopened = await Store.open(database);
+      const restarted = makeService(reopened);
+      try {
+        restarted.resumeTurns(key);
+        await restarted.turns.whenIdle(key);
+        const message = restarted.messages(key).at(-1)!;
+        expect(message).toMatchObject({ role: "agent", body: reply });
+        expect(restarted.snapshot().prs[0].reviewUpdateMessageId).toBe(message.id);
+        expect(restarted.issues(key)).toEqual(saved);
+        expect(reopened.deferredFollowUp(key)).toBeUndefined();
+      } finally {
+        restarted.close();
+        reopened.close();
+      }
+    },
+  );
+
   it("keeps the template sent, rereads edits and only seeds missing prompts", async () => {
     const store = await Store.open(":memory:");
     const service = makeService(store);
