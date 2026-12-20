@@ -1,15 +1,16 @@
-import { useState, type ReactElement } from "react";
-import { Tooltip } from "./Tooltip";
+import { useState, type ComponentPropsWithoutRef, type ReactElement } from "react";
 import { CopyIcon } from "./icons/CopyIcon";
 
-interface Props {
+interface Props extends Omit<
+  ComponentPropsWithoutRef<"button">,
+  "children" | "className" | "onClick" | "type"
+> {
   text: string;
   label?: string;
-  disabled?: boolean;
   iconOnly?: boolean;
 }
 
-export function CopyButton({ text, label = "Copy", disabled, iconOnly = false }: Props): ReactElement {
+export function CopyButton({ text, label = "Copy", iconOnly = false, ...buttonProps }: Props): ReactElement {
   const [feedback, setFeedback] = useState({ text, status: "" });
   if (feedback.text !== text) setFeedback({ text, status: "" });
 
@@ -26,24 +27,19 @@ export function CopyButton({ text, label = "Copy", disabled, iconOnly = false }:
     setFeedback((current) => (current === attempt ? { text, status } : current));
   }
 
-  const button = (
-    <button
-      className={iconOnly ? "copy-icon" : "btn"}
-      type="button"
-      aria-label={iconOnly ? "Copy to clipboard" : undefined}
-      disabled={disabled}
-      onClick={() => void copy()}
-    >
-      <CopyIcon />
-      {!iconOnly && label}
-    </button>
-  );
-
   return (
     <>
-      {iconOnly ? <Tooltip content="Copy to clipboard">{button}</Tooltip> : button}
+      <button
+        {...buttonProps}
+        className={iconOnly ? "copy-icon" : "btn"}
+        type="button"
+        onClick={() => void copy()}
+      >
+        <CopyIcon />
+        {!iconOnly && label}
+      </button>
       <span className="copy-status" role="status">
-        {disabled || feedback.text !== text ? "" : feedback.status}
+        {buttonProps.disabled || feedback.text !== text ? "" : feedback.status}
       </span>
     </>
   );

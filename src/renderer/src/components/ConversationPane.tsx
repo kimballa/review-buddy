@@ -274,7 +274,9 @@ function MessageView({
         <span>{timeOf(message.createdAt)}</span>
         {queued && <span className="msg-queued">Queued</span>}
         <div className="msg-copy">
-          <CopyButton text={markdown} iconOnly />
+          <Tooltip content="Copy to clipboard">
+            <CopyButton text={markdown} iconOnly aria-label="Copy to clipboard" />
+          </Tooltip>
         </div>
       </div>
       <Markdown
