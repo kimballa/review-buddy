@@ -30,8 +30,9 @@ restart ReviewBuddy. Saving preferences in the app regenerates the TOML comments
 Set the `[tools]` paths only if ReviewBuddy cannot find `gh` or `codex`, or you want a specific one.
 Use an absolute path or a path starting with `~/`. Run `which gh` or `which codex` in a terminal to
 find the path. An invalid path shows up in the GitHub banner (for `gh_path`) or as a failed agent
-turn (for `codex_path`). Restart ReviewBuddy after changing tool paths, the agent kind, model,
-reasoning, sandbox, network access, or GitHub token.
+turn (for `codex_path`). Restart ReviewBuddy after changing tool paths, the agent kind, or the GitHub
+token. Model, reasoning, sandbox, and network changes saved in **Edit config** apply on the next
+agent turn.
 
 ## Repository settings
 

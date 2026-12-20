@@ -3,8 +3,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { CodexAgent } from "../src/main/agents/codexAgent";
-import type { NativeReviewerEvent } from "../src/main/agents/agent";
+import type { AgentConversation, NativeReviewerEvent } from "../src/main/agents/agent";
 import { parseConfig } from "../src/main/config";
+
+function nativeAgentPolicyReplies(reply = "(id, result) => send({ id, result })"): string {
+  return `
+    if (method === "config/read" && params.includeLayers === false) {
+      return (${reply})(id, { config: { agents: { enabled: false } } });
+    }
+    if (method === "experimentalFeature/list") {
+      return (${reply})(id, { data: [
+        { name: "multi_agent", enabled: false },
+        { name: "multi_agent_v2", enabled: false },
+      ] });
+    }
+  `;
+}
 
 it.each(["recreate", "start", "metadata", "neither"] as const)(
   "recovers after deleting the project (failure at %s)",
@@ -15,6 +29,7 @@ it.each(["recreate", "start", "metadata", "neither"] as const)(
       `
     const { createInterface } = require("node:readline");
     const assert = require("node:assert/strict");
+    assert.ok(process.argv.includes("agents.enabled=false"));
     assert.ok(process.argv.includes("features.multi_agent=false"));
     assert.ok(process.argv.includes("features.multi_agent_v2=false"));
     const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
@@ -29,6 +44,7 @@ it.each(["recreate", "start", "metadata", "neither"] as const)(
     createInterface({ input: process.stdin }).on("line", (line) => {
       const { id, method, params } = JSON.parse(line);
       if (method === "initialize") send({ id, result: {} });
+      ${nativeAgentPolicyReplies()}
       if (method === "project/create") {
         if (!params.metadata) {
           if (deleted) {
@@ -53,7 +69,7 @@ it.each(["recreate", "start", "metadata", "neither"] as const)(
       if (method === "thread/start") {
         assert.equal(params.projectId, expectedProjects[starts++]);
         assert.equal(params.cwd, ${JSON.stringify(cwd)});
-        assert.equal(params.sandbox, "read-only");
+        assert.equal(params.permissions, "reviewbuddy");
         if (starts === 2) {
           send({ id, error: { code: -32600, message: "invalid model" } });
           return;
@@ -67,7 +83,7 @@ it.each(["recreate", "start", "metadata", "neither"] as const)(
           send({ id, error: { code: -32603, message: "could not set client metadata" } });
           return;
         }
-        send({ id, result: { thread: { id: "thread-" + starts } } });
+        send({ id, result: { thread: { id: "thread-" + starts }, activePermissionProfile: { id: params.permissions }, approvalsReviewer: params.approvalsReviewer } });
       }
       if (method === "turn/start") {
         const turn = { id: "turn", status: "completed" };
@@ -117,6 +133,7 @@ it("keeps both runtime roots when two App Server processes share a project", asy
       createInterface({ input: process.stdin }).on("line", (line) => {
         const { id, method, params } = JSON.parse(line);
         if (method === "initialize") respond(id, {});
+        ${nativeAgentPolicyReplies("respond")}
         if (method === "project/create") respond(id, { project: { id: "shared" } });
         if (method === "project/read") {
           respond(id, { project: { roots: JSON.parse(readFileSync(rootsFile, "utf8")) } });
@@ -127,7 +144,7 @@ it("keeps both runtime roots when two App Server processes share a project", asy
             respond(id, {});
           }, 75);
         }
-        if (method === "thread/start") respond(id, { thread: { id: params.projectId } });
+        if (method === "thread/start") respond(id, { thread: { id: params.projectId }, activePermissionProfile: { id: params.permissions }, approvalsReviewer: params.approvalsReviewer });
         if (method === "turn/start") {
           const turn = { id: "turn", status: "completed" };
           respond(id, { turn });
@@ -167,10 +184,11 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
     const announcement = ${JSON.stringify(announcement)};
     const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
     const event = (method, params) => send({ method, params });
-    assert(process.argv.includes("sandbox_workspace_write.network_access=false"));
+    assert(process.argv.includes("request_permissions_tool"));
     createInterface({ input: process.stdin }).on("line", (line) => {
       const { id, method, params } = JSON.parse(line);
       if (method === "initialize") send({ id, result: {} });
+      ${nativeAgentPolicyReplies()}
       if (method === "project/create") {
         assert.equal(params.name, "ReviewBuddy-agents");
         assert.deepEqual(params.roots, [{ path: ${JSON.stringify(packagedRuntime)} }]);
@@ -188,10 +206,11 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
       if (method === "thread/start") {
         assert.equal(params.projectId, "rb-project");
         assert.equal(params.cwd, ${JSON.stringify(cwd)});
-        assert.equal(params.sandbox, "read-only");
-        assert.equal(params.approvalPolicy, "never");
+        assert.equal(params.permissions, "reviewbuddy");
+        assert.equal(params.approvalPolicy.granular.sandbox_approval, false);
+        assert.equal(params.approvalsReviewer, "user");
         assert.equal(params.model, "fake-model");
-        send({ id, result: { thread: { id: "parent" } } });
+        send({ id, result: { thread: { id: "parent" }, activePermissionProfile: { id: params.permissions }, approvalsReviewer: params.approvalsReviewer } });
       }
       if (method === "thread/resume") {
         const threadId = params.threadId;
@@ -335,8 +354,9 @@ it("registers dynamic tools and limits calls to the active turn", async () => {
  require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const {id,method,params,result}=JSON.parse(line);
  if(method==="initialize")send({id,result:{}});
+ ${nativeAgentPolicyReplies()}
  if(method==="project/create")send({id,error:{code:-1,message:"unsupported"}});
- if(method==="thread/start")send({id,result:{thread:{id:params.dynamicTools[0].name==="ListIssues"?threadId:null}}});
+ if(method==="thread/start")send({id,result:{thread:{id:params.dynamicTools[0].name==="ListIssues"?threadId:null},activePermissionProfile:{id:params.permissions},approvalsReviewer:params.approvalsReviewer}});
  if(method==="turn/start"){
  send({id,result:{turn:{id:turnId}}});
  setImmediate(()=>call("old","stale"));
@@ -382,9 +402,10 @@ it.each(["acknowledged", "rejected"] as const)(
  require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const {id,method,params}=JSON.parse(line);
  if(method==="initialize")send({id,result:{}});
+ ${nativeAgentPolicyReplies()}
  if(method==="project/create")send({id,error:{code:-1,message:"unsupported"}});
- if(method==="thread/start")send({id,result:{thread:{id:"specialist"}}});
- if(method==="thread/resume")send({id,result:{thread:{id:"specialist",status:{type:"idle"}}}});
+ if(method==="thread/start")send({id,result:{thread:{id:"specialist"},activePermissionProfile:{id:params.permissions},approvalsReviewer:params.approvalsReviewer}});
+ if(method==="thread/resume")send({id,result:{thread:{id:"specialist",status:{type:"idle"}},activePermissionProfile:{id:params.permissions},approvalsReviewer:params.approvalsReviewer}});
  if(method==="turn/start"){
  if(++starts>1){
  if(!params.outputSchema || !fs.existsSync("release")) throw new Error("Selector started before cancellation");
@@ -412,7 +433,7 @@ it.each(["acknowledged", "rejected"] as const)(
     );
     const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
     const parent = new AbortController();
-    const conversation = { prKey: "o/r#7", threadId: "", history: [] };
+    const conversation = { prKey: "o/r#7", threadId: "", history: [], model: "fixture", reasoning: "low" };
     try {
       const outcome = agent
         .runTurn({ ...conversation, signal: parent.signal, onReasoning: () => parent.abort() }, "review")
@@ -449,6 +470,7 @@ it.each(["missing", "archived", "active"] as const)(
  require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const {id,method,params}=JSON.parse(line);
  if(method==="initialize")send({id,result:{}});
+ ${nativeAgentPolicyReplies()}
  if(method==="thread/resume"){
  const threadId=params.threadId;
  if(status==="active")send({id,result:{thread:{id:threadId,status:{type:"active"}}}});
@@ -465,6 +487,350 @@ it.each(["missing", "archived", "active"] as const)(
       const retry = agent.runTurn({ prKey: "o/r#7", threadId: "saved", history: [] }, "retry");
       if (status === "active") await expect(retry).rejects.toThrow("still finishing the previous turn");
       else await expect(retry).rejects.toMatchObject({ reason: status, threadId: "saved" });
+    } finally {
+      agent.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+it("limits mixed native grants to user-approved reads on the same thread", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-read-approval-"));
+  const checkout = join(cwd, "checkout");
+  mkdirSync(checkout);
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const assert = require("node:assert/strict");
+    const { realpathSync } = require("node:fs");
+    let previousReviewer = "user";
+    let previousProfile = "reviewbuddy";
+    const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+    const event = (method, params) => send({method, params});
+    require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params, result} = JSON.parse(line);
+      if (method === "initialize") send({id, result: {}});
+      ${nativeAgentPolicyReplies()}
+      if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
+      if (method === "thread/start") {
+        assert.deepEqual(params.runtimeWorkspaceRoots, [realpathSync("checkout")]);
+        assert.equal(params.approvalsReviewer, "user");
+        assert.equal(params.approvalPolicy.granular.sandbox_approval, false);
+        assert.equal(params.config.permissions.reviewbuddy.network.enabled, false);
+        assert.equal(params.config.permissions["reviewbuddy-write"].network.enabled, false);
+        assert.equal(params.config.permissions["reviewbuddy-network"].network.enabled, true);
+        send({id, result: {thread: {id: "main"}, activePermissionProfile: {id: params.permissions}, approvalsReviewer: "user"}});
+      }
+      if (method === "thread/resume") send({id, result: {
+        thread: {id: params.threadId},
+        activePermissionProfile: {id: previousProfile},
+        approvalsReviewer: previousReviewer,
+      }});
+      if (method === "config/read") send({id, result: {config: {}}});
+      if (method === "model/list") send({id, result: {data: [
+        {model: "cli-default", isDefault: true, defaultReasoningEffort: "medium"},
+      ]}});
+      if (method === "turn/start") {
+        const online = params.input[0].text.startsWith("Network enabled");
+        const full = params.input[0].text.startsWith("Full access");
+        // A real App Server consults Auto-review before sending a manual request. Never select it
+        // for native grants, so the client gets the exact mixed request and can limit the response.
+        assert.equal(params.approvalsReviewer, "user");
+        assert.equal(params.permissions, online ? "reviewbuddy-network" : full ? ":danger-full-access" : "reviewbuddy");
+        previousReviewer = params.approvalsReviewer;
+        previousProfile = params.permissions;
+        if (full) {
+          assert.equal(params.approvalPolicy, "never");
+          send({id, result: {turn: {id: "current"}}});
+          event("turn/completed", {threadId: "main", turn: {id: "current", status: "completed"}});
+          return;
+        }
+        if (online) {
+          assert.equal(params.model, "next-model");
+          assert.equal(params.effort, "high");
+        }
+        if (params.input[0].text.startsWith("Review manually again")) {
+          assert.equal(params.model, "cli-default");
+          assert.equal(params.effort, "medium");
+        }
+        assert.equal(params.approvalPolicy.granular.request_permissions, true);
+        assert.equal(params.approvalPolicy.granular.sandbox_approval, false);
+        send({id, result: {turn: {id: "current"}}});
+        event("item/started", {threadId: "main", turnId: "current", item: {
+          type: "commandExecution", commandActions: [{type: "search", query: "secret"}],
+        }});
+        event("thread/started", {thread: {id: "specialist", parentThreadId: "main"}});
+        event("item/started", {threadId: "specialist", turnId: "child", item: {type: "mcpToolCall", tool: "ReadFile"}});
+        send({id: "read", method: "item/permissions/requestApproval", params: {
+          threadId: "specialist", turnId: "child", reason: "Read the notes", permissions: {
+            network: {enabled: true},
+            fileSystem: {read: ["/external/notes.md", "relative"], write: ["/external"], entries: [
+              {access: "read", path: {type: "path", path: "/external/notes-\u202E.md"}},
+              {access: "write", path: {type: "path", path: "/external/write"}},
+              {access: "read", path: {type: "glob_pattern", pattern: "/external/*"}},
+            ]},
+          },
+        }});
+      }
+      if (id === "read") {
+        assert.deepEqual(result, {scope: "turn", permissions: {fileSystem: {read: ["/external/notes.md"], write: null, entries: [
+          {access: "read", path: {type: "path", path: "/external/notes-\u202E.md"}},
+        ]}}});
+        event("turn/completed", {threadId: "main", turn: {id: "current", status: "completed"}});
+      }
+    });
+    `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  const mainTools: string[] = [];
+  const childTools: NativeReviewerEvent[] = [];
+  const approvals: unknown[] = [];
+  try {
+    const conversation: AgentConversation = {
+      prKey: "o/r#7",
+      threadId: "",
+      history: [],
+      workingDirectory: checkout,
+      onTool: (description) => mainTools.push(description),
+      onNativeReviewer: (event) => {
+        if (event.tool) childTools.push(event);
+      },
+      onReadApproval: async (_, paths, reason, threadId) => {
+        approvals.push({ paths, reason, threadId });
+      },
+    };
+    const { threadId } = await agent.runTurn(conversation, "Review");
+    expect(mainTools).toEqual(["Searching files."]);
+    expect(childTools).toEqual([
+      { threadId: "specialist", tool: "Calling ReadFile." },
+      { threadId: "specialist", tool: "Requested filesystem read access." },
+    ]);
+    expect(approvals).toEqual([
+      {
+        paths: ["/external/notes.md", "/external/notes-\u202E.md"],
+        reason: "Read the notes",
+        threadId: "specialist",
+      },
+    ]);
+    await agent.runTurn(
+      {
+        ...conversation,
+        threadId,
+        settings: {
+          model: "next-model",
+          reasoningEffort: "high",
+          sandboxMode: "workspace-write",
+          networkAccess: true,
+        },
+      },
+      "Network enabled",
+    );
+    expect(approvals).toHaveLength(2);
+    await agent.runTurn(
+      {
+        ...conversation,
+        threadId,
+        settings: { model: "", reasoningEffort: "", sandboxMode: "danger-full-access", networkAccess: false },
+      },
+      "Full access",
+    );
+    await agent.runTurn({ ...conversation, threadId }, "Review manually again");
+    expect(approvals).toHaveLength(3);
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it("keeps native approvals with the child turn after the parent moves on", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-child-approval-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const assert = require("node:assert/strict");
+    const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+    const event = (method, params) => send({method, params});
+    const complete = (threadId, id) => event("turn/completed", {threadId, turn: {id, status: "completed"}});
+    const request = (id, turnId) => send({id, method: "item/permissions/requestApproval", params: {
+      threadId: "child", turnId, permissions: {fileSystem: {read: ["/external/" + id]}},
+    }});
+    require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params, result} = JSON.parse(line);
+      if (method === "initialize") send({id, result: {}});
+      ${nativeAgentPolicyReplies()}
+      if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
+      if (method === "thread/start" || method === "thread/resume") send({id, result: {
+        thread: {id: params.threadId ?? "parent"},
+        activePermissionProfile: {id: "reviewbuddy"}, approvalsReviewer: "user",
+      }});
+      if (method === "turn/start" && params.input[0].text.startsWith("First")) {
+        send({id, result: {turn: {id: "first"}}});
+        event("thread/started", {thread: {id: "child", parentThreadId: "parent"}});
+        event("turn/started", {threadId: "child", turn: {id: "child-turn"}});
+        request("after-parent", "child-turn");
+        complete("parent", "first");
+      } else if (method === "turn/start") {
+        send({id, result: {turn: {id: "second"}}});
+        event("item/started", {threadId: "parent", turnId: "second", item: {type: "commandExecution"}});
+        request("stale", "old-child-turn");
+      }
+      if (id === "stale") assert.deepEqual(result.permissions, {});
+      if (id === "after-parent") {
+        assert.deepEqual(result.permissions.fileSystem.read, ["/external/after-parent"]);
+        request("resolved", "child-turn");
+        event("serverRequest/resolved", {threadId: "child", requestId: "resolved"});
+        request("at-finish", "child-turn");
+        complete("child", "child-turn");
+        request("finished", "child-turn");
+      }
+      if (id === "resolved" || id === "at-finish") throw new Error("A closed request got a response");
+      if (id === "finished") {
+        assert.deepEqual(result.permissions, {});
+        complete("parent", "second");
+      }
+    });
+    `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  let approve!: () => void;
+  const decision = new Promise<void>((resolve) => {
+    approve = resolve;
+  });
+  const requests = new Map<string, AbortSignal>();
+  try {
+    const conversation = { prKey: "o/r#7", threadId: "", history: [], model: "fixture", reasoning: "low" };
+    const { threadId } = await agent.runTurn(
+      {
+        ...conversation,
+        onReadApproval: async (signal, [path], _, nativeThreadId) => {
+          expect(nativeThreadId).toBe("child");
+          requests.set(path, signal);
+          if (path === "/external/after-parent") await decision;
+          else await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+        },
+      },
+      "First review",
+    );
+    expect(requests.get("/external/after-parent")?.aborted).toBe(false);
+    let secondStarted = false;
+    const next = agent.runTurn(
+      {
+        ...conversation,
+        threadId,
+        onTool: () => {
+          secondStarted = true;
+        },
+        onReadApproval: async () => {
+          throw new Error("Child approval was routed to the next parent turn");
+        },
+      },
+      "Second review",
+    );
+    await expect.poll(() => secondStarted).toBe(true);
+    approve();
+    await next;
+    expect([...requests.keys()]).toEqual([
+      "/external/after-parent",
+      "/external/resolved",
+      "/external/at-finish",
+    ]);
+    expect(requests.get("/external/resolved")?.aborted).toBe(true);
+    expect(requests.get("/external/at-finish")?.aborted).toBe(true);
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it("blocks a new turn after a failed interrupt until Codex reports the thread idle", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-interrupt-reconcile-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const assert = require("node:assert/strict");
+    const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+    let resumes = 0;
+    let started = 0;
+    require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params} = JSON.parse(line);
+      if (method === "initialize") send({id, result: {}});
+      ${nativeAgentPolicyReplies()}
+      if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
+      if (method === "thread/start" || method === "thread/resume") send({id, result: {
+        thread: {id: "parent", status: {type: method === "thread/resume" && resumes++ === 0 ? "active" : "idle"}},
+        activePermissionProfile: {id: "reviewbuddy"}, approvalsReviewer: "user",
+      }});
+      if (method === "turn/interrupt") send({id, error: {code: -1, message: "interrupt failed"}});
+      if (method === "turn/start") {
+        const turnId = "turn-" + ++started;
+        send({id, result: {turn: {id: turnId}}});
+        if (started === 1) {
+          send({method: "item/completed", params: {threadId: "parent", turnId, item: {
+            type: "reasoning", summary: ["started"],
+          }}});
+        } else {
+          assert.equal(resumes, 2);
+          assert.equal(params.permissions, "reviewbuddy-write");
+          send({method: "turn/completed", params: {threadId: "parent", turn: {id: turnId, status: "completed"}}});
+        }
+      }
+    });
+    `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  const parent = new AbortController();
+  try {
+    const conversation = { prKey: "o/r#7", threadId: "", history: [], model: "fixture", reasoning: "low" };
+    await expect(
+      agent.runTurn({ ...conversation, signal: parent.signal, onReasoning: () => parent.abort() }, "Review"),
+    ).rejects.toThrow("cancelled before Codex confirmed it ended");
+    const next: AgentConversation = {
+      ...conversation,
+      threadId: "parent",
+      settings: {
+        model: "fixture",
+        reasoningEffort: "low",
+        sandboxMode: "workspace-write",
+        networkAccess: false,
+      },
+    };
+    await expect(agent.runTurn(next, "Blocked")).rejects.toThrow("still finishing the previous turn");
+    await expect(agent.runTurn(next, "Resume")).resolves.toMatchObject({ threadId: "parent" });
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 10_000);
+
+it.each(["agents enabled", "managed v2"] as const)(
+  "refuses to start or resume a review when Codex reports %s",
+  async (policy) => {
+    const cwd = mkdtempSync(join(tmpdir(), "rb-native-policy-"));
+    writeFileSync(
+      join(cwd, "app-server"),
+      `
+      const enabled = ${JSON.stringify(policy === "agents enabled")};
+      const send = (id, result) => process.stdout.write(JSON.stringify({id, result}) + "\\n");
+      require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
+        const {id, method} = JSON.parse(line);
+        if (method === "initialized") return;
+        if (method === "initialize") return send(id, {});
+        if (method === "config/read") return send(id, { config: { agents: { enabled } } });
+        if (method === "experimentalFeature/list") return send(id, { data: [
+          { name: "multi_agent", enabled: false },
+          { name: "multi_agent_v2", enabled: true },
+        ] });
+        throw new Error("Unexpected work before validating the native agent policy: " + method);
+      });
+      `,
+    );
+    const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+    try {
+      for (const threadId of ["", "existing"]) {
+        await expect(agent.runTurn({ prKey: "o/r#7", threadId, history: [] }, "review")).rejects.toThrow(
+          "Codex could not confirm that native subagents are disabled",
+        );
+      }
     } finally {
       agent.close();
       rmSync(cwd, { recursive: true, force: true });

@@ -6,6 +6,7 @@
   --font-mono: "Cousine", ui-monospace, Menlo, monospace;
   --list-width: 288px;
   --radius: 6px;
+  --approval-dot: #6bf1e6;
 }
 
 :root[data-theme="dark"] {
@@ -30,6 +31,7 @@
   --text-faint: #858fac;
   --accent: #6bf1e6;
   --accent-2: #f58bd8;
+  --approval-border: var(--accent);
   --magenta-fill: #f64ccf;
   --accent-3: #fcee0a;
   --accent-ink: #07060f;
@@ -69,6 +71,7 @@
   --text-faint: #a29cbd;
   --accent: #007f99;
   --accent-2: #d1009a;
+  --approval-border: var(--accent-2);
   --accent-3: #a88600;
   --accent-ink: #ffffff;
   --glow: 0 0 12px rgba(0, 150, 180, 0.25);
@@ -559,6 +562,24 @@ body.resizing {
   width: 3px;
   background: var(--accent-2);
   box-shadow: var(--glow-2);
+}
+
+.row.needs-approval {
+  border-color: var(--approval-border);
+  animation: approval-breathe 2.4s ease-in-out infinite;
+}
+@keyframes approval-breathe {
+  0%,
+  100% {
+    box-shadow:
+      var(--card-shadow),
+      0 0 5.8px color-mix(in srgb, var(--approval-border) 25%, transparent);
+  }
+  50% {
+    box-shadow:
+      var(--card-shadow),
+      0 0 6.2px color-mix(in srgb, var(--approval-border) 55%, transparent);
+  }
 }
 
 .row.dragging {
@@ -1573,6 +1594,23 @@ body.resizing {
   }
 }
 
+[popovertarget="approvals"] {
+  anchor-name: --approvals-button;
+}
+#approvals {
+  position-anchor: --approvals-button;
+  overflow: auto;
+}
+.approval-menu-button {
+  white-space: nowrap;
+}
+.approval-announcements {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
 [popovertarget="settings"] {
   anchor-name: --settings-button;
 }
@@ -1842,6 +1880,58 @@ body.resizing {
   height: 36px;
 }
 
+.sandbox-select,
+.sandbox-select::picker(select) {
+  appearance: base-select;
+}
+
+.sandbox-select::picker(select) {
+  padding: 4px;
+  color: var(--text);
+  background: var(--panel-strong);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--panel-shadow);
+}
+
+.sandbox-select option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 4px;
+}
+
+.sandbox-select option:hover,
+.sandbox-select option:focus-visible {
+  background: var(--row-hover);
+}
+
+.sandbox-select option[value="danger-full-access"],
+.sandbox-select:has(option[value="danger-full-access"]:checked) {
+  color: var(--danger);
+}
+
+.sandbox-select option[value="danger-full-access"]::after {
+  content: "";
+  width: 16px;
+  height: 16px;
+  margin-inline-start: auto;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1 15.5 14H.5Z' fill='none' stroke='black' stroke-width='1.4' stroke-linejoin='round'/%3E%3Cpath d='M8 5.5v4' stroke='black' stroke-width='1.4' stroke-linecap='round'/%3E%3Ccircle cx='8' cy='11.6' r='.8'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+
+.config-fields .sandbox-network {
+  align-self: end;
+  min-height: 36px;
+}
+
+.sandbox-help {
+  white-space: nowrap;
+  overflow-x: auto;
+}
+
 .config-fields textarea {
   resize: vertical;
 }
@@ -1980,6 +2070,19 @@ body.resizing {
   padding: 9px 12px;
   border-bottom: 2px solid transparent;
 }
+.approval-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-start: 8px;
+  vertical-align: 1px;
+  border-radius: 50%;
+  background: var(--approval-dot);
+  box-shadow: 0 0 5px var(--approval-dot);
+}
+:root[data-theme="light"] .approval-dot {
+  outline: 1px solid var(--accent);
+}
 .review-tabs span button + button {
   padding-inline: 4px;
 }
@@ -2080,10 +2183,43 @@ dialog.dialog::backdrop {
   background: rgba(4, 3, 12, 0.55);
   backdrop-filter: blur(3px);
 }
-.permission pre {
+.chat-permissions {
+  display: grid;
+  gap: 8px;
+  max-height: 35vh;
+  overflow: auto;
+  margin: 0 18px;
+  padding: 4px 0;
+}
+.permission {
+  padding: 10px 12px;
+  border: 1px solid var(--approval-border);
+  border-radius: var(--radius);
+  background: var(--panel-strong);
+}
+.permission h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.permission .buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.permission h3 {
+  margin: 8px 0 4px;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.permission-paths {
+  margin: 0 0 8px;
+  padding-inline-start: 20px;
+}
+.permission pre,
+.permission-paths {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 45vh;
+  max-height: 10em;
   overflow: auto;
   font: 14px/1.5 var(--font-mono);
 }

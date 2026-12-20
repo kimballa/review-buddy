@@ -215,6 +215,35 @@ describe("ReviewService", () => {
     store.close();
   });
 
+  it("uses saved agent settings on the next turn of an existing PR", async () => {
+    const store = await Store.open(":memory:");
+    try {
+      const service = makeService(store);
+      const key = "o/r#7";
+      await service.addPr("7");
+      await service.turns.whenIdle(key);
+      const previous = agent.contexts.at(-1)!;
+      expect(previous.settings?.sandboxMode).toBe("read-only");
+      const draft = service.getSettings();
+      if (!draft.ok) throw new Error(draft.error);
+      const settings = {
+        model: "next-model",
+        reasoningEffort: "high",
+        sandboxMode: "workspace-write",
+        networkAccess: true,
+      };
+      const confirm = vi.fn(async () => true);
+      expect(await service.saveSettings(draft.revision, settings, confirm)).toEqual({ ok: true });
+      expect(confirm).toHaveBeenCalledOnce();
+      service.sendMessage(key, "Continue the review");
+      await service.turns.whenIdle(key);
+      expect(agent.contexts.at(-1)).toMatchObject({ prKey: key, settings });
+      expect(previous.settings?.sandboxMode).toBe("read-only");
+    } finally {
+      store.close();
+    }
+  });
+
   it("requires approval for execution settings and detects changes made in the config file", async () => {
     const store = await Store.open(":memory:");
     try {
@@ -340,9 +369,9 @@ describe("ReviewService", () => {
       };
       service.sendMessage(key, "Record an issue");
       await vi.waitFor(() =>
-        expect(service.snapshot().permission).toMatchObject({ key, tool: "CreateIssue" }),
+        expect(service.snapshot().permissions[0]).toMatchObject({ key, tool: "CreateIssue" }),
       );
-      service.decideTool(service.snapshot().permission!.id, false);
+      service.decideTool(service.snapshot().permissions[0]!.id, false);
       await service.turns.whenIdle(key);
       expect(service.issues(key)).toEqual([]);
     } finally {
@@ -1545,13 +1574,17 @@ it("authorizes a chat reviewer and triages its feedback within the same turn", a
   };
   service.sendMessage(key, "btw i also want a security review");
   await vi.waitFor(() =>
-    expect(service.snapshot().permission).toMatchObject({ key, tool: "StartReviewer", detail: "Security" }),
+    expect(service.snapshot().permissions[0]).toMatchObject({
+      key,
+      tool: "StartReviewer",
+      detail: "Security",
+    }),
   );
-  const id = service.snapshot().permission!.id;
+  const id = service.snapshot().permissions[0]!.id;
   service.decideTool(id, true);
-  await vi.waitFor(() => expect(service.snapshot().permission?.tool).toBe("CreateIssue"));
+  await vi.waitFor(() => expect(service.snapshot().permissions[0]?.tool).toBe("CreateIssue"));
   service.decideTool(id, true);
-  service.decideTool(service.snapshot().permission!.id, false);
+  service.decideTool(service.snapshot().permissions[0]!.id, false);
   await service.turns.whenIdle(key);
   expect(results).toEqual([
     expect.stringContaining("Unknown"),
@@ -1568,7 +1601,7 @@ it("authorizes a chat reviewer and triages its feedback within the same turn", a
     ],
   ]);
   expect(service.issues(key)[0]).not.toHaveProperty("line");
-  expect(service.snapshot().permission).toBeUndefined();
+  expect(service.snapshot().permissions[0]).toBeUndefined();
   expect(service.messages(key).at(-1)?.body).toBe("Reviewed");
   store.close();
 });
@@ -1590,9 +1623,12 @@ it("can run a one-off review without a pending card or saved reviewer", async ()
   };
   service.sendMessage(key, "Start the security reviewer");
   await vi.waitFor(() =>
-    expect(service.snapshot().permission).toMatchObject({ agent: "Security", tool: "CreateIssue" }),
+    expect(service.snapshot().permissions[0]).toMatchObject({
+      conversationId: "reviewer:Security",
+      tool: "CreateIssue",
+    }),
   );
-  service.decideTool(service.snapshot().permission!.id, true);
+  service.decideTool(service.snapshot().permissions[0]!.id, true);
   await service.turns.whenIdle(key);
   expect(agent.prompts.some((prompt) => prompt.includes("Check session expiry."))).toBe(true);
   expect(service.issues(key)).toMatchObject([
@@ -1851,15 +1887,15 @@ describe("chat review controls", () => {
       return { threadId, text: "edited" };
     };
     service.sendMessage(key, "Review issues");
-    await vi.waitFor(() => expect(service.snapshot().permission?.tool).toBe("EditIssue"));
-    const request = service.snapshot().permission!;
+    await vi.waitFor(() => expect(service.snapshot().permissions[0]?.tool).toBe("EditIssue"));
+    const request = service.snapshot().permissions[0]!;
     expect(JSON.parse(request.detail)).toMatchObject({
       before: { body: "Original finding", status: "resolved" },
       after: { body: "Rewrite", status: "open" },
     });
     service.decideTool(request.id, false);
-    await vi.waitFor(() => expect(service.snapshot().permission?.detail).toContain("P1"));
-    service.decideTool(service.snapshot().permission!.id, true);
+    await vi.waitFor(() => expect(service.snapshot().permissions[0]?.detail).toContain("P1"));
+    service.decideTool(service.snapshot().permissions[0]!.id, true);
     await service.turns.whenIdle(key);
     expect(results).toEqual([expect.stringContaining("denied"), expect.stringContaining("source")]);
     expect(service.issues(key)).toMatchObject([
@@ -1888,8 +1924,8 @@ describe("chat review controls", () => {
       return run(c, p);
     };
     service.sendMessage(key, "Please review");
-    await vi.waitFor(() => expect(service.snapshot().permission?.detail).toContain("Tests"));
-    service.decideTool(service.snapshot().permission!.id, true);
+    await vi.waitFor(() => expect(service.snapshot().permissions[0]?.detail).toContain("Tests"));
+    service.decideTool(service.snapshot().permissions[0]!.id, true);
     await service.turns.whenIdle(key);
     expect(errors).toEqual([
       "",
@@ -2019,12 +2055,12 @@ describe("chat review controls", () => {
       throw new Error("Parent interrupted");
     };
     service.sendMessage(key, "Review");
-    await vi.waitFor(() => expect(service.snapshot().permission?.tool).toBe("StartReviewer"));
-    service.decideTool(service.snapshot().permission!.id, true);
+    await vi.waitFor(() => expect(service.snapshot().permissions[0]?.tool).toBe("StartReviewer"));
+    service.decideTool(service.snapshot().permissions[0]!.id, true);
     await service.turns.whenIdle(key);
     expect(child?.signal?.aborted).toBe(true);
     expect(childError).toContain("denied");
-    expect(service.snapshot().permission).toBeUndefined();
+    expect(service.snapshot().permissions[0]).toBeUndefined();
     await expect(child!.tools!.call("CreateIssue", { body: "late" })).rejects.toThrow();
     expect(service.issues(key)).toEqual([]);
     expect(service.messages(key).some((m) => m.body === "late")).toBe(false);
@@ -2052,13 +2088,19 @@ describe("chat review controls", () => {
     service.saveIssue(key, { body: "Original issue" });
     service.sendMessage(key, "Review the docs");
     await vi.waitFor(() =>
-      expect(service.snapshot().permission).toMatchObject({ agent: "Docs", tool: "CreateIssue" }),
+      expect(service.snapshot().permissions[0]).toMatchObject({
+        conversationId: "reviewer:Docs",
+        tool: "CreateIssue",
+      }),
     );
-    service.decideTool(service.snapshot().permission!.id, false);
+    service.decideTool(service.snapshot().permissions[0]!.id, false);
     await vi.waitFor(() =>
-      expect(service.snapshot().permission).toMatchObject({ agent: "Docs", tool: "EditIssue" }),
+      expect(service.snapshot().permissions[0]).toMatchObject({
+        conversationId: "reviewer:Docs",
+        tool: "EditIssue",
+      }),
     );
-    service.decideTool(service.snapshot().permission!.id, true);
+    service.decideTool(service.snapshot().permissions[0]!.id, true);
     await service.turns.whenIdle(key);
     expect(service.issues(key)).toMatchObject([{ body: "Original issue", status: "resolved" }]);
     expect(service.messages(key)).toContainEqual(
@@ -2066,4 +2108,56 @@ describe("chat review controls", () => {
     );
     store.close();
   });
+});
+
+it("keeps simultaneous native requests scoped to their chats with Auto on", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  await service.addPr("7");
+  await service.addPr("8");
+  const keys = ["o/r#7", "o/r#8"];
+  await Promise.all(keys.map((key) => service.turns.whenIdle(key)));
+  service.setAutoApprove(true);
+  const cancelled = new AbortController();
+  const callbacks = new Map<string, NonNullable<AgentConversation["onReadApproval"]>>();
+  agent.runTurn = async ({ prKey, threadId, onReadApproval }) => {
+    callbacks.set(prKey, onReadApproval!);
+    return { threadId, text: "Reviewed" };
+  };
+  for (const key of keys) service.sendMessage(key, "Review");
+  await Promise.all(keys.map((key) => service.turns.whenIdle(key)));
+  const ask = (key: string, name: string): Promise<void> =>
+    callbacks.get(key)!(cancelled.signal, ["/external/" + name], "Compare implementation", name);
+  const responses = Promise.allSettled([
+    ask(keys[0], "docs"),
+    ask(keys[0], "tests"),
+    ask(keys[1], "security"),
+  ]);
+  expect(service.snapshot().permissions).toHaveLength(3);
+  const pending = service.snapshot().permissions;
+  expect(pending).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        key: keys[0],
+        conversationId: "native:docs",
+        scope: "turn",
+        readPaths: ["/external/docs"],
+        detail: "Compare implementation",
+      }),
+      expect.objectContaining({ key: keys[0], conversationId: "native:tests", scope: "turn" }),
+      expect.objectContaining({ key: keys[1], conversationId: "native:security", scope: "turn" }),
+    ]),
+  );
+  const last = pending.find(({ key }) => key === keys[1])!;
+  service.decideTool(last.id, true);
+  expect(service.snapshot().permissions).toEqual(pending.filter(({ id }) => id !== last.id));
+  service.stopTracking(keys[0]);
+  expect(await responses).toEqual([
+    expect.objectContaining({ status: "rejected" }),
+    expect.objectContaining({ status: "rejected" }),
+    { status: "fulfilled", value: undefined },
+  ]);
+  await expect(ask(keys[0], "late")).rejects.toThrow();
+  expect(service.snapshot().permissions).toEqual([]);
+  store.close();
 });

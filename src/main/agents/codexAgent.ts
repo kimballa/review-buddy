@@ -1,6 +1,8 @@
 // Codex agent: runs turns on the user's own Codex account, lazily loading the SDK.
 
-import { CodexAppServer, REVIEW_FEATURES } from "./codexAppServer";
+import { realpath } from "node:fs/promises";
+import { CodexAppServer, REVIEW_TOOL_CONFIG } from "./codexAppServer";
+import { reviewPermissions } from "./codexPermissions";
 import type { AgentConfig } from "../config";
 import { errorText, log } from "../log";
 import { CODEX_MISSING_MESSAGE, resolveCodexPath } from "../toolPaths";
@@ -14,10 +16,8 @@ type ThreadOptions = Parameters<CodexInstance["startThread"]>[0];
 /**
  * Agent backed by the local Codex App Server, with the SDK fallback when no CLI is on PATH.
  *
- * Codex commands run without escalation prompts, so the sandbox is the safety boundary: by default it is
- * `read-only` with network off, because PR text may contain prompt injection and the prompt already
- * carries the patch. Writes and network are explicit config opt-ins; a configured `github_token` is
- * passed as `GH_TOKEN` so opted-in `gh` calls can use a read-only token instead of the user's login.
+ * The default sandbox permits reads in the PR checkout. Native permission requests always
+ * go through ReviewBuddy so a grant includes only the reads the user approves.
  */
 export class CodexAgent implements ReviewAgent {
   /** @inheritdoc */
@@ -74,7 +74,7 @@ export class CodexAgent implements ReviewAgent {
     codexPathOverride: string | undefined,
   ): ConstructorParameters<CodexModule["Codex"]>[0] {
     const options: NonNullable<ConstructorParameters<CodexModule["Codex"]>[0]> = {
-      config: { features: REVIEW_FEATURES },
+      config: REVIEW_TOOL_CONFIG,
     };
     if (codexPathOverride) options.codexPathOverride = codexPathOverride;
     if (this.config.githubToken) {
@@ -90,15 +90,16 @@ export class CodexAgent implements ReviewAgent {
   }
 
   private threadOptions(conversation: AgentConversation): ThreadOptions {
+    const settings = conversation.settings ?? this.config;
     const options: NonNullable<ThreadOptions> = {
       workingDirectory: this.runtimeDirectory,
       skipGitRepoCheck: true,
-      sandboxMode: this.config.sandboxMode,
+      sandboxMode: settings.sandboxMode,
       approvalPolicy: "never",
-      networkAccessEnabled: this.config.networkAccess,
+      networkAccessEnabled: settings.networkAccess,
     };
-    const model = conversation.model || this.config.model;
-    const reasoning = conversation.reasoning || this.config.reasoningEffort;
+    const model = conversation.model || settings.model;
+    const reasoning = conversation.reasoning || settings.reasoningEffort;
     if (model) options.model = model;
     if (reasoning)
       options.modelReasoningEffort = reasoning as NonNullable<ThreadOptions>["modelReasoningEffort"];
@@ -126,32 +127,54 @@ export class CodexAgent implements ReviewAgent {
     const resolved = resolveCodexPath(this.codexPath);
     if (!resolved.ok) throw new Error(resolved.error);
     if (resolved.path) {
+      const codexPath = await realpath(resolved.path);
       if (!this.server || this.server.closed) {
         this.server = new CodexAppServer(
-          resolved.path,
+          codexPath,
           this.runtimeDirectory,
-          this.config.networkAccess,
           this.config.githubToken,
           this.packagedRuntime,
         );
       }
-      const model = conversation.model || this.config.model;
-      const effort = conversation.reasoning || this.config.reasoningEffort;
+      const settings = conversation.settings ?? this.config;
+      const model = conversation.model || settings.model;
+      const effort = conversation.reasoning || settings.reasoningEffort;
+      const permissions = await reviewPermissions(
+        settings,
+        this.runtimeDirectory,
+        codexPath,
+        conversation.workingDirectory,
+      );
       const options = {
-        sandbox: this.config.sandboxMode,
-        approvalPolicy: "never",
+        ...permissions.options,
         model: model || undefined,
-        config: effort ? { model_reasoning_effort: effort } : undefined,
+        config: {
+          ...permissions.config,
+          ...(effort && { model_reasoning_effort: effort }),
+        },
       };
+      const checkout = permissions.checkout;
       return this.server.runTurn(
         conversation.threadId,
         options,
-        input,
+        {
+          ...permissions.options,
+          model: model || undefined,
+          effort: effort || undefined,
+        },
+        [
+          input,
+          checkout
+            ? `Use the configured checkout as the shell working directory for this PR: ${checkout}.`
+            : "",
+          settings.sandboxMode !== "danger-full-access"
+            ? "If the review needs other local files, use request_permissions to ask for read access to the specific paths."
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
         outputSchema,
-        (event) => conversation.onNativeReviewer?.(event),
-        conversation.onReasoning,
-        conversation.tools,
-        conversation.signal,
+        conversation,
       );
     }
     if (conversation.tools?.specs.length)
@@ -177,7 +200,7 @@ export class CodexAgent implements ReviewAgent {
 
 function withHistory(conversation: AgentConversation, prompt: string): string {
   const prior: string = conversation.history
-    .filter((message) => message.role !== "system" && message.role !== "reasoning")
+    .filter((message) => message.role !== "system" && message.role !== "reasoning" && message.role !== "tool")
     .map((message) => `--- ${message.role} (${message.createdAt}) ---\n${message.body}`)
     .join("\n\n");
   return prior ? `Conversation so far:\n\n${prior}\n\n=== New turn ===\n\n${prompt}` : prompt;

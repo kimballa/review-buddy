@@ -1,6 +1,7 @@
 // Minimal internal agent interface so the app can run real (Codex) or fake agents interchangeably.
 
 import type { ConversationMessage } from "../../shared/types";
+import type { AgentTurnSettings } from "../config";
 
 /** Conversation context handed to an agent for one turn. */
 export interface AgentConversation {
@@ -11,6 +12,15 @@ export interface AgentConversation {
   /** Full stored backscroll, oldest first, for agents that do not keep their own history. */
   history: ConversationMessage[];
   signal?: AbortSignal;
+  workingDirectory?: string;
+  settings?: AgentTurnSettings;
+  onTool?: (description: string) => void;
+  onReadApproval?: (
+    signal: AbortSignal,
+    paths: string[],
+    reason: string,
+    nativeThreadId?: string,
+  ) => Promise<void>;
   reviewerNames?: string[];
   tools?: { specs: object[]; call: (name: string, args: unknown) => Promise<unknown> };
   onReasoning?: (summary: string) => void;
@@ -36,6 +46,7 @@ export interface NativeReviewerEvent {
   status?: "Running" | "Idle" | "Complete" | "Failed" | "Interrupted" | "Stopped";
   text?: string;
   reasoningSummary?: string;
+  tool?: string;
 }
 
 /** Result of one agent turn. */

@@ -11,12 +11,15 @@ import { setTimeout as delay } from "node:timers/promises";
 import { errorText, log } from "../log";
 import { ReviewThreadResumeError } from "./agent";
 import type { AgentConversation, AgentReply, NativeReviewerEvent } from "./agent";
+import { requestedReads } from "./codexPermissions";
 
 type RecordValue = Record<string, unknown>;
 type Reject = (reason: Error) => void;
 type Route = {
   report: (event: NativeReviewerEvent) => void;
   child: boolean;
+  onReadApproval?: AgentConversation["onReadApproval"];
+  childTurn?: { id: string; ended: boolean };
   name?: string;
   status?: NativeReviewerEvent["status"];
   statusVersion?: number;
@@ -25,7 +28,9 @@ type Turn = {
   tools?: AgentConversation["tools"];
   id?: string;
   cancelled?: boolean;
-  onReasoning?: (summary: string) => void;
+  onReasoning?: AgentConversation["onReasoning"];
+  onTool?: AgentConversation["onTool"];
+  lifecycle: AbortController;
   pendingReasoning: Map<string, string[]>;
   replies: Map<string, string>;
   completed: Map<string, RecordValue>;
@@ -33,10 +38,51 @@ type Turn = {
   reject: Reject;
 };
 
+type PendingReadApproval = {
+  threadId: string;
+  turnId: string;
+  controller: AbortController;
+};
+
 const INTERRUPT_CONFIRMATION_MS = 5_000;
 
 function fields(value: unknown): RecordValue {
   return value && typeof value === "object" ? (value as RecordValue) : {};
+}
+
+/** Names and action types are enough to show progress without retaining command arguments or outputs. */
+function toolDescription(item: RecordValue): string | undefined {
+  switch (item.type) {
+    case "commandExecution": {
+      const actions = Array.isArray(item.commandActions)
+        ? item.commandActions.map((action) => fields(action).type)
+        : [];
+      if (actions.length && actions.every((action) => action === "read")) return "Reading files.";
+      if (actions.length && actions.every((action) => action === "search")) return "Searching files.";
+      if (actions.length && actions.every((action) => action === "listFiles")) return "Listing files.";
+      return "Running a shell command.";
+    }
+    case "fileChange":
+      return "Applying file changes.";
+    case "webSearch":
+      return "Searching the web.";
+    case "imageView":
+      return "Viewing an image.";
+    case "imageGeneration":
+      return "Generating an image.";
+    case "mcpToolCall":
+    case "dynamicToolCall":
+    case "collabAgentToolCall":
+    case "collabToolCall":
+    case "toolCall": {
+      const name = item.tool ?? item.name;
+      return typeof name === "string" && /^[\w.-]{1,120}$/.test(name)
+        ? `Calling ${name}.`
+        : "Calling a tool.";
+    }
+    default:
+      return undefined;
+  }
 }
 
 class AppServerError extends Error {
@@ -69,7 +115,10 @@ const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
 };
 
 // ReviewBuddy launches specialists itself so each launch goes through its limits and approvals.
-export const REVIEW_FEATURES = { multi_agent: false, multi_agent_v2: false };
+export const REVIEW_TOOL_CONFIG = {
+  agents: { enabled: false },
+  features: { multi_agent: false, multi_agent_v2: false },
+} as const;
 
 export class CodexAppServer {
   private readonly child: ChildProcessByStdio<Writable, Readable, null>;
@@ -77,15 +126,16 @@ export class CodexAppServer {
   private projectId: Promise<string | undefined> | undefined;
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: Reject }>();
   private readonly turns = new Map<string, Turn>();
-  private readonly unconfirmedInterrupts = new Map<string, string>();
   private readonly routes = new Map<string, Route>();
+  private readonly approvals = new Map<string | number, PendingReadApproval>();
+  private readonly unconfirmedTurns = new Map<string, string | undefined>();
+  private models?: Promise<RecordValue[]>;
   private nextId = 0;
   closed = false;
 
   constructor(
     path: string,
     private readonly cwd: string,
-    networkAccess: boolean,
     githubToken: string,
     private readonly packagedRuntime: string,
   ) {
@@ -94,9 +144,11 @@ export class CodexAppServer {
       path,
       [
         "app-server",
+        "--enable",
+        "request_permissions_tool",
         "-c",
-        `sandbox_workspace_write.network_access=${networkAccess}`,
-        ...Object.entries(REVIEW_FEATURES).flatMap(([feature, enabled]) => [
+        `agents.enabled=${REVIEW_TOOL_CONFIG.agents.enabled}`,
+        ...Object.entries(REVIEW_TOOL_CONFIG.features).flatMap(([feature, enabled]) => [
           "-c",
           `features.${feature}=${enabled}`,
         ]),
@@ -123,6 +175,29 @@ export class CodexAppServer {
       });
   }
 
+  /** Managed settings can override feature flags, and an enabled v2 flag takes precedence over agents.enabled. */
+  private async verifyNativeAgentsDisabled(): Promise<void> {
+    const error = "Codex could not confirm that native subagents are disabled for ReviewBuddy.";
+    const config = fields(
+      fields(await this.request("config/read", { cwd: this.cwd, includeLayers: false })).config,
+    );
+    if (fields(config.agents).enabled !== false) throw new Error(error);
+
+    const remaining = new Set(Object.keys(REVIEW_TOOL_CONFIG.features));
+    let cursor: string | undefined;
+    do {
+      const page = fields(await this.request("experimentalFeature/list", { cursor, limit: 200 }));
+      if (!Array.isArray(page.data)) throw new Error(error);
+      for (const value of page.data) {
+        const feature = fields(value);
+        if (typeof feature.name === "string" && remaining.delete(feature.name) && feature.enabled !== false)
+          throw new Error(error);
+      }
+      cursor = typeof page.nextCursor === "string" ? page.nextCursor : undefined;
+    } while (remaining.size && cursor);
+    if (remaining.size) throw new Error(error);
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -130,9 +205,11 @@ export class CodexAppServer {
     const error = new Error("Codex App Server disconnected.");
     for (const { reject } of this.pending.values()) reject(error);
     for (const { reject } of this.turns.values()) reject(error);
+    for (const { controller } of this.approvals.values()) controller.abort();
+    this.unconfirmedTurns.clear();
+    this.approvals.clear();
     this.pending.clear();
     this.turns.clear();
-    this.unconfirmedInterrupts.clear();
     for (const [threadId, route] of this.routes) {
       if (route.child && (!route.status || route.status === "Running")) {
         this.reportChild(route, { threadId, status: "Interrupted" });
@@ -144,16 +221,17 @@ export class CodexAppServer {
   async runTurn(
     threadId: string,
     options: RecordValue,
+    turnOptions: RecordValue,
     input: string,
     outputSchema: RecordValue | undefined,
-    report: Route["report"],
-    onReasoning?: Turn["onReasoning"],
-    tools?: AgentConversation["tools"],
-    signal?: AbortSignal,
+    conversation: AgentConversation,
   ): Promise<AgentReply> {
+    const { onNativeReviewer, onReasoning, onTool, onReadApproval, tools, signal } = conversation;
     await this.ready;
     signal?.throwIfAborted();
     if (this.turns.has(threadId)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
+    await this.verifyNativeAgentsDisabled();
+    signal?.throwIfAborted();
     // Start directly in the existing runtime directory, including for read-only turns.
     const params = { ...options, cwd: this.cwd };
     const result = fields(
@@ -169,12 +247,27 @@ export class CodexAppServer {
     const status = fields(thread.status).type;
     if (
       status === "active" ||
-      (this.unconfirmedInterrupts.has(id) && status !== "idle" && status !== "notLoaded")
+      (this.unconfirmedTurns.has(id) && status !== "idle" && status !== "notLoaded")
     ) {
       throw new Error("Codex is still finishing the previous turn. Try again once it is idle.");
     }
-    this.unconfirmedInterrupts.delete(id);
-    this.routes.set(id, { report, child: false });
+    this.unconfirmedTurns.delete(id);
+    const profile = fields(result.activePermissionProfile).id;
+    if (
+      options.permissions &&
+      (typeof profile !== "string" || (!threadId && profile !== options.permissions))
+    )
+      throw new Error(
+        "Update the Codex CLI to a version that supports ReviewBuddy’s filesystem permissions.",
+      );
+    // A native permission grant must never skip the client-side read filter.
+    if (options.approvalsReviewer && result.approvalsReviewer !== options.approvalsReviewer)
+      throw new Error("Codex did not apply the requested approval reviewer.");
+    const defaults = threadId ? await this.generationDefaults(turnOptions) : {};
+    signal?.throwIfAborted();
+    if (this.turns.has(id)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
+    this.routes.set(id, { report: (event) => onNativeReviewer?.(event), onReadApproval, child: false });
+    const lifecycle = new AbortController();
     const final = new Promise<string>((resolve, reject) => {
       this.turns.set(id, {
         replies: new Map(),
@@ -183,19 +276,23 @@ export class CodexAppServer {
         resolve,
         reject,
         onReasoning,
+        onTool,
+        lifecycle,
         tools,
       });
     });
     let confirmation: ReturnType<typeof setTimeout> | undefined;
     const interrupt = (): void => {
       const turn = this.turns.get(id);
-      if (!turn?.id || turn.cancelled) return;
+      if (!turn) return;
+      turn.lifecycle.abort();
+      if (!turn.id || turn.cancelled) return;
       turn.cancelled = true;
       if (turn.completed.has(turn.id)) {
         this.finish(turn);
         return;
       }
-      this.unconfirmedInterrupts.set(id, turn.id);
+      this.unconfirmedTurns.set(id, turn.id);
       // An interrupt acknowledgment is not a terminal event. Keep the turn reserved while waiting.
       confirmation = setTimeout(() => {
         turn.reject(new Error("Review turn cancelled before Codex confirmed it ended."));
@@ -204,24 +301,35 @@ export class CodexAppServer {
     };
     signal?.addEventListener("abort", interrupt, { once: true });
     const start = this.request("turn/start", {
+      ...turnOptions,
+      ...defaults,
       threadId: id,
       input: [{ type: "text", text: input, text_elements: [] }],
       outputSchema,
-    }).then((result) => {
-      const turnId = fields(fields(result).turn).id;
-      if (typeof turnId !== "string") throw new Error("Codex App Server did not return a turn ID.");
-      const turn = this.turns.get(id);
-      if (turn) {
-        turn.id = turnId;
-        if (signal?.aborted) {
-          interrupt();
-          return;
+    })
+      .then((result) => {
+        const turnId = fields(fields(result).turn).id;
+        if (typeof turnId !== "string") throw new Error("Codex App Server did not return a turn ID.");
+        const turn = this.turns.get(id);
+        if (turn) {
+          if (turn.id && turn.id !== turnId)
+            throw new Error("Codex App Server returned a different turn ID.");
+          turn.id = turnId;
+          if (signal?.aborted) {
+            interrupt();
+            return;
+          }
+          for (const summary of turn.pendingReasoning.get(turnId) ?? []) turn.onReasoning?.(summary);
+          turn.pendingReasoning.clear();
+          this.finish(turn);
         }
-        for (const summary of turn.pendingReasoning.get(turnId) ?? []) turn.onReasoning?.(summary);
-        turn.pendingReasoning.clear();
-        this.finish(turn);
-      }
-    });
+      })
+      .catch((error: unknown) => {
+        // A transport error leaves the start outcome unknown. Require a confirmed idle thread before retrying.
+        if (!(error instanceof AppServerError) && !this.closed)
+          this.unconfirmedTurns.set(id, this.turns.get(id)?.id);
+        throw error;
+      });
     try {
       const [, text] = await Promise.all([start, final]);
       if (signal?.aborted) throw new Error("Review turn cancelled.");
@@ -229,6 +337,7 @@ export class CodexAppServer {
     } finally {
       clearTimeout(confirmation);
       signal?.removeEventListener("abort", interrupt);
+      lifecycle.abort();
       this.turns.delete(id);
     }
   }
@@ -250,6 +359,29 @@ export class CodexAppServer {
       }
       throw error;
     }
+  }
+
+  /** A blank field restores the CLI default instead of inheriting a loaded turn's override. */
+  private async generationDefaults({ model, effort }: RecordValue): Promise<RecordValue> {
+    if (model && effort) return {};
+    const config = fields(fields(await this.request("config/read", { cwd: this.cwd })).config);
+    let defaultModel = model || config.model;
+    let defaultEffort = effort || config.model_reasoning_effort;
+    if (!defaultModel || !defaultEffort) {
+      this.models ??= this.request("model/list", { includeHidden: true, limit: 100 })
+        .then((result) => {
+          const { data } = fields(result);
+          return Array.isArray(data) ? data.map(fields) : [];
+        })
+        .catch((error: unknown) => {
+          this.models = undefined;
+          throw error;
+        });
+      const models = await this.models;
+      defaultModel ||= models.find(({ isDefault }) => isDefault === true)?.model;
+      defaultEffort ||= models.find((entry) => entry.model === defaultModel)?.defaultReasoningEffort;
+    }
+    return { model: defaultModel || undefined, effort: defaultEffort || undefined };
   }
 
   private async startThread(params: RecordValue): Promise<unknown> {
@@ -402,6 +534,53 @@ export class CodexAppServer {
     if (!this.closed) this.write({ id, result: { success, contentItems: [{ type: "inputText", text }] } });
   }
 
+  private async readApproval(id: string | number, params: RecordValue): Promise<void> {
+    const { threadId, turnId } = params;
+    const { paths, fileSystem } = requestedReads(params.permissions);
+    if (typeof threadId !== "string" || typeof turnId !== "string" || !paths.length) {
+      this.write({ id, result: { permissions: {}, scope: "turn" } });
+      return;
+    }
+    const route = this.routes.get(threadId);
+    const turn = this.turns.get(threadId);
+    let granted = {};
+    if (route?.child && !route.childTurn && route.status === "Running") {
+      // The subscription may attach after the child's turn/started notification. A server request
+      // on that live child identifies its turn without consulting any parent turn.
+      route.childTurn = { id: turnId, ended: false };
+    }
+    const active = route?.child
+      ? route.childTurn?.id === turnId && !route.childTurn.ended
+      : turn?.id === turnId && !turn.completed.has(turnId) && !turn.lifecycle.signal.aborted;
+    if (route?.onReadApproval && active) {
+      const controller = new AbortController();
+      this.approvals.set(id, { threadId, turnId, controller });
+      const signal =
+        route.child || !turn
+          ? controller.signal
+          : AbortSignal.any([controller.signal, turn.lifecycle.signal]);
+      const reason = typeof params.reason === "string" ? params.reason.trim() : "";
+      this.reportTool(route, threadId, "Requested filesystem read access.");
+      try {
+        await route.onReadApproval(signal, paths, reason, route.child ? threadId : undefined);
+        signal.throwIfAborted();
+        granted = { fileSystem };
+      } catch {
+        // An empty grant declines the request without granting write or network access.
+      } finally {
+        this.approvals.delete(id);
+      }
+      if (controller.signal.aborted) return;
+    }
+    if (!this.closed) this.write({ id, result: { permissions: granted, scope: "turn" } });
+  }
+
+  private cancelReadApprovals(threadId: string, turnId: string): void {
+    for (const request of this.approvals.values()) {
+      if (request.threadId === threadId && request.turnId === turnId) request.controller.abort();
+    }
+  }
+
   private receive(line: string): void {
     if (this.closed) return;
     let message: RecordValue;
@@ -416,7 +595,11 @@ export class CodexAppServer {
           void this.toolCall(message.id, fields(message.params));
           return;
         }
-        // Sandbox escalation and other interactive requests stay disabled.
+        if (message.method === "item/permissions/requestApproval") {
+          void this.readApproval(message.id, fields(message.params));
+          return;
+        }
+        // Command escalation and other interactive requests stay disabled.
         this.write({
           id: message.id,
           error: { code: -32601, message: "ReviewBuddy does not handle interactive requests." },
@@ -448,7 +631,7 @@ export class CodexAppServer {
     if (previous && !previous.child) return;
     const label = typeof name === "string" && name ? name : previous?.name;
     const nameChanged = label !== previous?.name;
-    const route = previous ?? { report: parent.report, child: true };
+    const route = previous ?? { report: parent.report, onReadApproval: parent.onReadApproval, child: true };
     route.name = label;
     this.routes.set(id, route);
     if (!previous || nameChanged || NATIVE_STATUS[String(status)] || typeof text === "string") {
@@ -509,7 +692,20 @@ export class CodexAppServer {
     this.childAgent(parent, thread.id, reconcile ? status : undefined, name);
   }
 
+  private reportTool(route: Route, threadId: string, description: string): void {
+    if (route.child) route.report({ threadId, tool: description });
+    else this.turns.get(threadId)?.onTool?.(description);
+  }
+
   private notification(method: string, params: RecordValue): void {
+    if (method === "serverRequest/resolved") {
+      const id = params.requestId;
+      if (typeof id === "number" || typeof id === "string") {
+        const request = this.approvals.get(id);
+        if (request && request.threadId === params.threadId) request.controller.abort();
+      }
+      return;
+    }
     if (method === "thread/started") {
       this.childThread(fields(params.thread));
       return;
@@ -520,6 +716,15 @@ export class CodexAppServer {
     if (!route) return;
     const turn = this.turns.get(id);
     const item = fields(params.item);
+    if (route.child || (turn && (!turn.id || params.turnId === turn.id))) {
+      const description =
+        method === "item/autoApprovalReview/started"
+          ? "Codex is reviewing a permission request."
+          : method === "item/started"
+            ? toolDescription(item)
+            : undefined;
+      if (description) this.reportTool(route, id, description);
+    }
     if ((method === "item/started" || method === "item/completed") && item.type === "collabAgentToolCall") {
       const states = fields(item.agentsStates);
       const ids: unknown[] = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : [];
@@ -574,11 +779,24 @@ export class CodexAppServer {
       }
       if (route.child && item.phase !== "commentary") route.report({ threadId: id, text: item.text });
     }
-    if (method === "turn/started" && route.child) {
-      this.reportChild(route, { threadId: id, status: "Running" });
+    if (method === "turn/started") {
+      const turnId = fields(params.turn).id;
+      if (typeof turnId !== "string") return;
+      if (route.child) {
+        if (route.childTurn && route.childTurn.id !== turnId)
+          this.cancelReadApprovals(id, route.childTurn.id);
+        route.childTurn = { id: turnId, ended: false };
+        this.reportChild(route, { threadId: id, status: "Running" });
+      } else if (turn) {
+        turn.id ??= turnId;
+      }
     }
     if (method === "thread/status/changed" && route.child) {
       const status = fields(params.status).type;
+      if ((status === "idle" || status === "systemError") && route.childTurn) {
+        route.childTurn.ended = true;
+        this.cancelReadApprovals(id, route.childTurn.id);
+      }
       if (status === "active" || status === "systemError") {
         this.reportChild(route, { threadId: id, status: status === "active" ? "Running" : "Failed" });
       } else if (status === "idle" && (!route.status || route.status === "Running")) {
@@ -587,15 +805,16 @@ export class CodexAppServer {
     }
     if (method === "turn/completed") {
       const completed = fields(params.turn);
-      if (typeof completed.id === "string" && this.unconfirmedInterrupts.get(id) === completed.id) {
-        this.unconfirmedInterrupts.delete(id);
-      }
+      if (typeof completed.id !== "string") return;
+      this.cancelReadApprovals(id, completed.id);
+      if (this.unconfirmedTurns.get(id) === completed.id) this.unconfirmedTurns.delete(id);
       const succeeded = completed.status === "completed";
-      if (turn && typeof completed.id === "string" && (!turn.id || completed.id === turn.id)) {
+      if (turn && (!turn.id || completed.id === turn.id)) {
         turn.completed.set(completed.id, completed);
         this.finish(turn);
       }
-      if (route.child) {
+      if (route.child && (!route.childTurn || route.childTurn.id === completed.id)) {
+        route.childTurn = { id: completed.id, ended: true };
         this.reportChild(route, {
           threadId: id,
           status: succeeded ? "Complete" : completed.status === "interrupted" ? "Interrupted" : "Failed",

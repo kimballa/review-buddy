@@ -42,6 +42,12 @@ export interface AgentConfig {
   githubToken: string;
 }
 
+/** Saved settings that can be applied independently to each agent turn. */
+export type AgentTurnSettings = Pick<
+  AgentConfig,
+  "model" | "reasoningEffort" | "sandboxMode" | "networkAccess"
+>;
+
 /** Window layout from the `[window]` table, kept together because the queue width is relative to the window. */
 export interface WindowConfig {
   /** Saved queue column width in CSS pixels; the window clamps it further when drawn. */

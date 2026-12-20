@@ -18,6 +18,7 @@ export interface PrRowProps {
   selected: boolean;
   /** Agent activity for this PR, if any. */
   activity: AgentActivity | undefined;
+  needsApproval: boolean;
   /** Whether this row is being dragged. */
   dragging: boolean;
   /** Selects the row. */
@@ -48,6 +49,7 @@ export function PrRow(props: PrRowProps): ReactElement {
   const label = `${pr.repo.split("/")[1]}#${pr.number}`;
   const classes: string[] = ["row"];
   if (props.selected) classes.push("selected");
+  if (props.needsApproval && !props.selected) classes.push("needs-approval");
   if (props.dragging) classes.push("dragging");
   const agentLabel: string | undefined = activity?.running
     ? "agent…"
@@ -120,5 +122,9 @@ export function PrRow(props: PrRowProps): ReactElement {
       </span>
     </div>
   );
-  return <Tooltip content={`${label}: ${pr.title}`}>{row}</Tooltip>;
+  return (
+    <Tooltip content={`${label}: ${pr.title}${props.needsApproval ? " · Agent approval needed" : ""}`}>
+      {row}
+    </Tooltip>
+  );
 }

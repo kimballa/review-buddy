@@ -12,10 +12,10 @@ import type {
   SaveResult,
   SectionId,
   ThemePreference,
+  ToolPermission,
 } from "../../shared/types";
 import { AddPrDialog } from "./components/AddPrDialog";
 import { ConfigDialog } from "./components/ConfigDialog";
-import { PermissionDialog } from "./components/Issues";
 import { ConversationPane } from "./components/ConversationPane";
 import { GhAuthBanner } from "./components/GhAuthBanner";
 import { PaneDivider } from "./components/PaneDivider";
@@ -95,6 +95,7 @@ export function App(): ReactElement {
   const [snapshot, setSnapshot] = useState<AppSnapshot | undefined>(undefined);
   const [autoApprove, setOptimisticAutoApprove] = useOptimistic(snapshot?.autoApprove ?? false);
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
+  const [approvalChat, setApprovalChat] = useState<{ key: string; conversationId: string }>();
   const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [], issues: [] });
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
   const [repoFilter, setRepoFilter] = useState<string>("all");
@@ -130,7 +131,9 @@ export function App(): ReactElement {
       (stateFilter === "all" || pr.state === stateFilter) &&
       (repoFilter === "all" || pr.repo === repoFilter),
   );
-  const selected = visible.find((pr) => pr.key === selectedKey);
+  const selected =
+    visible.find((pr) => pr.key === selectedKey) ??
+    (approvalChat?.key === selectedKey ? snapshot?.prs.find((pr) => pr.key === selectedKey) : undefined);
   const effectiveKey = selected?.key;
   const selectedRef = useRef<string | undefined>(undefined);
 
@@ -187,7 +190,22 @@ export function App(): ReactElement {
     return sizes;
   }, [snapshot]);
 
-  if (!snapshot) return <div className="app" />;
+  const approvalAnnouncements = (
+    <div className="approval-announcements" role="status" aria-atomic="false" aria-relevant="additions">
+      {snapshot?.permissions.map(({ id, key, tool }) => (
+        <div key={id}>
+          Approval needed for {key}. {tool}.
+        </div>
+      ))}
+    </div>
+  );
+  if (!snapshot) return <div className="app">{approvalAnnouncements}</div>;
+  const approvalPrs = new Map<string, ToolPermission[]>();
+  for (const request of snapshot.permissions) {
+    const requests = approvalPrs.get(request.key);
+    if (requests) requests.push(request);
+    else approvalPrs.set(request.key, [request]);
+  }
   // Undefined until the selected PR's conversation has loaded.
   const messages: ConversationMessage[] | undefined =
     conversation.key === effectiveKey ? conversation.messages : undefined;
@@ -195,6 +213,11 @@ export function App(): ReactElement {
   const proposalBadge = proposalCount > 0 ? <span className="badge-count">{proposalCount}</span> : null;
   const agentName: string = "ReviewBuddy";
   const listWidth: number = clampListWidth(pendingListWidth ?? snapshot.config.listWidth, windowWidth);
+
+  function selectPr(key: string): void {
+    setApprovalChat(undefined);
+    setSelectedKey(key);
+  }
 
   function commitListWidth(width: number): void {
     const clamped: number = clampListWidth(width, windowWidth);
@@ -221,6 +244,7 @@ export function App(): ReactElement {
 
   return (
     <div className="app" data-cursor={snapshot.config.cursor}>
+      {approvalAnnouncements}
       <header className="topbar">
         <span className="logo">
           Review<span className="slash">{"//"}</span>Buddy
@@ -271,7 +295,29 @@ export function App(): ReactElement {
           show done
         </label>
         <span className="spacer" />
-        <Tooltip content="Allow ReviewBuddy issue changes and reviewer launches up to the soft limit. Specialist issue writes and edits to user findings beyond status still require approval.">
+        {approvalPrs.size > 0 && (
+          <>
+            <button type="button" className="btn approval-menu-button" popoverTarget="approvals">
+              Approvals <span className="badge-count">{snapshot.permissions.length}</span>
+            </button>
+            <div id="approvals" className="popup" popover="auto">
+              {[...approvalPrs].map(([key, requests]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={(event) => {
+                    event.currentTarget.parentElement?.hidePopover();
+                    setApprovalChat({ key, conversationId: requests[0].conversationId });
+                    setSelectedKey(key);
+                  }}
+                >
+                  {key} · {requests.length} pending
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        <Tooltip content="Auto-approve routine issue changes and reviewer launches up to the soft limit. Additional file reads, specialist writes, and edits to user findings beyond status require approval.">
           <label className="auto-mode">
             <input
               type="checkbox"
@@ -359,8 +405,9 @@ export function App(): ReactElement {
           sectionSizes={sectionSizes}
           selectedKey={effectiveKey}
           activity={snapshot.activity}
+          needsApproval={new Set(approvalPrs.keys())}
           showDone={showDone}
-          onSelect={setSelectedKey}
+          onSelect={selectPr}
           onMove={(key, section, index) => void window.reviewBuddy.movePr(key, section, index)}
         />
         <PaneDivider
@@ -378,9 +425,11 @@ export function App(): ReactElement {
             issues={conversation.key === selected.key ? conversation.issues : []}
             attachment={attachments[selected.key]}
             attach={(issue) => setAttachments((current) => ({ ...current, [selected.key]: issue }))}
-            onClose={() => setSelectedKey("")}
+            onClose={() => selectPr("")}
+            approvalChat={approvalChat}
             messages={messages}
             activity={snapshot.activity[selected.key]}
+            permissions={snapshot.permissions.filter(({ key }) => key === selected.key)}
             agentName={agentName}
             reducedMotion={reducedMotion}
             draft={drafts[selected.key] ?? ""}
@@ -397,7 +446,6 @@ export function App(): ReactElement {
           />
         )}
       </div>
-      {snapshot.permission && <PermissionDialog key={snapshot.permission.id} request={snapshot.permission} />}
       {[...commentEditors].map(([key, body]) => (
         <PostCommentDialog
           key={key}

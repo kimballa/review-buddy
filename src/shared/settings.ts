@@ -14,6 +14,12 @@ export function isPollInterval(value: unknown): value is number {
 
 export type AgentSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
+export const SANDBOX_LABELS: Record<AgentSandboxMode, string> = {
+  "read-only": "Read-only",
+  "workspace-write": "Sandbox write",
+  "danger-full-access": "Full access",
+};
+
 export interface SettingsFields {
   cursor: CursorPreference;
   theme: ThemePreference;

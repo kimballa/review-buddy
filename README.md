@@ -105,10 +105,12 @@ If ReviewBuddy cannot find `codex`, each agent turn fails with a note in the con
 so; install it or set `[tools] codex_path` (find it with `which codex`) and restart ReviewBuddy.
 
 **Prompt-injection risk:** the agent reads PR descriptions, comments, and patches written by other
-people, and text in them can try to instruct it. Codex commands run without escalation prompts. The Auto switch
-only affects ReviewBuddy tools and leaves the Codex sandbox unchanged. By default the agent is `read-only` with network off. ReviewBuddy fetches
-patches with `gh` itself and puts them in the prompt, so this costs little. A prompt-injected diff
-therefore cannot make the agent run your authenticated `gh` to post to GitHub.
+people, and text in them can try to instruct it. By default the sandbox permits local reads in the
+configured checkout and ReviewBuddy runtime, with network access off. ReviewBuddy puts the PR patch
+in the prompt. In-sandbox reads and searches run without prompting. Requests for additional
+filesystem reads always go to the user in the requesting chat. Auto applies immediately to new
+ReviewBuddy actions, such as filing issues and launching reviewers within the configured soft
+limit. Explicit `danger-full-access` disables the Codex sandbox.
 
 To let the agent query GitHub itself, opt in with `sandbox_mode = "workspace-write"` and
 `network_access = true`. Also set `github_token` to a **read-only fine-grained token**, so the
@@ -131,8 +133,8 @@ chat, including a one-off review without configuring it first.
 
 Under **Edit config → Agent**, set the limits for specialist launches managed by ReviewBuddy. The soft limit (default 3)
 controls automatic first-look launches and how many chat launches Auto permits before asking.
-The hard limit (default 8) rejects additional launches. ReviewBuddy disables Codex's native child tools
-so specialist launches go through these controls.
+The hard limit (default 8) rejects additional launches. Before starting reviews, ReviewBuddy checks
+that Codex's native child tools are disabled so specialists go through these controls.
 
 Specialists in a turn share one patch. When a newer revision arrives, ReviewBuddy gives them
 60 seconds to finish and allows another 30 seconds for the main agent to wrap up. If chat triage

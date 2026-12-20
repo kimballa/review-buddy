@@ -6,12 +6,13 @@ import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
 import { SECTION_TITLES, reviewerConversationId } from "../../../shared/types";
-import type { AgentActivity, ConversationMessage, TrackedPr } from "../../../shared/types";
+import type { AgentActivity, ConversationMessage, ToolPermission, TrackedPr } from "../../../shared/types";
 import { ciIndicator } from "../../../shared/ciStatus";
 import { resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
 import { issueDiscussion, parseIssueDiscussion, type DiscussedIssue } from "../../../shared/issueDiscussion";
 import { composerKeyAction } from "../../../shared/composerKeys";
 import type { ComposerKeyAction } from "../../../shared/composerKeys";
+import { PermissionCard } from "./PermissionCard";
 import { Issues } from "./Issues";
 import type { Issue } from "../../../shared/types";
 import { CiIndicator } from "./CiIndicator";
@@ -40,6 +41,8 @@ export interface ConversationPaneProps {
   messages: ConversationMessage[] | undefined;
   /** Agent activity for the PR, if any. */
   activity: AgentActivity | undefined;
+  permissions: ToolPermission[];
+  approvalChat?: { conversationId: string };
   /** Agent display name. */
   agentName: string;
   /** When true, new messages appear without animating in. */
@@ -48,6 +51,10 @@ export interface ConversationPaneProps {
   draft: string;
   setDraft: (draft: string) => void;
   onPostQuestions: (body: string) => void;
+}
+
+function ApprovalDot(): ReactElement {
+  return <i className="approval-dot" role="img" aria-label="Approval needed" />;
 }
 
 function timeOf(iso: string): string {
@@ -78,13 +85,15 @@ function MessageView({
 }): ReactElement {
   const { launch } = message;
   const [expanded, setExpanded] = useState(false);
-  if (message.role === "activity") {
+  if (message.role === "activity" || message.role === "tool") {
     return (
       <>
         <div className="msg activity">
           <span className="prompt">›</span>
           <span className="time">{timeOf(message.createdAt)}</span>
-          {launch ? (
+          {message.role === "tool" ? (
+            <span>{message.body}</span>
+          ) : launch ? (
             <span>
               Launching{" "}
               <a
@@ -204,14 +213,25 @@ export function ConversationPane({
   onClose,
   messages: allMessages,
   activity,
+  permissions,
+  approvalChat,
   agentName,
   reducedMotion,
   draft,
   setDraft,
   onPostQuestions,
 }: ConversationPaneProps): ReactElement {
-  const [choice, setChoice] = useState("");
-  const [tabs, setTabs] = useState<string[]>([]);
+  const requestedChat = approvalChat?.conversationId ?? "";
+  const [choice, setChoice] = useState(requestedChat);
+  const [tabs, setTabs] = useState<string[]>(requestedChat ? [requestedChat] : []);
+  const [lastApprovalChat, setLastApprovalChat] = useState(approvalChat);
+  if (lastApprovalChat !== approvalChat) {
+    setLastApprovalChat(approvalChat);
+    if (approvalChat) {
+      setChoice(requestedChat);
+      if (requestedChat && !tabs.includes(requestedChat)) setTabs([...tabs, requestedChat]);
+    }
+  }
   const showIssues = choice === "issues";
   const open = issues.filter((i) => i.status === "open").length;
   const reviewers = new Map<string, string>();
@@ -222,7 +242,10 @@ export function ConversationPane({
     reviewers.set(id, reviewer);
     if (nativeThreadId && role === "activity") nativeStatuses.set(id, body);
   }
+  const needsApproval = new Set(permissions.map(({ conversationId }) => conversationId));
+  const visibleTabs = [...new Set([...tabs, ...needsApproval])].filter((id) => reviewers.has(id));
   const reviewerId = reviewers.has(choice) ? choice : "";
+  const chatPermissions = permissions.filter(({ conversationId }) => conversationId === reviewerId);
   const reviewer = reviewers.get(reviewerId) ?? "";
   const messages = allMessages?.filter(
     (message) =>
@@ -342,7 +365,7 @@ export function ConversationPane({
     if (
       !(target instanceof HTMLElement) ||
       target.isContentEditable ||
-      target.closest("input, textarea, select")
+      target.closest("input, textarea, select, .chat-permissions")
     )
       return;
     if (event.key === " " && (threadRef.current?.contains(target) || target.closest("button, summary, a")))
@@ -466,30 +489,30 @@ export function ConversationPane({
       </header>
       <nav className="review-tabs" aria-label="Review tabs">
         <button aria-pressed={!reviewerId && !showIssues} onClick={() => select("")}>
-          Agent
+          Agent{needsApproval.has("") && <ApprovalDot />}
         </button>
         <button aria-pressed={showIssues} onClick={() => select("issues")}>
           Issues{open > 0 && " · " + open}
         </button>
-        {tabs.map(
-          (id) =>
-            reviewers.has(id) && (
-              <span key={id}>
-                <button aria-pressed={reviewerId === id} onClick={() => select(id)}>
-                  {reviewers.get(id)}
-                </button>
-                <button
-                  aria-label={"Close " + reviewers.get(id)}
-                  onClick={() => {
-                    setTabs(tabs.filter((t) => t !== id));
-                    if (reviewerId === id) select("");
-                  }}
-                >
-                  ×
-                </button>
-              </span>
-            ),
-        )}
+        {visibleTabs.map((id) => (
+          <span key={id}>
+            <button aria-pressed={reviewerId === id} onClick={() => select(id)}>
+              {reviewers.get(id)}
+              {needsApproval.has(id) && <ApprovalDot />}
+            </button>
+            {tabs.includes(id) && !needsApproval.has(id) && (
+              <button
+                aria-label={"Close " + reviewers.get(id)}
+                onClick={() => {
+                  setTabs(tabs.filter((t) => t !== id));
+                  if (reviewerId === id) select("");
+                }}
+              >
+                ×
+              </button>
+            )}
+          </span>
+        ))}
       </nav>
       {showIssues ? (
         <Issues
@@ -565,6 +588,13 @@ export function ConversationPane({
             )}
           </div>
           <div>
+            {chatPermissions.length > 0 && (
+              <div className="chat-permissions" aria-label="Pending agent approvals">
+                {chatPermissions.map((request) => (
+                  <PermissionCard key={request.id} request={request} />
+                ))}
+              </div>
+            )}
             {attachment && !reviewer && (
               <div className="issue-attachment">
                 <span>
