@@ -89,6 +89,7 @@ export interface ReviewAgent {
   close?(): void;
   setThreadArchived?(threadId: string, archived: boolean): Promise<void>;
   listSkills?(refresh: boolean): Promise<Map<string, string | null>>;
+  summarizeChat?(message: string, signal: AbortSignal): Promise<string>;
   /**
    * Runs one turn.
    *

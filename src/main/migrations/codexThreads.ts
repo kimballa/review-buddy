@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { RunnableMigration } from "umzug";
 
 export const codexThreads: RunnableMigration<DatabaseSync> = {
-  name: "019-codex-threads",
+  name: "020-codex-threads",
   async up({ context: db }) {
     db.exec(`
       CREATE TABLE codex_threads (

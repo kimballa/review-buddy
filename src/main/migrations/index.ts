@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { Umzug } from "umzug";
 import { chatDone } from "./chatDone";
 import { chatReviews } from "./chatReviews";
+import { chatTitles } from "./chatTitles";
 import { codexThreads } from "./codexThreads";
 import { configProposalTool } from "./configProposalTool";
 import { conversations } from "./conversations";
@@ -39,6 +40,7 @@ const migrations = [
   reviewUpdate,
   conversations,
   reviewerRuns,
+  chatTitles,
   chatDone,
   codexThreads,
 ];

@@ -259,15 +259,31 @@ export class Store {
   listChats(): Chat[] {
     return this.db
       .prepare(
-        `SELECT key, done, (SELECT substr(body,1,60) FROM messages WHERE pr_key=chats.key AND role='user' ORDER BY id LIMIT 1) AS title FROM chats ORDER BY rowid DESC`,
+        `SELECT key, done, coalesce(title, (SELECT substr(body,1,60) FROM messages WHERE pr_key=chats.key AND role='user' ORDER BY id LIMIT 1)) AS title
+         FROM chats ORDER BY rowid DESC`,
       )
       .all()
       .map(({ key, title, done }) => ({
         detached: true,
         key: String(key),
-        title: String(title ?? "New conversation"),
+        title: String(title ?? "New conversation").split(/[\r\n]/, 1)[0],
         done: Boolean(done),
       }));
+  }
+
+  firstAcceptedChatMessage(key: string): { id: number; body: string } | undefined {
+    const message = this.db
+      .prepare(
+        "SELECT id, body FROM messages WHERE pr_key=? AND role='user' AND chat_pending=? ORDER BY id LIMIT 1",
+      )
+      .get(key, CHAT_DELIVERY.accepted);
+    return message && { id: Number(message.id), body: String(message.body) };
+  }
+
+  setChatTitle(key: string, title: string): boolean {
+    return (
+      this.db.prepare("UPDATE chats SET title=? WHERE key=? AND title IS NULL").run(title, key).changes > 0
+    );
   }
 
   hasChat(key: string): boolean {
