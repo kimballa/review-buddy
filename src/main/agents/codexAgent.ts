@@ -125,6 +125,15 @@ export class CodexAgent implements ReviewAgent {
     return this.appServer(await realpath(resolved.path)).listSkills(refresh);
   }
 
+  async summarizeChat(message: string, signal: AbortSignal): Promise<string> {
+    const resolved = resolveCodexPath(this.codexPath);
+    if (!resolved.ok) throw new Error(resolved.error);
+    if (!resolved.path) throw new Error(CODEX_MISSING_MESSAGE);
+    const codexPath = await realpath(resolved.path);
+    signal.throwIfAborted();
+    return this.appServer(codexPath).summarizeChat(message, signal);
+  }
+
   close(): void {
     this.server?.close();
   }

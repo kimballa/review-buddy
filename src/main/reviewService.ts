@@ -153,6 +153,7 @@ export class ReviewService {
   private readonly settingsDrafts = new Map<number, { revision: string; config: AppConfig }>();
   private savingSettings = false;
   private readonly queue: TurnQueue;
+  private readonly chatTitles = new AbortController();
   private readonly waves = new Map<string, ReviewWave>();
   private nextTurnId = 0;
   private readonly runningReviewers = new Map<string, Set<string>>();
@@ -767,6 +768,20 @@ export class ReviewService {
     return enabled;
   }
 
+  private async summarizeChat(key: string, body: string): Promise<void> {
+    const { agent, store, onChange } = this.deps;
+    const signal = AbortSignal.any([this.chatTitles.signal, AbortSignal.timeout(30_000)]);
+    try {
+      const summary = await agent.summarizeChat?.(body, signal);
+      if (signal.aborted || !summary) return;
+      const title = summary.trim();
+      if (title && !/[\r\n]/.test(title) && Array.from(title).length <= 60 && store.setChatTitle(key, title))
+        onChange(key);
+    } catch {
+      if (!this.chatTitles.signal.aborted) log.warn("agent", "Could not summarize the chat title.");
+    }
+  }
+
   newChat(): string {
     const key = "chat:" + randomUUID();
     this.deps.store.createChat(key);
@@ -1206,6 +1221,7 @@ export class ReviewService {
 
   /** Stops polling and releases the Codex App Server connection. */
   close(): void {
+    this.chatTitles.abort();
     this.stopPolling();
     for (const wave of this.waves.values()) wave.parent.abort();
     for (const tracking of this.trackingLifetimes.values()) tracking.abort();
@@ -1482,6 +1498,10 @@ export class ReviewService {
           if (wave.stoppedTracking || wave.chatDelivery === "accepted") return;
           store.setChatDelivery(key, chatIds, delivery);
           wave.chatDelivery = delivery;
+          if (delivery === "accepted" && !pr && this.deps.agent.summarizeChat) {
+            const opener = store.firstAcceptedChatMessage(key);
+            if (opener && chatIds.includes(opener.id)) void this.summarizeChat(key, opener.body);
+          }
         }
       : undefined;
     try {

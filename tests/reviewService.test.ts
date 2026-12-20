@@ -166,7 +166,7 @@ async function stubGh(args: string[], input?: string): Promise<string> {
   return patchText;
 }
 
-function makeService(store: Store): ReviewService {
+function makeService(store: Store, reviewAgent: ReviewAgent = agent): ReviewService {
   seedPrompts(dir);
   const configFile = new ConfigFile(join(dir, "config.toml"));
   return new ReviewService({
@@ -174,7 +174,7 @@ function makeService(store: Store): ReviewService {
     skillRoots: [join(dir, "skills")],
     store,
     github: new GhCliClient(stubGh),
-    agent,
+    agent: reviewAgent,
     configFile,
     config: configFile.load(),
     databasePath: ":memory:",
@@ -2997,6 +2997,85 @@ it("starts detached chats on user input, resumes the thread and requires approva
   expect(denied).toContain("denied");
   expect(store.pendingChatMessages()).toEqual([]);
   store.close();
+});
+
+it("updates a new chat's title once after the main conversation has already proceeded", async () => {
+  const path = join(dir, "title.sqlite");
+  const store = await Store.open(path);
+  let finishTitle!: (title: string) => void;
+  const title = new Promise<string>((resolve) => {
+    finishTitle = resolve;
+  });
+  let finishMainTurn!: () => void;
+  const mainTurn = new Promise<void>((resolve) => {
+    finishMainTurn = resolve;
+  });
+  const runTurn = agent.runTurn.bind(agent);
+  vi.spyOn(agent, "runTurn").mockImplementationOnce(async (context, prompt) => {
+    context.onChatDelivery?.("accepted");
+    await mainTurn;
+    return runTurn(context, prompt);
+  });
+  const summarizeChat = vi.fn(() => title);
+  const service = makeService(store, Object.assign(agent, { summarizeChat }));
+  const key = service.newChat();
+  const opener = "Could you take a look?\nI need help assessing a migration.";
+  expect(summarizeChat).not.toHaveBeenCalled();
+  try {
+    service.sendMessage(key, opener);
+    expect(service.snapshot().chats[0].title).toBe("Could you take a look?");
+    await vi.waitFor(() =>
+      expect(summarizeChat).toHaveBeenCalledExactlyOnceWith(opener, expect.any(AbortSignal)),
+    );
+    expect(agentMessages(store, key)).toBe(0);
+    finishMainTurn();
+    await service.turns.whenIdle(key);
+    const mainThread = store.getAgentThreadId(key);
+    expect(mainThread).toBeTruthy();
+    service.sendMessage(key, "The table has 30 million rows.");
+    await service.turns.whenIdle(key);
+    expect(agentMessages(store, key)).toBe(2);
+    expect(summarizeChat).toHaveBeenCalledExactlyOnceWith(opener, expect.any(AbortSignal));
+    finishTitle("Assessing migration risk");
+    await vi.waitFor(() => expect(service.snapshot().chats[0].title).toBe("Assessing migration risk"));
+    expect(store.getAgentThreadId(key)).toBe(mainThread);
+  } finally {
+    service.close();
+    store.close();
+  }
+  const reopened = await Store.open(path);
+  try {
+    expect(reopened.listChats()[0].title).toBe("Assessing migration risk");
+  } finally {
+    reopened.close();
+  }
+});
+
+it("summarizes the first accepted message after an unsent skill selection", async () => {
+  const store = await Store.open(":memory:");
+  const summarizeChat = vi.fn(async () => "Migration review");
+  const service = makeService(
+    store,
+    Object.assign(agent, {
+      summarizeChat,
+      listSkills: async () => new Map([["disabled", null]]),
+    }),
+  );
+  const key = service.newChat();
+  try {
+    service.sendMessage(key, "/disabled Review the migration");
+    await service.turns.whenIdle(key);
+    expect(service.messages(key).at(-1)?.body).toContain("This batch was not sent.");
+    expect(summarizeChat).not.toHaveBeenCalled();
+
+    service.sendMessage(key, "Review the migration");
+    await service.turns.whenIdle(key);
+    expect(summarizeChat).toHaveBeenCalledExactlyOnceWith("Review the migration", expect.any(AbortSignal));
+    expect(service.snapshot().chats[0].title).toBe("Migration review");
+  } finally {
+    service.close();
+    store.close();
+  }
 });
 
 it("adds a checkout and reviewer only on approval and preserves other repo settings", async () => {
