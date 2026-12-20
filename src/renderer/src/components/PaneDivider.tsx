@@ -13,8 +13,8 @@ export interface PaneDividerProps {
   max: number;
   /** Width restored by double-click. */
   defaultWidth: number;
-  /** Shows a new width while the user is still adjusting it; the caller clamps it. */
-  onResize: (width: number) => void;
+  /** Shows a temporary width while adjusting, or clears it when the drag leaves the width unchanged. */
+  onResize: (width: number | undefined) => void;
   /** Saves the final width once an adjustment ends; the caller clamps it. */
   onCommit: (width: number) => void;
 }
@@ -40,6 +40,7 @@ export function PaneDivider(props: PaneDividerProps): ReactElement {
     document.body.classList.remove("resizing");
     // A click without movement (including each half of a double-click) has nothing to save.
     if (state.width !== state.startWidth) props.onCommit(state.width);
+    else props.onResize(undefined);
   }
 
   return (

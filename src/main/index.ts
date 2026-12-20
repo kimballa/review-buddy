@@ -1,9 +1,10 @@
-// Electron main-process entry: wires config, state, GitHub, the agent, IPC, and the app window.
+// Electron main-process entry: wires config, state, GitHub, the agent, IPC, and the app windows.
 
 import { existsSync, cpSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { BrowserWindow, app, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
+import { BrowserWindow, Menu, app, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
+import type { IpcMainInvokeEvent } from "electron";
 import { IPC } from "../shared/api";
 import type { ChangeEvent } from "../shared/api";
 import type { GhAuthProblem } from "../shared/ghAuth";
@@ -56,8 +57,6 @@ const loginPathReady: Promise<void> = applyLoginShellPath().catch((error: unknow
   log.error("app", "could not load the login shell PATH", error);
 });
 
-let mainWindow: BrowserWindow | undefined;
-
 function isCommentLocation(value: unknown): value is CommentLocation {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const { issueId, file, line, endLine, headSha } = value as Record<string, unknown>;
@@ -94,7 +93,7 @@ function isIssueLocation(value: unknown): value is IssueLocation {
 
 function broadcast(prKey?: string): void {
   const event: ChangeEvent = prKey ? { prKey } : {};
-  mainWindow?.webContents.send(IPC.changed, event);
+  for (const window of BrowserWindow.getAllWindows()) window.webContents.send(IPC.changed, event);
 }
 
 function demoPaths(): AppPaths {
@@ -227,18 +226,20 @@ async function createService(): Promise<ReviewService | undefined> {
   });
 }
 
+function requestWindow(event: IpcMainInvokeEvent): BrowserWindow | null {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return null;
+  return BrowserWindow.fromWebContents(event.sender);
+}
+
 function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.getSnapshot, () => service.snapshot());
-  ipcMain.handle(IPC.getSettings, () => service.getSettings());
+  ipcMain.handle(IPC.getSettings, (event) => {
+    const window = requestWindow(event);
+    return window ? service.getSettings(window.id) : { ok: false, error: "Invalid settings request." };
+  });
   ipcMain.handle(IPC.saveSettings, async (event, revision: unknown, value: unknown) => {
-    const window = mainWindow;
-    if (
-      !window ||
-      event.sender !== window.webContents ||
-      event.senderFrame !== window.webContents.mainFrame
-    ) {
-      return { ok: false, error: "Invalid settings request." };
-    }
+    const window = requestWindow(event);
+    if (!window) return { ok: false, error: "Invalid settings request." };
     const authorizeExecutionChanges = async ({ tools, agent }: AppConfig): Promise<boolean> => {
       const network =
         agent.sandboxMode === "danger-full-access"
@@ -263,7 +264,7 @@ function registerIpc(service: ReviewService): void {
       });
       return response === 1;
     };
-    const result = await service.saveSettings(revision, value, authorizeExecutionChanges);
+    const result = await service.saveSettings(revision, value, authorizeExecutionChanges, window.id);
     if (result.ok) nativeTheme.themeSource = service.currentConfig.theme;
     return result;
   });
@@ -289,28 +290,18 @@ function registerIpc(service: ReviewService): void {
         : { ok: false, error: "Invalid issue." },
   );
   ipcMain.handle(IPC.setAutoApprove, (event, value: unknown) => {
-    const window = mainWindow;
-    if (
-      !window ||
-      event.sender !== window.webContents ||
-      event.senderFrame !== window.webContents.mainFrame ||
-      typeof value !== "boolean"
-    )
+    if (!requestWindow(event) || typeof value !== "boolean")
       return { ok: false, error: "Invalid Auto mode request." };
     return service.setAutoApprove(value);
   });
   ipcMain.handle(IPC.viewToolPermission, (event, id: unknown) => {
-    if (
-      mainWindow &&
-      event.senderFrame === mainWindow.webContents.mainFrame &&
-      typeof id === "number" &&
-      Number.isSafeInteger(id)
-    )
+    if (requestWindow(event) && typeof id === "number" && Number.isSafeInteger(id)) {
       service.viewToolPermission(id);
+    }
   });
   ipcMain.handle(IPC.decideTool, (event, id: unknown, allow: unknown) => {
     if (
-      event.senderFrame === mainWindow?.webContents.mainFrame &&
+      requestWindow(event) &&
       typeof id === "number" &&
       Number.isSafeInteger(id) &&
       typeof allow === "boolean"
@@ -319,9 +310,7 @@ function registerIpc(service: ReviewService): void {
   });
   ipcMain.handle(IPC.getMessages, (_event, key: unknown) => service.messages(String(key)));
   ipcMain.handle(IPC.getMessageDetails, (event, key: unknown, id: unknown) =>
-    mainWindow &&
-    event.sender === mainWindow.webContents &&
-    event.senderFrame === mainWindow.webContents.mainFrame &&
+    requestWindow(event) &&
     typeof key === "string" &&
     typeof id === "number" &&
     Number.isSafeInteger(id) &&
@@ -402,9 +391,28 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.recheckGhAuth, () => service.recheckGhAuth());
 }
 
-function savedBounds(service: ReviewService): Rect | undefined {
-  const workAreas: Rect[] = screen.getAllDisplays().map((display) => display.workArea);
-  return restorableBounds(service.currentConfig.window, workAreas);
+function installMenu(service: ReviewService): void {
+  const isMac = process.platform === "darwin";
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      ...(isMac ? [{ role: "appMenu" as const }] : []),
+      {
+        label: "File",
+        submenu: [
+          { label: "New Window", accelerator: "CommandOrControl+N", click: () => createWindow(service) },
+          { type: "separator" },
+          { role: isMac ? "close" : "quit" },
+        ],
+      },
+      { role: "editMenu" },
+      { role: "viewMenu" },
+      { role: "windowMenu" },
+      {
+        role: "help",
+        submenu: [{ label: "Learn More", click: () => void shell.openExternal("https://electronjs.org") }],
+      },
+    ]),
+  );
 }
 
 function rememberWindowState(window: BrowserWindow, service: ReviewService): void {
@@ -425,11 +433,19 @@ function rememberWindowState(window: BrowserWindow, service: ReviewService): voi
   window.on("maximize", save);
   window.on("unmaximize", save);
   window.on("close", save);
+  window.on("closed", () => clearTimeout(timer));
 }
 
 function createWindow(service: ReviewService): BrowserWindow {
-  const bounds: Rect | undefined = REMEMBER_WINDOW ? savedBounds(service) : undefined;
-  const maximize: boolean = REMEMBER_WINDOW && service.currentConfig.window.maximized;
+  const previous = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+  const previousBounds = previous?.getNormalBounds();
+  const workAreas: Rect[] = screen.getAllDisplays().map((display) => display.workArea);
+  const bounds = previousBounds
+    ? restorableBounds({ ...previousBounds, x: previousBounds.x + 24, y: previousBounds.y + 24 }, workAreas)
+    : REMEMBER_WINDOW
+      ? restorableBounds(service.currentConfig.window, workAreas)
+      : undefined;
+  const maximize = !previous && REMEMBER_WINDOW && service.currentConfig.window.maximized;
   const window: BrowserWindow = new BrowserWindow({
     width: DEFAULT_WINDOW_WIDTH,
     height: DEFAULT_WINDOW_HEIGHT,
@@ -448,6 +464,8 @@ function createWindow(service: ReviewService): BrowserWindow {
       nodeIntegration: false,
     },
   });
+  const windowId = window.id;
+  window.once("closed", () => service.discardSettingsDraft(windowId));
   window.once("ready-to-show", () => {
     if (process.env.REVIEWBUDDY_CAPTURE_DIR) return;
     if (maximize) window.maximize();
@@ -479,16 +497,17 @@ void app.whenReady().then(async () => {
   const service = await createService();
   if (!service) return app.quit();
   registerIpc(service);
-  mainWindow = createWindow(service);
-  await loginPathReady;
-  logToolPaths(service.currentConfig);
-  void service.checkGhAuth();
-  service.startPolling();
+  installMenu(service);
+  const window = createWindow(service);
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow(service);
+  });
+  app.on("before-quit", () => service.close());
   const captureDir: string | undefined = process.env.REVIEWBUDDY_CAPTURE_DIR;
   if (captureDir) {
-    mainWindow.webContents.once("did-finish-load", () => {
+    window.webContents.once("did-finish-load", () => {
       const capture = process.env.REVIEWBUDDY_DEMO_GH_AUTH ? captureAuthBanner : captureScreenshots;
-      void capture(mainWindow as BrowserWindow, captureDir).then(
+      void capture(window, captureDir).then(
         () => app.quit(),
         (error: unknown) => {
           log.error("app", "screenshot capture failed", error);
@@ -497,10 +516,10 @@ void app.whenReady().then(async () => {
       );
     });
   }
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow(service);
-  });
-  app.on("before-quit", () => service.close());
+  await loginPathReady;
+  logToolPaths(service.currentConfig);
+  void service.checkGhAuth();
+  service.startPolling();
 });
 
 app.on("window-all-closed", () => {

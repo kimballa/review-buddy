@@ -241,7 +241,7 @@ export function App(): ReactElement {
     setPendingListWidth(clamped);
     void window.reviewBuddy.setListWidth(clamped).then((result: SaveResult) => {
       showSaveResult(result);
-      if (!result.ok) setPendingListWidth(undefined);
+      setPendingListWidth((current) => (current === clamped ? undefined : current));
     });
   }
 

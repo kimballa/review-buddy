@@ -128,7 +128,7 @@ export class ReviewService {
   /** Approval policy for the running session. Unrelated config saves can pick up hand edits. */
   private autoApprove: boolean;
   private autoApproveRequest = 0;
-  private settingsDraft?: { revision: string; config: AppConfig };
+  private readonly settingsDrafts = new Map<number, { revision: string; config: AppConfig }>();
   private savingSettings = false;
   private readonly queue: TurnQueue;
   private readonly waves = new Map<string, ReviewWave>();
@@ -182,25 +182,30 @@ export class ReviewService {
     return this.deps.promptsDir;
   }
 
-  getSettings(): SettingsResult {
+  getSettings(windowId = 0): SettingsResult {
     try {
       const config = this.deps.configFile.read();
       const repos = this.deps.store.listPrs().map(({ repo }) => repo);
       const revision = randomUUID();
-      this.settingsDraft = { revision, config };
+      this.settingsDrafts.set(windowId, { revision, config });
       return { ok: true, settings: settingsView(config, repos), revision };
     } catch (error: unknown) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 
+  discardSettingsDraft(windowId: number): void {
+    this.settingsDrafts.delete(windowId);
+  }
+
   async saveSettings(
     revision: unknown,
     value: unknown,
     authorizeExecutionChanges: (settings: AppConfig) => Promise<boolean>,
+    windowId = 0,
   ): Promise<SaveResult> {
     if (this.savingSettings) return { ok: false, error: "Another settings save is in progress." };
-    const draft = this.settingsDraft;
+    const draft = this.settingsDrafts.get(windowId);
     if (!draft || draft.revision !== revision) {
       return { ok: false, error: "Reopen Edit config before saving your changes." };
     }
@@ -216,6 +221,9 @@ export class ReviewService {
       const needsApproval = approvedExecution !== executionSettings(preview);
       if (needsApproval && !(await authorizeExecutionChanges(proposed))) {
         throw new Error("Executable and agent permissions changes were canceled.");
+      }
+      if (this.settingsDrafts.get(windowId) !== draft) {
+        throw new Error("Reopen Edit config before saving your changes.");
       }
       if (autoRequest !== undefined) this.checkAutoApproveRequest(autoRequest);
       const before = this.config;
@@ -234,7 +242,7 @@ export class ReviewService {
           this.config.reviewerLogin !== before.reviewerLogin)
       )
         this.startPolling();
-      if (this.settingsDraft === draft) this.settingsDraft = undefined;
+      this.discardSettingsDraft(windowId);
       return result;
     } catch (error: unknown) {
       return settingsSaveError(error, autoApprove === false && !this.autoApprove);
