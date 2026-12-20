@@ -2981,6 +2981,30 @@ it("lists effective reviewer scopes and progressively discloses prompts in stand
   store.close();
 });
 
+it.each(["missing", "symlink"])("saves personal paths with an unchanged %s checkout", async (kind) => {
+  const store = await Store.open(":memory:");
+  try {
+    const workingDirectory = join(realpathSync(dir), kind);
+    if (kind === "symlink") symlinkSync(realpathSync(dir), workingDirectory);
+    const file = new ConfigFile(join(dir, "config.toml"));
+    file.save({ ...file.read(), repositories: { "o/r": { personalCodePaths: [], workingDirectory } } });
+    const service = makeService(store);
+    const draft = service.getSettings();
+    if (!draft.ok) throw new Error(draft.error);
+    const personalCodePaths = ["src/"];
+    const repositories = { "o/r": { personalCodePaths, workingDirectory: ` ${workingDirectory} ` } };
+    expect(await service.saveSettings(draft.revision, { repositories }, async () => true)).toEqual({
+      ok: true,
+    });
+    expect(file.read().repositories["o/r"]).toEqual({ personalCodePaths, workingDirectory });
+    await expect(
+      reviewPermissions(defaultConfig().agent, dir, process.execPath, workingDirectory),
+    ).rejects.toThrow(kind === "missing" ? "unavailable" : "different directory");
+  } finally {
+    store.close();
+  }
+});
+
 it("guides existing symlink checkouts through explicit canonical confirmation in Settings", async () => {
   const store = await Store.open(":memory:");
   try {
@@ -3004,7 +3028,9 @@ it("guides existing symlink checkouts through explicit canonical confirmation in
     if (!draft.ok) throw Error(draft.error);
     const save = (path: string) =>
       service.saveSettings(draft.revision, { repositories: repositories(path) }, async () => true);
-    expect(await save(alias)).toMatchObject({ ok: false, error: expect.stringContaining(checkout) });
+    const otherAlias = join(realpathSync(dir), "other-alias");
+    symlinkSync(checkout, otherAlias);
+    expect(await save(otherAlias)).toMatchObject({ ok: false, error: expect.stringContaining(checkout) });
     expect(await save(join(dir, "missing"))).toMatchObject({ ok: false });
     expect(file.read().repositories).toEqual(repositories(alias));
     expect(await save(checkout)).toEqual({ ok: true });

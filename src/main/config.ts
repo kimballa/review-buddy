@@ -582,7 +582,7 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
       }
       if (typeof workingDirectory !== "string") throw new Error("Working directory must be text.");
       const directory = workingDirectory.trim();
-      if (directory) {
+      if (directory && directory !== current.repositories[key]?.workingDirectory) {
         const path = checkoutPath(directory, process.cwd());
         requireCanonicalCheckout(path, canonicalCheckout(path));
       }
