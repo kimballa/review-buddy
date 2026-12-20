@@ -7,7 +7,7 @@
 
 A curated inbox of the pull requests you review, and agentic support in focusing your review attention.
 
-<img src="assets/demo-dark.webp" width="750" alt="ReviewBuddy in dark mode with the pull request queue and an agent review">
+<img src="assets/demo-dark.webp" width="800" alt="ReviewBuddy in dark mode with the pull request queue and an agent review">
 
 Requirements and scope: [docs/requirements.md](docs/requirements.md).
 
