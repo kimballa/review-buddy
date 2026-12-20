@@ -17,8 +17,9 @@ type RecordValue = Record<string, unknown>;
 type Reject = (reason: Error) => void;
 type Route = {
   report: (event: NativeReviewerEvent) => void;
-  owner: string;
   child: boolean;
+  onReadApproval?: AgentConversation["onReadApproval"];
+  childTurn?: { id: string; ended: boolean };
   name?: string;
   status?: NativeReviewerEvent["status"];
   statusVersion?: number;
@@ -29,13 +30,18 @@ type Turn = {
   cancelled?: boolean;
   onReasoning?: AgentConversation["onReasoning"];
   onTool?: AgentConversation["onTool"];
-  onReadApproval?: AgentConversation["onReadApproval"];
   lifecycle: AbortController;
   pendingReasoning: Map<string, string[]>;
   replies: Map<string, string>;
   completed: Map<string, RecordValue>;
   resolve: (text: string) => void;
   reject: Reject;
+};
+
+type PendingReadApproval = {
+  threadId: string;
+  turnId: string;
+  controller: AbortController;
 };
 
 const INTERRUPT_CONFIRMATION_MS = 5_000;
@@ -117,9 +123,9 @@ export class CodexAppServer {
   private projectId: Promise<string | undefined> | undefined;
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: Reject }>();
   private readonly turns = new Map<string, Turn>();
-  private readonly unconfirmedInterrupts = new Map<string, string>();
   private readonly routes = new Map<string, Route>();
-  private readonly approvals = new Map<string | number, AbortController>();
+  private readonly approvals = new Map<string | number, PendingReadApproval>();
+  private readonly unconfirmedTurns = new Map<string, string | undefined>();
   private models?: Promise<RecordValue[]>;
   private nextId = 0;
   closed = false;
@@ -171,11 +177,11 @@ export class CodexAppServer {
     const error = new Error("Codex App Server disconnected.");
     for (const { reject } of this.pending.values()) reject(error);
     for (const { reject } of this.turns.values()) reject(error);
-    for (const approval of this.approvals.values()) approval.abort();
+    for (const { controller } of this.approvals.values()) controller.abort();
+    this.unconfirmedTurns.clear();
     this.approvals.clear();
     this.pending.clear();
     this.turns.clear();
-    this.unconfirmedInterrupts.clear();
     for (const [threadId, route] of this.routes) {
       if (route.child && (!route.status || route.status === "Running")) {
         this.reportChild(route, { threadId, status: "Interrupted" });
@@ -211,11 +217,11 @@ export class CodexAppServer {
     const status = fields(thread.status).type;
     if (
       status === "active" ||
-      (this.unconfirmedInterrupts.has(id) && status !== "idle" && status !== "notLoaded")
+      (this.unconfirmedTurns.has(id) && status !== "idle" && status !== "notLoaded")
     ) {
       throw new Error("Codex is still finishing the previous turn. Try again once it is idle.");
     }
-    this.unconfirmedInterrupts.delete(id);
+    this.unconfirmedTurns.delete(id);
     const profile = fields(result.activePermissionProfile).id;
     if (
       options.permissions &&
@@ -224,13 +230,13 @@ export class CodexAppServer {
       throw new Error(
         "Update the Codex CLI to a version that supports ReviewBuddy’s filesystem permissions.",
       );
-    // A loaded thread can report its previous reviewer on resume. turn/start applies the new one.
-    if (!threadId && options.approvalsReviewer && result.approvalsReviewer !== options.approvalsReviewer)
+    // A native permission grant must never skip the client-side read filter.
+    if (options.approvalsReviewer && result.approvalsReviewer !== options.approvalsReviewer)
       throw new Error("Codex did not apply the requested approval reviewer.");
     const defaults = threadId ? await this.generationDefaults(turnOptions) : {};
     signal?.throwIfAborted();
     if (this.turns.has(id)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
-    this.routes.set(id, { report: (event) => onNativeReviewer?.(event), owner: id, child: false });
+    this.routes.set(id, { report: (event) => onNativeReviewer?.(event), onReadApproval, child: false });
     const lifecycle = new AbortController();
     const final = new Promise<string>((resolve, reject) => {
       this.turns.set(id, {
@@ -241,7 +247,6 @@ export class CodexAppServer {
         reject,
         onReasoning,
         onTool,
-        onReadApproval,
         lifecycle,
         tools,
       });
@@ -249,13 +254,15 @@ export class CodexAppServer {
     let confirmation: ReturnType<typeof setTimeout> | undefined;
     const interrupt = (): void => {
       const turn = this.turns.get(id);
-      if (!turn?.id || turn.cancelled) return;
+      if (!turn) return;
+      turn.lifecycle.abort();
+      if (!turn.id || turn.cancelled) return;
       turn.cancelled = true;
       if (turn.completed.has(turn.id)) {
         this.finish(turn);
         return;
       }
-      this.unconfirmedInterrupts.set(id, turn.id);
+      this.unconfirmedTurns.set(id, turn.id);
       // An interrupt acknowledgment is not a terminal event. Keep the turn reserved while waiting.
       confirmation = setTimeout(() => {
         turn.reject(new Error("Review turn cancelled before Codex confirmed it ended."));
@@ -269,21 +276,30 @@ export class CodexAppServer {
       threadId: id,
       input: [{ type: "text", text: input, text_elements: [] }],
       outputSchema,
-    }).then((result) => {
-      const turnId = fields(fields(result).turn).id;
-      if (typeof turnId !== "string") throw new Error("Codex App Server did not return a turn ID.");
-      const turn = this.turns.get(id);
-      if (turn) {
-        turn.id = turnId;
-        if (signal?.aborted) {
-          interrupt();
-          return;
+    })
+      .then((result) => {
+        const turnId = fields(fields(result).turn).id;
+        if (typeof turnId !== "string") throw new Error("Codex App Server did not return a turn ID.");
+        const turn = this.turns.get(id);
+        if (turn) {
+          if (turn.id && turn.id !== turnId)
+            throw new Error("Codex App Server returned a different turn ID.");
+          turn.id = turnId;
+          if (signal?.aborted) {
+            interrupt();
+            return;
+          }
+          for (const summary of turn.pendingReasoning.get(turnId) ?? []) turn.onReasoning?.(summary);
+          turn.pendingReasoning.clear();
+          this.finish(turn);
         }
-        for (const summary of turn.pendingReasoning.get(turnId) ?? []) turn.onReasoning?.(summary);
-        turn.pendingReasoning.clear();
-        this.finish(turn);
-      }
-    });
+      })
+      .catch((error: unknown) => {
+        // A transport error leaves the start outcome unknown. Require a confirmed idle thread before retrying.
+        if (!(error instanceof AppServerError) && !this.closed)
+          this.unconfirmedTurns.set(id, this.turns.get(id)?.id);
+        throw error;
+      });
     try {
       const [, text] = await Promise.all([start, final]);
       if (signal?.aborted) throw new Error("Review turn cancelled.");
@@ -489,26 +505,34 @@ export class CodexAppServer {
   }
 
   private async readApproval(id: string | number, params: RecordValue): Promise<void> {
-    const threadId = params.threadId;
-    const route = typeof threadId === "string" ? this.routes.get(threadId) : undefined;
-    const turn = route ? this.turns.get(route.owner) : undefined;
+    const { threadId, turnId } = params;
     const { paths, fileSystem } = requestedReads(params.permissions);
-    const request = new AbortController();
+    if (typeof threadId !== "string" || typeof turnId !== "string" || !paths.length) {
+      this.write({ id, result: { permissions: {}, scope: "turn" } });
+      return;
+    }
+    const route = this.routes.get(threadId);
+    const turn = this.turns.get(threadId);
     let granted = {};
-    if (
-      typeof threadId === "string" &&
-      route &&
-      turn?.onReadApproval &&
-      paths.length &&
-      (route.child || !turn.id || params.turnId === turn.id)
-    ) {
-      this.approvals.set(id, request);
-      const signal = AbortSignal.any([request.signal, turn.lifecycle.signal]);
+    if (route?.child && !route.childTurn && route.status === "Running") {
+      // The subscription may attach after the child's turn/started notification. A server request
+      // on that live child identifies its turn without consulting any parent turn.
+      route.childTurn = { id: turnId, ended: false };
+    }
+    const active = route?.child
+      ? route.childTurn?.id === turnId && !route.childTurn.ended
+      : turn?.id === turnId && !turn.completed.has(turnId) && !turn.lifecycle.signal.aborted;
+    if (route?.onReadApproval && active) {
+      const controller = new AbortController();
+      this.approvals.set(id, { threadId, turnId, controller });
+      const signal =
+        route.child || !turn
+          ? controller.signal
+          : AbortSignal.any([controller.signal, turn.lifecycle.signal]);
       const reason = typeof params.reason === "string" ? params.reason.trim() : "";
-      const detail = [...paths, ...(reason ? ["", reason] : [])].join("\n");
       this.reportTool(route, threadId, "Requested filesystem read access.");
       try {
-        await turn.onReadApproval(signal, detail, route.child ? threadId : undefined);
+        await route.onReadApproval(signal, paths, reason, route.child ? threadId : undefined);
         signal.throwIfAborted();
         granted = { fileSystem };
       } catch {
@@ -516,9 +540,15 @@ export class CodexAppServer {
       } finally {
         this.approvals.delete(id);
       }
+      if (controller.signal.aborted) return;
     }
-    if (!this.closed && !request.signal.aborted)
-      this.write({ id, result: { permissions: granted, scope: "turn" } });
+    if (!this.closed) this.write({ id, result: { permissions: granted, scope: "turn" } });
+  }
+
+  private cancelReadApprovals(threadId: string, turnId: string): void {
+    for (const request of this.approvals.values()) {
+      if (request.threadId === threadId && request.turnId === turnId) request.controller.abort();
+    }
   }
 
   private receive(line: string): void {
@@ -571,7 +601,7 @@ export class CodexAppServer {
     if (previous && !previous.child) return;
     const label = typeof name === "string" && name ? name : previous?.name;
     const nameChanged = label !== previous?.name;
-    const route = previous ?? { report: parent.report, owner: parent.owner, child: true };
+    const route = previous ?? { report: parent.report, onReadApproval: parent.onReadApproval, child: true };
     route.name = label;
     this.routes.set(id, route);
     if (!previous || nameChanged || NATIVE_STATUS[String(status)] || typeof text === "string") {
@@ -640,7 +670,10 @@ export class CodexAppServer {
   private notification(method: string, params: RecordValue): void {
     if (method === "serverRequest/resolved") {
       const id = params.requestId;
-      if (typeof id === "number" || typeof id === "string") this.approvals.get(id)?.abort();
+      if (typeof id === "number" || typeof id === "string") {
+        const request = this.approvals.get(id);
+        if (request && request.threadId === params.threadId) request.controller.abort();
+      }
       return;
     }
     if (method === "thread/started") {
@@ -716,11 +749,24 @@ export class CodexAppServer {
       }
       if (route.child && item.phase !== "commentary") route.report({ threadId: id, text: item.text });
     }
-    if (method === "turn/started" && route.child) {
-      this.reportChild(route, { threadId: id, status: "Running" });
+    if (method === "turn/started") {
+      const turnId = fields(params.turn).id;
+      if (typeof turnId !== "string") return;
+      if (route.child) {
+        if (route.childTurn && route.childTurn.id !== turnId)
+          this.cancelReadApprovals(id, route.childTurn.id);
+        route.childTurn = { id: turnId, ended: false };
+        this.reportChild(route, { threadId: id, status: "Running" });
+      } else if (turn) {
+        turn.id ??= turnId;
+      }
     }
     if (method === "thread/status/changed" && route.child) {
       const status = fields(params.status).type;
+      if ((status === "idle" || status === "systemError") && route.childTurn) {
+        route.childTurn.ended = true;
+        this.cancelReadApprovals(id, route.childTurn.id);
+      }
       if (status === "active" || status === "systemError") {
         this.reportChild(route, { threadId: id, status: status === "active" ? "Running" : "Failed" });
       } else if (status === "idle" && (!route.status || route.status === "Running")) {
@@ -729,15 +775,16 @@ export class CodexAppServer {
     }
     if (method === "turn/completed") {
       const completed = fields(params.turn);
-      if (typeof completed.id === "string" && this.unconfirmedInterrupts.get(id) === completed.id) {
-        this.unconfirmedInterrupts.delete(id);
-      }
+      if (typeof completed.id !== "string") return;
+      this.cancelReadApprovals(id, completed.id);
+      if (this.unconfirmedTurns.get(id) === completed.id) this.unconfirmedTurns.delete(id);
       const succeeded = completed.status === "completed";
-      if (turn && typeof completed.id === "string" && (!turn.id || completed.id === turn.id)) {
+      if (turn && (!turn.id || completed.id === turn.id)) {
         turn.completed.set(completed.id, completed);
         this.finish(turn);
       }
-      if (route.child) {
+      if (route.child && (!route.childTurn || route.childTurn.id === completed.id)) {
+        route.childTurn = { id: completed.id, ended: true };
         this.reportChild(route, {
           threadId: id,
           status: succeeded ? "Complete" : completed.status === "interrupted" ? "Interrupted" : "Failed",

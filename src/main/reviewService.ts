@@ -246,6 +246,7 @@ export class ReviewService {
   }
 
   private nextPermission = 0;
+  private readonly trackingLifetimes = new Map<string, AbortController>();
   private readonly permissions = new Map<
     number,
     { request: ToolPermission; decide: (allow: boolean) => void }
@@ -294,7 +295,7 @@ export class ReviewService {
     tool: string,
     detail: string,
     requireApproval = false,
-    scope?: ToolPermission["scope"],
+    readPaths?: string[],
   ): Promise<void> {
     signal.throwIfAborted();
     if (this.autoApprove && !requireApproval) return;
@@ -302,7 +303,7 @@ export class ReviewService {
     const allowed = await new Promise<boolean>((resolve) => {
       const cancel = () => this.decideTool(id, false);
       this.permissions.set(id, {
-        request: { id, key, conversationId, tool, detail, scope },
+        request: { id, key, conversationId, tool, detail, readPaths, scope: readPaths ? "turn" : undefined },
         decide: (allow) => {
           signal.removeEventListener("abort", cancel);
           this.permissions.delete(id);
@@ -314,6 +315,7 @@ export class ReviewService {
       this.deps.onChange();
     });
     if (!allowed) throw new Error("Permission denied. Do not retry.");
+    signal.throwIfAborted();
   }
 
   issues(key: string): Issue[] {
@@ -553,6 +555,8 @@ export class ReviewService {
       wave.stoppedTracking = true;
       wave.parent.abort();
     }
+    this.trackingLifetimes.get(key)?.abort();
+    this.trackingLifetimes.delete(key);
     this.deps.store.stopTracking(key);
     this.catchUpRequested.delete(key);
     this.fileIndexes.delete(key);
@@ -956,6 +960,8 @@ export class ReviewService {
   close(): void {
     this.stopPolling();
     for (const wave of this.waves.values()) wave.parent.abort();
+    for (const tracking of this.trackingLifetimes.values()) tracking.abort();
+    this.trackingLifetimes.clear();
     this.deps.agent.close?.();
   }
 
@@ -1751,13 +1757,18 @@ export class ReviewService {
     else if (reviewer)
       prompt +=
         "\nReport findings for ReviewBuddy to file and prioritize, including any whose writes failed or were denied. Only request an issue write if specifically instructed. Each write requires user approval. Never retry denied actions or launch other reviewers.";
+    let tracking = this.trackingLifetimes.get(key);
+    if (!tracking) {
+      tracking = new AbortController();
+      this.trackingLifetimes.set(key, tracking);
+    }
+    const trackingSignal = tracking.signal;
     try {
       const reply = await this.deps.agent.runTurn(
         {
           ...conversation,
           signal,
           tools,
-          autoApprove: this.autoApprove,
           settings: {
             model: this.config.agent.model,
             reasoningEffort: this.config.agent.reasoningEffort,
@@ -1765,15 +1776,15 @@ export class ReviewService {
             networkAccess: this.config.agent.networkAccess,
           },
           workingDirectory: this.config.repositories[pr.repo.toLowerCase()]?.workingDirectory,
-          onReadApproval: (requestSignal, detail, nativeThreadId) =>
+          onReadApproval: (requestSignal, paths, reason, nativeThreadId) =>
             this.authorize(
-              AbortSignal.any([signal, requestSignal]),
+              AbortSignal.any([nativeThreadId ? trackingSignal : signal, requestSignal]),
               key,
               nativeThreadId || reviewer ? reviewerConversationId(reviewer ?? "", nativeThreadId) : "",
               "filesystem read access",
-              detail,
+              reason,
               true,
-              "turn",
+              paths,
             ),
           onTool: (description) => {
             if (signal.aborted) return;
@@ -1794,7 +1805,7 @@ export class ReviewService {
             }
           },
           onNativeReviewer: (event) => {
-            if (wave.stoppedTracking) return;
+            if (trackingSignal.aborted) return;
             try {
               this.recordNativeReviewer(conversation.prKey, event);
             } catch (error: unknown) {

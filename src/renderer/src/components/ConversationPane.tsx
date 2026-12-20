@@ -42,6 +42,7 @@ export interface ConversationPaneProps {
   /** Agent activity for the PR, if any. */
   activity: AgentActivity | undefined;
   permissions: ToolPermission[];
+  approvalChat?: { conversationId: string };
   /** Agent display name. */
   agentName: string;
   /** When true, new messages appear without animating in. */
@@ -171,14 +172,24 @@ export function ConversationPane({
   messages: allMessages,
   activity,
   permissions,
+  approvalChat,
   agentName,
   reducedMotion,
   draft,
   setDraft,
   onPostQuestions,
 }: ConversationPaneProps): ReactElement {
-  const [choice, setChoice] = useState("");
-  const [tabs, setTabs] = useState<string[]>([]);
+  const requestedChat = approvalChat?.conversationId ?? "";
+  const [choice, setChoice] = useState(requestedChat);
+  const [tabs, setTabs] = useState<string[]>(requestedChat ? [requestedChat] : []);
+  const [lastApprovalChat, setLastApprovalChat] = useState(approvalChat);
+  if (lastApprovalChat !== approvalChat) {
+    setLastApprovalChat(approvalChat);
+    if (approvalChat) {
+      setChoice(requestedChat);
+      if (requestedChat && !tabs.includes(requestedChat)) setTabs([...tabs, requestedChat]);
+    }
+  }
   const showIssues = choice === "issues";
   const open = issues.filter((i) => i.status === "open").length;
   const reviewers = new Map<string, string>();
@@ -312,7 +323,7 @@ export function ConversationPane({
     if (
       !(target instanceof HTMLElement) ||
       target.isContentEditable ||
-      target.closest("input, textarea, select")
+      target.closest("input, textarea, select, .chat-permissions")
     )
       return;
     if (event.key === " " && (threadRef.current?.contains(target) || target.closest("button, summary, a")))

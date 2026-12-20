@@ -473,7 +473,7 @@ it.each(["missing", "archived", "active"] as const)(
   },
 );
 
-it("routes manual and automatic reads on the same thread and shows their activity", async () => {
+it("limits mixed native grants to user-approved reads on the same thread", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "rb-read-approval-"));
   const checkout = join(cwd, "checkout");
   mkdirSync(checkout);
@@ -509,10 +509,12 @@ it("routes manual and automatic reads on the same thread and shows their activit
         {model: "cli-default", isDefault: true, defaultReasoningEffort: "medium"},
       ]}});
       if (method === "turn/start") {
-        const auto = params.input[0].text.startsWith("Auto review");
+        const online = params.input[0].text.startsWith("Network enabled");
         const full = params.input[0].text.startsWith("Full access");
-        assert.equal(params.approvalsReviewer, auto ? "auto_review" : "user");
-        assert.equal(params.permissions, auto ? "reviewbuddy-network" : full ? ":danger-full-access" : "reviewbuddy");
+        // A real App Server consults Auto-review before sending a manual request. Never select it
+        // for native grants, so the client gets the exact mixed request and can limit the response.
+        assert.equal(params.approvalsReviewer, "user");
+        assert.equal(params.permissions, online ? "reviewbuddy-network" : full ? ":danger-full-access" : "reviewbuddy");
         previousReviewer = params.approvalsReviewer;
         previousProfile = params.permissions;
         if (full) {
@@ -521,7 +523,7 @@ it("routes manual and automatic reads on the same thread and shows their activit
           event("turn/completed", {threadId: "main", turn: {id: "current", status: "completed"}});
           return;
         }
-        if (auto) {
+        if (online) {
           assert.equal(params.model, "next-model");
           assert.equal(params.effort, "high");
         }
@@ -532,25 +534,26 @@ it("routes manual and automatic reads on the same thread and shows their activit
         assert.equal(params.approvalPolicy.granular.request_permissions, true);
         assert.equal(params.approvalPolicy.granular.sandbox_approval, false);
         send({id, result: {turn: {id: "current"}}});
-        if (previousReviewer === "auto_review") {
-          event("item/autoApprovalReview/started", {threadId: "main", turnId: "current"});
-          event("turn/completed", {threadId: "main", turn: {id: "current", status: "completed"}});
-          return;
-        }
         event("item/started", {threadId: "main", turnId: "current", item: {
           type: "commandExecution", commandActions: [{type: "search", query: "secret"}],
         }});
         event("thread/started", {thread: {id: "specialist", parentThreadId: "main"}});
         event("item/started", {threadId: "specialist", turnId: "child", item: {type: "mcpToolCall", tool: "ReadFile"}});
         send({id: "read", method: "item/permissions/requestApproval", params: {
-          threadId: "specialist", turnId: "child", permissions: {
+          threadId: "specialist", turnId: "child", reason: "Read the notes", permissions: {
             network: {enabled: true},
-            fileSystem: {read: ["/external/notes.md", "relative"], write: ["/external"]},
+            fileSystem: {read: ["/external/notes.md", "relative"], write: ["/external"], entries: [
+              {access: "read", path: {type: "path", path: "/external/notes-\u202E.md"}},
+              {access: "write", path: {type: "path", path: "/external/write"}},
+              {access: "read", path: {type: "glob_pattern", pattern: "/external/*"}},
+            ]},
           },
         }});
       }
       if (id === "read") {
-        assert.deepEqual(result, {scope: "turn", permissions: {fileSystem: {read: ["/external/notes.md"], write: null}}});
+        assert.deepEqual(result, {scope: "turn", permissions: {fileSystem: {read: ["/external/notes.md"], write: null, entries: [
+          {access: "read", path: {type: "path", path: "/external/notes-\u202E.md"}},
+        ]}}});
         event("turn/completed", {threadId: "main", turn: {id: "current", status: "completed"}});
       }
     });
@@ -570,8 +573,8 @@ it("routes manual and automatic reads on the same thread and shows their activit
       onNativeReviewer: (event) => {
         if (event.tool) childTools.push(event);
       },
-      onReadApproval: async (_, detail, threadId) => {
-        approvals.push({ detail, threadId });
+      onReadApproval: async (_, paths, reason, threadId) => {
+        approvals.push({ paths, reason, threadId });
       },
     };
     const { threadId } = await agent.runTurn(conversation, "Review");
@@ -580,12 +583,17 @@ it("routes manual and automatic reads on the same thread and shows their activit
       { threadId: "specialist", tool: "Calling ReadFile." },
       { threadId: "specialist", tool: "Requested filesystem read access." },
     ]);
-    expect(approvals).toEqual([{ detail: "/external/notes.md", threadId: "specialist" }]);
+    expect(approvals).toEqual([
+      {
+        paths: ["/external/notes.md", "/external/notes-\u202E.md"],
+        reason: "Read the notes",
+        threadId: "specialist",
+      },
+    ]);
     await agent.runTurn(
       {
         ...conversation,
         threadId,
-        autoApprove: true,
         settings: {
           model: "next-model",
           reasoningEffort: "high",
@@ -593,10 +601,9 @@ it("routes manual and automatic reads on the same thread and shows their activit
           networkAccess: true,
         },
       },
-      "Auto review",
+      "Network enabled",
     );
-    expect(mainTools.at(-1)).toBe("Codex is reviewing a permission request.");
-    expect(approvals).toHaveLength(1);
+    expect(approvals).toHaveLength(2);
     await agent.runTurn(
       {
         ...conversation,
@@ -605,10 +612,168 @@ it("routes manual and automatic reads on the same thread and shows their activit
       },
       "Full access",
     );
-    await agent.runTurn({ ...conversation, threadId, autoApprove: false }, "Review manually again");
-    expect(approvals).toHaveLength(2);
+    await agent.runTurn({ ...conversation, threadId }, "Review manually again");
+    expect(approvals).toHaveLength(3);
   } finally {
     agent.close();
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+it("keeps native approvals with the child turn after the parent moves on", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-child-approval-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const assert = require("node:assert/strict");
+    const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+    const event = (method, params) => send({method, params});
+    const complete = (threadId, id) => event("turn/completed", {threadId, turn: {id, status: "completed"}});
+    const request = (id, turnId) => send({id, method: "item/permissions/requestApproval", params: {
+      threadId: "child", turnId, permissions: {fileSystem: {read: ["/external/" + id]}},
+    }});
+    require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params, result} = JSON.parse(line);
+      if (method === "initialize") send({id, result: {}});
+      if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
+      if (method === "thread/start" || method === "thread/resume") send({id, result: {
+        thread: {id: params.threadId ?? "parent"},
+        activePermissionProfile: {id: "reviewbuddy"}, approvalsReviewer: "user",
+      }});
+      if (method === "turn/start" && params.input[0].text.startsWith("First")) {
+        send({id, result: {turn: {id: "first"}}});
+        event("thread/started", {thread: {id: "child", parentThreadId: "parent"}});
+        event("turn/started", {threadId: "child", turn: {id: "child-turn"}});
+        request("after-parent", "child-turn");
+        complete("parent", "first");
+      } else if (method === "turn/start") {
+        send({id, result: {turn: {id: "second"}}});
+        event("item/started", {threadId: "parent", turnId: "second", item: {type: "commandExecution"}});
+        request("stale", "old-child-turn");
+      }
+      if (id === "stale") assert.deepEqual(result.permissions, {});
+      if (id === "after-parent") {
+        assert.deepEqual(result.permissions.fileSystem.read, ["/external/after-parent"]);
+        request("resolved", "child-turn");
+        event("serverRequest/resolved", {threadId: "child", requestId: "resolved"});
+        request("at-finish", "child-turn");
+        complete("child", "child-turn");
+        request("finished", "child-turn");
+      }
+      if (id === "resolved" || id === "at-finish") throw new Error("A closed request got a response");
+      if (id === "finished") {
+        assert.deepEqual(result.permissions, {});
+        complete("parent", "second");
+      }
+    });
+    `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  let approve!: () => void;
+  const decision = new Promise<void>((resolve) => {
+    approve = resolve;
+  });
+  const requests = new Map<string, AbortSignal>();
+  try {
+    const conversation = { prKey: "o/r#7", threadId: "", history: [], model: "fixture", reasoning: "low" };
+    const { threadId } = await agent.runTurn(
+      {
+        ...conversation,
+        onReadApproval: async (signal, [path], _, nativeThreadId) => {
+          expect(nativeThreadId).toBe("child");
+          requests.set(path, signal);
+          if (path === "/external/after-parent") await decision;
+          else await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+        },
+      },
+      "First review",
+    );
+    expect(requests.get("/external/after-parent")?.aborted).toBe(false);
+    let secondStarted = false;
+    const next = agent.runTurn(
+      {
+        ...conversation,
+        threadId,
+        onTool: () => {
+          secondStarted = true;
+        },
+        onReadApproval: async () => {
+          throw new Error("Child approval was routed to the next parent turn");
+        },
+      },
+      "Second review",
+    );
+    await expect.poll(() => secondStarted).toBe(true);
+    approve();
+    await next;
+    expect([...requests.keys()]).toEqual([
+      "/external/after-parent",
+      "/external/resolved",
+      "/external/at-finish",
+    ]);
+    expect(requests.get("/external/resolved")?.aborted).toBe(true);
+    expect(requests.get("/external/at-finish")?.aborted).toBe(true);
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it("blocks a new turn after a failed interrupt until Codex reports the thread idle", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-interrupt-reconcile-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const assert = require("node:assert/strict");
+    const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+    let resumes = 0;
+    let started = 0;
+    require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params} = JSON.parse(line);
+      if (method === "initialize") send({id, result: {}});
+      if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
+      if (method === "thread/start" || method === "thread/resume") send({id, result: {
+        thread: {id: "parent", status: {type: method === "thread/resume" && resumes++ === 0 ? "active" : "idle"}},
+        activePermissionProfile: {id: "reviewbuddy"}, approvalsReviewer: "user",
+      }});
+      if (method === "turn/interrupt") send({id, error: {code: -1, message: "interrupt failed"}});
+      if (method === "turn/start") {
+        const turnId = "turn-" + ++started;
+        send({id, result: {turn: {id: turnId}}});
+        if (started === 1) {
+          send({method: "item/completed", params: {threadId: "parent", turnId, item: {
+            type: "reasoning", summary: ["started"],
+          }}});
+        } else {
+          assert.equal(resumes, 2);
+          assert.equal(params.permissions, "reviewbuddy-write");
+          send({method: "turn/completed", params: {threadId: "parent", turn: {id: turnId, status: "completed"}}});
+        }
+      }
+    });
+    `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  const parent = new AbortController();
+  try {
+    const conversation = { prKey: "o/r#7", threadId: "", history: [], model: "fixture", reasoning: "low" };
+    await expect(
+      agent.runTurn({ ...conversation, signal: parent.signal, onReasoning: () => parent.abort() }, "Review"),
+    ).rejects.toThrow("cancelled before Codex confirmed it ended");
+    const next: AgentConversation = {
+      ...conversation,
+      threadId: "parent",
+      settings: {
+        model: "fixture",
+        reasoningEffort: "low",
+        sandboxMode: "workspace-write",
+        networkAccess: false,
+      },
+    };
+    await expect(agent.runTurn(next, "Blocked")).rejects.toThrow("still finishing the previous turn");
+    await expect(agent.runTurn(next, "Resume")).resolves.toMatchObject({ threadId: "parent" });
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 10_000);

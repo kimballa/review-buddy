@@ -1594,6 +1594,23 @@ body.resizing {
   }
 }
 
+[popovertarget="approvals"] {
+  anchor-name: --approvals-button;
+}
+#approvals {
+  position-anchor: --approvals-button;
+  overflow: auto;
+}
+.approval-menu-button {
+  white-space: nowrap;
+}
+.approval-announcements {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
 [popovertarget="settings"] {
   anchor-name: --settings-button;
 }
@@ -2169,7 +2186,17 @@ dialog.dialog::backdrop {
   justify-content: flex-end;
   gap: 8px;
 }
-.permission pre {
+.permission h3 {
+  margin: 8px 0 4px;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.permission-paths {
+  margin: 0 0 8px;
+  padding-inline-start: 20px;
+}
+.permission pre,
+.permission-paths {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 10em;

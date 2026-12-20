@@ -107,10 +107,10 @@ so; install it or set `[tools] codex_path` (find it with `which codex`) and rest
 **Prompt-injection risk:** the agent reads PR descriptions, comments, and patches written by other
 people, and text in them can try to instruct it. By default the sandbox permits local reads in the
 configured checkout and ReviewBuddy runtime, with network access off. ReviewBuddy puts the PR patch
-in the prompt. In-sandbox reads and searches run without prompting. With Auto on, Codex Auto-review
-evaluates eligible native permission requests. Requests that need a user decision appear in the
-chat. Auto also covers routine ReviewBuddy actions such as filing issues and launching reviewers
-within the configured soft limit. Explicit `danger-full-access` disables the Codex sandbox.
+in the prompt. In-sandbox reads and searches run without prompting. Requests for additional
+filesystem reads always go to the user in the requesting chat. Auto applies immediately to new
+ReviewBuddy actions, such as filing issues and launching reviewers within the configured soft
+limit. Explicit `danger-full-access` disables the Codex sandbox.
 
 To let the agent query GitHub itself, opt in with `sandbox_mode = "workspace-write"` and
 `network_access = true`. Also set `github_token` to a **read-only fine-grained token**, so the

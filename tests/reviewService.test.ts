@@ -2101,7 +2101,7 @@ describe("chat review controls", () => {
   });
 });
 
-it("passes Auto to Codex while keeping requests for a user decision scoped to their chats", async () => {
+it("keeps simultaneous native requests scoped to their chats with Auto on", async () => {
   const store = await Store.open(":memory:");
   const service = makeService(store);
   await service.addPr("7");
@@ -2110,22 +2110,31 @@ it("passes Auto to Codex while keeping requests for a user decision scoped to th
   await Promise.all(keys.map((key) => service.turns.whenIdle(key)));
   service.setAutoApprove(true);
   const cancelled = new AbortController();
-  const autoModes: Array<boolean | undefined> = [];
-  agent.runTurn = async ({ prKey, threadId, onReadApproval, autoApprove }) => {
-    autoModes.push(autoApprove);
-    const names = prKey === keys[0] ? ["docs", "tests"] : ["security"];
-    await Promise.allSettled(
-      names.map((name) => onReadApproval!(cancelled.signal, "/external/" + name, name)),
-    );
+  const callbacks = new Map<string, NonNullable<AgentConversation["onReadApproval"]>>();
+  agent.runTurn = async ({ prKey, threadId, onReadApproval }) => {
+    callbacks.set(prKey, onReadApproval!);
     return { threadId, text: "Reviewed" };
   };
   for (const key of keys) service.sendMessage(key, "Review");
-  await vi.waitFor(() => expect(service.snapshot().permissions).toHaveLength(3));
-  expect(autoModes).toEqual([true, true]);
+  await Promise.all(keys.map((key) => service.turns.whenIdle(key)));
+  const ask = (key: string, name: string): Promise<void> =>
+    callbacks.get(key)!(cancelled.signal, ["/external/" + name], "Compare implementation", name);
+  const responses = Promise.allSettled([
+    ask(keys[0], "docs"),
+    ask(keys[0], "tests"),
+    ask(keys[1], "security"),
+  ]);
+  expect(service.snapshot().permissions).toHaveLength(3);
   const pending = service.snapshot().permissions;
   expect(pending).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ key: keys[0], conversationId: "native:docs", scope: "turn" }),
+      expect.objectContaining({
+        key: keys[0],
+        conversationId: "native:docs",
+        scope: "turn",
+        readPaths: ["/external/docs"],
+        detail: "Compare implementation",
+      }),
       expect.objectContaining({ key: keys[0], conversationId: "native:tests", scope: "turn" }),
       expect.objectContaining({ key: keys[1], conversationId: "native:security", scope: "turn" }),
     ]),
@@ -2133,8 +2142,13 @@ it("passes Auto to Codex while keeping requests for a user decision scoped to th
   const last = pending.find(({ key }) => key === keys[1])!;
   service.decideTool(last.id, true);
   expect(service.snapshot().permissions).toEqual(pending.filter(({ id }) => id !== last.id));
-  cancelled.abort();
-  await Promise.all(keys.map((key) => service.turns.whenIdle(key)));
+  service.stopTracking(keys[0]);
+  expect(await responses).toEqual([
+    expect.objectContaining({ status: "rejected" }),
+    expect.objectContaining({ status: "rejected" }),
+    { status: "fulfilled", value: undefined },
+  ]);
+  await expect(ask(keys[0], "late")).rejects.toThrow();
   expect(service.snapshot().permissions).toEqual([]);
   store.close();
 });

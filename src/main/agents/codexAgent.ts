@@ -16,8 +16,8 @@ type ThreadOptions = Parameters<CodexInstance["startThread"]>[0];
 /**
  * Agent backed by the local Codex App Server, with the SDK fallback when no CLI is on PATH.
  *
- * The default sandbox permits reads in the PR checkout. Codex Auto-review handles eligible
- * native requests in Auto mode. ReviewBuddy displays requests that need a user decision.
+ * The default sandbox permits reads in the PR checkout. Native permission requests always
+ * go through ReviewBuddy so a grant includes only the reads the user approves.
  */
 export class CodexAgent implements ReviewAgent {
   /** @inheritdoc */
@@ -144,7 +144,6 @@ export class CodexAgent implements ReviewAgent {
         this.runtimeDirectory,
         codexPath,
         conversation.workingDirectory,
-        conversation.autoApprove ?? false,
       );
       const options = {
         ...permissions.options,

@@ -13,10 +13,14 @@ export interface AgentConversation {
   history: ConversationMessage[];
   signal?: AbortSignal;
   workingDirectory?: string;
-  autoApprove?: boolean;
   settings?: AgentTurnSettings;
   onTool?: (description: string) => void;
-  onReadApproval?: (signal: AbortSignal, detail: string, nativeThreadId?: string) => Promise<void>;
+  onReadApproval?: (
+    signal: AbortSignal,
+    paths: string[],
+    reason: string,
+    nativeThreadId?: string,
+  ) => Promise<void>;
   reviewerNames?: string[];
   tools?: { specs: object[]; call: (name: string, args: unknown) => Promise<unknown> };
   onReasoning?: (summary: string) => void;

@@ -260,6 +260,7 @@ export interface ToolPermission {
   key: string;
   conversationId: string;
   scope?: "turn";
+  readPaths?: string[];
   tool: string;
   detail: string;
 }
