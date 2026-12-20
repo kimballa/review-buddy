@@ -58,31 +58,6 @@ The app reads your login shell's `PATH` at startup, so `gh`, `codex`, and other 
 installed (for example with Homebrew or npm) are found even when you launch it from Finder or the
 Dock. The app does not include the Codex CLI; install it separately (see below).
 
-## MCP setup
-
-Open ReviewBuddy once, then run the command for your client and start a new session.
-Or ask ReviewBuddy to `/setup-mcp` for Codex or Claude Code. Access is read-only for
-all tracked PRs, even when the app is closed. Try “Show open issues by priority,
-the latest analysis and specialist reports for my-gh-username/my-repo#123.”
-
-### Run from the repo
-
-```sh
-pnpm install && pnpm build
-db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
-codex mcp add reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
-claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
-```
-
-### Setup for installed app users
-
-```sh
-app=/Applications/ReviewBuddy.app/Contents
-db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
-codex mcp add reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
-claude mcp add --scope user reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
-```
-
 ## Using it
 
 - Type `/` in the composer to search skills. Use ↑ and ↓ to choose one, Enter or Tab to insert it, and Escape to dismiss.
@@ -150,6 +125,31 @@ dedicated checkout used only by ReviewBuddy, not your everyday working tree.
 ReviewBuddy starts App Server on the first turn. Development installs can use the npm Codex CLI
 when Codex is absent from PATH. Failed turns show a warning in the PR conversation.
 Set `kind = "fake"` to use canned replies.
+
+## MCP setup
+
+Open ReviewBuddy once, then run the command for your client and start a new session.
+Or ask ReviewBuddy to `/setup-mcp` for Codex or Claude Code. Access is read-only for
+all tracked PRs, even when the app is closed. Try “Show open issues by priority,
+the latest analysis and specialist reports for my-gh-username/my-repo#123.”
+
+### Run from the repo
+
+```sh
+pnpm install && pnpm build
+db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
+codex mcp add reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
+claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
+```
+
+### Setup for installed app users
+
+```sh
+app=/Applications/ReviewBuddy.app/Contents
+db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
+codex mcp add reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
+claude mcp add --scope user reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
+```
 
 ## Customizing reviews
 
