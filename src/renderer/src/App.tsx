@@ -17,7 +17,7 @@ import type {
 } from "../../shared/types";
 import { AddPrDialog } from "./components/AddPrDialog";
 import { ConfigDialog } from "./components/ConfigDialog";
-import { ConversationPane } from "./components/ConversationPane";
+import { ConversationPane, type ApprovalChat } from "./components/ConversationPane";
 import { GhAuthBanner } from "./components/GhAuthBanner";
 import { PaneDivider } from "./components/PaneDivider";
 import { PostCommentDialog } from "./components/PostCommentDialog";
@@ -97,8 +97,10 @@ export function App(): ReactElement {
   const [autoApprove, setOptimisticAutoApprove] = useOptimistic(snapshot?.autoApprove ?? false);
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
   const [approvalChat, setApprovalChat] = useState<
-    Pick<ToolPermission, "key" | "conversationId" | "id"> & { fromApprovalsMenu: boolean }
+    ApprovalChat & { key: string; fromApprovalsMenu: boolean }
   >();
+  // The pane can remount when a filter hides the selected PR.
+  const revealedApprovalRef = useRef<ApprovalChat | undefined>(undefined);
   const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [], issues: [] });
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
   const [repoFilter, setRepoFilter] = useState<string>("all");
@@ -441,6 +443,7 @@ export function App(): ReactElement {
             attach={(issue) => setAttachments((current) => ({ ...current, [selected.key]: issue }))}
             onClose={() => selectPr("")}
             approvalChat={approvalChat}
+            revealedApprovalRef={revealedApprovalRef}
             messages={messages}
             activity={snapshot.activity[selected.key]}
             permissions={snapshot.permissions.filter(({ key }) => key === selected.key)}

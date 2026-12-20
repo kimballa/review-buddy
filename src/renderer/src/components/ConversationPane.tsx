@@ -1,7 +1,7 @@
 // Right-pane view of one PR: header with summary, the agent conversation and activity feed, and a composer.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent, ReactElement } from "react";
+import type { KeyboardEvent, ReactElement, RefObject } from "react";
 import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
@@ -35,6 +35,8 @@ const ENTER_FOLLOW_MS: number = 240;
 /** Composer hint for the platform's newline chord. */
 const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "Ctrl+↵";
 
+export type ApprovalChat = Pick<ToolPermission, "id" | "conversationId">;
+
 /** Props for the conversation pane. */
 export interface ConversationPaneProps {
   /** Selected PR. */
@@ -48,7 +50,8 @@ export interface ConversationPaneProps {
   /** Agent activity for the PR, if any. */
   activity: AgentActivity | undefined;
   permissions: ToolPermission[];
-  approvalChat?: Pick<ToolPermission, "id" | "conversationId">;
+  approvalChat?: ApprovalChat;
+  revealedApprovalRef: RefObject<ApprovalChat | undefined>;
   /** Agent display name. */
   agentName: string;
   /** When true, new messages appear without animating in. */
@@ -221,6 +224,7 @@ export function ConversationPane({
   activity,
   permissions,
   approvalChat,
+  revealedApprovalRef,
   agentName,
   reducedMotion,
   draft,
@@ -254,7 +258,6 @@ export function ConversationPane({
   const chatPermissions = permissions.filter(({ conversationId }) => conversationId === reviewerId);
   const revealApproval = !showIssues && chatPermissions.some(({ id }) => id === approvalChat?.id);
   const approvalRef = useRef<HTMLElement>(null);
-  const revealedApproval = useRef<typeof approvalChat>(undefined);
   const reviewer = reviewers.get(reviewerId) ?? "";
   const messages = allMessages?.filter(
     (message) =>
@@ -299,11 +302,11 @@ export function ConversationPane({
   const animatingAppend: boolean = lastId > appendedAfter;
 
   useLayoutEffect(() => {
-    if (!revealApproval || !approvalRef.current || revealedApproval.current === approvalChat) return;
+    if (!revealApproval || !approvalRef.current || revealedApprovalRef.current === approvalChat) return;
     approvalRef.current.scrollIntoView({ block: "start" });
     approvalRef.current.focus({ preventScroll: true });
-    revealedApproval.current = approvalChat;
-  }, [approvalChat, revealApproval]);
+    revealedApprovalRef.current = approvalChat;
+  }, [approvalChat, revealApproval, revealedApprovalRef]);
 
   useLayoutEffect(() => {
     const thread: HTMLDivElement | null = threadRef.current;

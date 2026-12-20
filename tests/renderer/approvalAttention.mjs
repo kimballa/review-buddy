@@ -24,6 +24,14 @@ const pr = {
   ciStatus: "none",
   userTags: [],
 };
+const otherPr = {
+  ...pr,
+  key: "example/other#43",
+  repo: "example/other",
+  number: 43,
+  title: "Other review",
+  url: "https://github.com/example/other/pull/43",
+};
 const requests = [
   { id: 1, conversationId: "reviewer:Docs", tool: "the first read" },
   { id: 2, conversationId: "reviewer:Docs", tool: "the second read" },
@@ -60,7 +68,7 @@ async function run() {
     ghAuth: { problem: "none" },
     permissions: requests,
     proposals: [],
-    prs: [pr],
+    prs: [pr, otherPr],
   }));
   handle("getMessages", () => messages);
   handle("getIssues", () => []);
@@ -75,7 +83,8 @@ async function run() {
   });
   handle("decideTool", (id, allow) => decisions.push({ id, allow }));
 
-  const render = (read) => window.webContents.executeJavaScript(`(${read})()`);
+  const render = (read, ...args) =>
+    window.webContents.executeJavaScript(`(${read})(...${JSON.stringify(args)})`);
   const press = (keyCode) => {
     window.webContents.sendInputEvent({ type: "keyDown", keyCode });
     window.webContents.sendInputEvent({ type: "keyUp", keyCode });
@@ -91,6 +100,7 @@ async function run() {
 
   await window.loadFile(join(out, "renderer/index.html"));
   await waitFor(() => render(glowing), "unseen approvals should light the PR row");
+  await render(() => document.fonts.ready.then(() => true));
 
   await activatePr();
   await waitFor(() => viewAttempts.length === 1, "activating the row should open the first card");
@@ -120,6 +130,28 @@ async function run() {
   assert.equal(await render(focusedCard), "Allow the third read?");
   assert.deepEqual(viewAttempts, [1, 1, 2, 3]);
   assert.equal(await render(pendingCount), "3", "viewed requests should all still be pending");
+
+  const changeRepo = (repo) => {
+    const filter = document.querySelector('select[aria-label="Filter by repository"]');
+    filter.focus();
+    filter.value = repo;
+    filter.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  await render(changeRepo, otherPr.repo);
+  await waitFor(
+    () => render(() => !document.querySelector(".content")),
+    "filtering out the selected PR should close its pane",
+  );
+  await render(changeRepo, "all");
+  await waitFor(
+    () => render(() => document.querySelector(".permission h2")?.textContent === "Allow the third read?"),
+    "clearing the filter should restore the pending approval",
+  );
+  assert.equal(
+    await render(() => document.activeElement?.getAttribute("aria-label")),
+    "Filter by repository",
+    "restoring the approval pane should leave focus on the filter",
+  );
   assert.deepEqual(decisions, [], "routing and viewing must leave approval decisions to the user");
 }
 
