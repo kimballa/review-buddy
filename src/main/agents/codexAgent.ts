@@ -149,6 +149,7 @@ export class CodexAgent implements ReviewAgent {
         (event) => conversation.onNativeReviewer?.(event),
         conversation.onReasoning,
         conversation.tools,
+        conversation.signal,
       );
     }
     if (conversation.tools?.specs.length)

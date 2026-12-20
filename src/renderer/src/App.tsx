@@ -255,7 +255,7 @@ export function App(): ReactElement {
           show done
         </label>
         <span className="spacer" />
-        <Tooltip content="Automatically allow local issue changes and requested reviewer launches for this session">
+        <Tooltip content="Allow issue changes and reviewer launches up to the soft limit. Editing user findings beyond status still requires approval.">
           <label className="auto-mode">
             <input
               type="checkbox"

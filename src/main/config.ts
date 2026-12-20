@@ -64,6 +64,8 @@ export interface ToolsConfig {
 /** Parsed preferences with defaults applied. */
 export interface AppConfig {
   reviewAgents: Reviewer[];
+  reviewerSoftLimit: number;
+  reviewerHardLimit: number;
   /** `owner/name` used when a bare PR number is added; empty when unset. */
   defaultRepo: string;
   /** Theme preference. */
@@ -95,6 +97,24 @@ export interface AppConfig {
 
 const DEFAULT_POLL_SECONDS: number = 90;
 
+function reviewerLimits(
+  soft: unknown,
+  hard: unknown,
+): Pick<AppConfig, "reviewerSoftLimit" | "reviewerHardLimit"> {
+  if (
+    typeof soft !== "number" ||
+    typeof hard !== "number" ||
+    !Number.isSafeInteger(soft) ||
+    !Number.isSafeInteger(hard) ||
+    soft < 0 ||
+    hard < soft
+  )
+    throw new Error(
+      "Reviewer limits must be nonnegative whole numbers with the soft limit at or below the hard limit.",
+    );
+  return { reviewerSoftLimit: soft, reviewerHardLimit: hard };
+}
+
 /**
  * Returns the configuration used when no file exists.
  *
@@ -103,6 +123,8 @@ const DEFAULT_POLL_SECONDS: number = 90;
 export function defaultConfig(): AppConfig {
   return {
     reviewAgents: [],
+    reviewerSoftLimit: 3,
+    reviewerHardLimit: 8,
     defaultRepo: "",
     theme: "system",
     cursor: "bar",
@@ -182,6 +204,16 @@ export function parseConfig(text: string): AppConfig {
   const listWidth: number | undefined = wholeNumber(window.list_width);
   return {
     reviewAgents: parseReviewers(data),
+    ...reviewerLimits(
+      agent.reviewer_soft_limit ??
+        Math.min(
+          defaults.reviewerSoftLimit,
+          typeof agent.reviewer_hard_limit === "number"
+            ? agent.reviewer_hard_limit
+            : defaults.reviewerHardLimit,
+        ),
+      agent.reviewer_hard_limit ?? defaults.reviewerHardLimit,
+    ),
     defaultRepo,
     theme: toThemePreference(data.theme),
     cursor: isCursorPreference(data.cursor) ? data.cursor : defaults.cursor,
@@ -284,6 +316,9 @@ ${windowBoundsToml(config.window)}maximized = ${config.window.maximized}
 [agent]
 # "codex" (Codex SDK, uses your ~/.codex login) or "fake" (canned replies, no credentials).
 kind = ${tomlValue(config.agent.kind)}
+# Per turn. Auto asks beyond the soft limit. Nothing above the hard limit starts.
+reviewer_soft_limit = ${config.reviewerSoftLimit}
+reviewer_hard_limit = ${config.reviewerHardLimit}
 # Codex sandbox: "read-only" (default), "workspace-write", or "danger-full-access".
 # ReviewBuddy fetches patches itself, so the agent needs neither writes nor network by default.
 sandbox_mode = ${tomlValue(config.agent.sandboxMode)}
@@ -352,6 +387,8 @@ export function settingsView(config: AppConfig, trackedRepos: string[]): Setting
     prefersReducedMotion: config.prefersReducedMotion ?? null,
     defaultRepo: config.defaultRepo,
     pollIntervalSeconds: config.pollIntervalSeconds,
+    reviewerSoftLimit: config.reviewerSoftLimit,
+    reviewerHardLimit: config.reviewerHardLimit,
     reviewerLogin: config.reviewerLogin,
     model: agent.model,
     reasoningEffort: agent.reasoningEffort,
@@ -377,6 +414,8 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
     "prefersReducedMotion",
     "defaultRepo",
     "pollIntervalSeconds",
+    "reviewerSoftLimit",
+    "reviewerHardLimit",
     "reviewerLogin",
     "model",
     "reasoningEffort",
@@ -472,6 +511,10 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
       prefersReducedMotion === undefined ? config.prefersReducedMotion : (prefersReducedMotion ?? undefined),
     defaultRepo,
     pollIntervalSeconds: pollIntervalSeconds ?? config.pollIntervalSeconds,
+    ...reviewerLimits(
+      fields.reviewerSoftLimit === undefined ? config.reviewerSoftLimit : fields.reviewerSoftLimit,
+      fields.reviewerHardLimit === undefined ? config.reviewerHardLimit : fields.reviewerHardLimit,
+    ),
     reviewerLogin: editedText("reviewerLogin", "Reviewer login", config.reviewerLogin),
     repositories,
     agent: {

@@ -1107,3 +1107,209 @@ it.each(["chat", "followUp", "reviewers"])(
     store.close();
   },
 );
+
+describe("chat review controls", () => {
+  const key = "o/r#7";
+  async function setup() {
+    const store = await Store.open(join(dir, "review.sqlite"));
+    const service = makeService(store);
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    service.setAutoApprove(true);
+    return { store, service };
+  }
+
+  it("requires approval before changing user content even alongside resolution", async () => {
+    const { store, service } = await setup();
+    service.saveIssue(key, { body: "Original finding" });
+    const [{ id }] = service.issues(key);
+    const results: string[] = [];
+    agent.runTurn = async ({ tools, threadId }) => {
+      const edit = (args: object) => tools!.call("EditIssue", { id, ...args });
+      await edit({ status: "resolved" });
+      await edit({ body: "Rewrite", status: "open" }).catch((e) => results.push(e.message));
+      await edit({ source: "ReviewBuddy" }).catch((e) => results.push(e.message));
+      await edit({ priority: "P1" });
+      return { threadId, text: "edited" };
+    };
+    service.sendMessage(key, "Review issues");
+    await vi.waitFor(() => expect(service.snapshot().permission?.tool).toBe("EditIssue"));
+    const request = service.snapshot().permission!;
+    expect(JSON.parse(request.detail)).toMatchObject({
+      before: { body: "Original finding", status: "resolved" },
+      after: { body: "Rewrite", status: "open" },
+    });
+    service.decideTool(request.id, false);
+    await vi.waitFor(() => expect(service.snapshot().permission?.detail).toContain("P1"));
+    service.decideTool(service.snapshot().permission!.id, true);
+    await service.turns.whenIdle(key);
+    expect(results).toEqual([expect.stringContaining("denied"), expect.stringContaining("source")]);
+    expect(service.issues(key)).toMatchObject([
+      { source: "User", body: "Original finding", status: "resolved", priority: "P1" },
+    ]);
+    store.close();
+  });
+
+  it("reserves concurrent launches, prompts above the soft limit and rejects duplicates and overflow", async () => {
+    const { store, service } = await setup();
+    service.currentConfig.reviewerSoftLimit = 1;
+    service.currentConfig.reviewerHardLimit = 2;
+    const run = agent.runTurn.bind(agent);
+    let errors: string[] = [];
+    agent.runTurn = async (c, p) => {
+      if (p.startsWith("[skill:chat]")) {
+        errors = await Promise.all(
+          ["Docs", "docs", "Tests", "Other"].map((name) =>
+            c.tools!.call("StartReviewer", { name, focus: "Check quality" }).then(
+              () => "",
+              (e) => e.message,
+            ),
+          ),
+        );
+      }
+      return run(c, p);
+    };
+    service.sendMessage(key, "Please review");
+    await vi.waitFor(() => expect(service.snapshot().permission?.detail).toContain("Tests"));
+    service.decideTool(service.snapshot().permission!.id, true);
+    await service.turns.whenIdle(key);
+    expect(errors).toEqual([
+      "",
+      expect.stringContaining("already"),
+      "",
+      expect.stringContaining("hard limit"),
+    ]);
+    expect(service.messages(key).flatMap((m) => m.launch ?? [])).toEqual(["Docs", "Tests"]);
+    store.close();
+  });
+
+  it("pins the patch across specialists and drains the old revision before new work", async () => {
+    const { store, service } = await setup();
+    const run = agent.runTurn.bind(agent);
+    const heads: string[] = [];
+    const order: string[] = [];
+    agent.runTurn = async (c, p) => {
+      if (p.startsWith("[skill:chat]") && p.includes("start pair")) {
+        for (const name of ["A", "B"]) {
+          const result = (await c.tools!.call("StartReviewer", { name, focus: "Inspect this patch" })) as {
+            head: string;
+          };
+          heads.push(result.head);
+          if (name === "A") {
+            pr.head = "bbbbbbb2";
+            patchText = "diff --git a/x b/x\n+replacement\n";
+            await service.pollPr(key);
+            service.sendMessage(key, "next message");
+          }
+        }
+        order.push("combined");
+      } else if (p.startsWith("[skill:follow-up]")) order.push("follow");
+      else if (p.startsWith("[skill:chat]")) order.push("next");
+      return run(c, p);
+    };
+    service.sendMessage(key, "start pair");
+    await service.turns.whenIdle(key);
+    expect(heads).toEqual(["aaaaaaa1", "aaaaaaa1"]);
+    expect(order).toEqual(["combined", "follow", "next"]);
+    expect(agent.prompts.filter((p) => p.startsWith("[skill:specialist]"))).toEqual([
+      expect.stringContaining("+changed"),
+      expect.stringContaining("+changed"),
+    ]);
+    expect(store.pendingChatReview(key)).toBeUndefined();
+    store.close();
+  });
+
+  it("excludes an approved card reviewer even while the chat turn owns the queue", async () => {
+    const { store, service } = await setup();
+    service.saveReviewers([{ repo: "", name: "API", trigger: "APIs", instruction: "Check endpoints." }]);
+    const request = store.addMessage(
+      key,
+      "agent",
+      '```reviewbuddy-additional-reviewers\n{"reviewers":["API"]}\n```',
+      { reviewerRequest: "pending" },
+    );
+    const run = agent.runTurn.bind(agent);
+    let error = "";
+    agent.runTurn = async (c, p) => {
+      if (p.startsWith("[skill:chat]")) {
+        service.startReviewers(key, request.id);
+        await c.tools!.call("StartReviewer", { name: "api" }).catch((e) => {
+          error = e.message;
+        });
+      }
+      return run(c, p);
+    };
+    service.sendMessage(key, "More review");
+    await service.turns.whenIdle(key);
+    expect(error).toContain("already");
+    expect(service.messages(key).flatMap((m) => m.launch ?? [])).toEqual(["API"]);
+    store.close();
+  });
+
+  it("recovers completed chat findings after restart with the original patch, without relaunching", async () => {
+    const { store, service } = await setup();
+    const run = agent.runTurn.bind(agent);
+    agent.runTurn = async (c, p) => {
+      if (!p.startsWith("[skill:chat]")) return run(c, p);
+      await c.tools!.call("StartReviewer", { name: "Database", focus: "Check locks" });
+      throw new Error("Simulated disconnect before triage");
+    };
+    service.sendMessage(key, "Review migrations");
+    await service.turns.whenIdle(key);
+    expect(store.pendingChatReview(key)?.head).toBe("aaaaaaa1");
+    store.movePr(key, "done", 0);
+    store.close();
+    agent = new RecordingAgent();
+    patchText = "different revision";
+    const reopened = await Store.open(join(dir, "review.sqlite"));
+    const restarted = makeService(reopened);
+    try {
+      restarted.startPolling();
+      await restarted.turns.whenIdle(key);
+      expect(agent.prompts).toEqual([expect.stringContaining("backfill")]);
+      expect(agent.prompts[0]).toContain("+changed");
+      expect(agent.prompts[0]).toContain("aaaaaaa1");
+      expect(reopened.pendingChatReview(key)).toBeUndefined();
+      expect(reopened.listMessages(key).flatMap((m) => m.launch ?? [])).toEqual(["Database"]);
+    } finally {
+      restarted.close();
+      reopened.close();
+    }
+  });
+
+  it("cancels a child and its outstanding permission on parent failure, rejecting late writes", async () => {
+    const { store, service } = await setup();
+    service.setAutoApprove(false);
+    let child: AgentConversation | undefined;
+    let childError = "";
+    let ready!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    agent.runTurn = async (c, p) => {
+      if (p.startsWith("[skill:specialist]")) {
+        child = c;
+        const edit = c.tools!.call("CreateIssue", { body: "Cancelled" });
+        ready();
+        await edit.catch((e) => {
+          childError = e.message;
+        });
+        return { threadId: "", text: "late" };
+      }
+      void c.tools!.call("StartReviewer", { name: "Docs", focus: "Check wording" }).catch(() => undefined);
+      await waiting;
+      throw new Error("Parent interrupted");
+    };
+    service.sendMessage(key, "Review");
+    await vi.waitFor(() => expect(service.snapshot().permission?.tool).toBe("StartReviewer"));
+    service.decideTool(service.snapshot().permission!.id, true);
+    await service.turns.whenIdle(key);
+    expect(child?.signal?.aborted).toBe(true);
+    expect(childError).toContain("denied");
+    expect(service.snapshot().permission).toBeUndefined();
+    await expect(child!.tools!.call("CreateIssue", { body: "late" })).rejects.toThrow();
+    expect(service.issues(key)).toEqual([]);
+    expect(service.messages(key).some((m) => m.body === "late")).toBe(false);
+    store.close();
+  });
+});

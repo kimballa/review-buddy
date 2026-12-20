@@ -27,6 +27,7 @@ interface PrQueueState {
   running: boolean;
   firstLookPending: boolean;
   followUpPending: boolean;
+  newRevision: boolean;
   activity: string[];
   messages: QueuedMessage[];
   reviewerRequests: Set<number>;
@@ -37,7 +38,8 @@ interface PrQueueState {
  * Schedules agent turns so each PR conversation runs at most one turn at a time.
  *
  * While a turn runs, new user messages queue and new GitHub activity is recorded as pending. When
- * the turn ends, queued messages run first as a single chat turn, then any pending activity runs
+ * the turn ends, a new revision takes priority so chat sees its patch. Otherwise queued messages
+ * run first as a single chat turn, then any pending activity runs
  * as a single follow-up turn covering everything since the last reviewed commit. Additional
  * reviewers run after the follow-up. A pending first look always runs first.
  */
@@ -64,6 +66,7 @@ export class TurnQueue {
         running: false,
         firstLookPending: false,
         followUpPending: false,
+        newRevision: false,
         activity: [],
         messages: [],
         reviewerRequests: new Set(),
@@ -92,11 +95,13 @@ export class TurnQueue {
    *
    * @param prKey PR key.
    * @param note Short description of the activity, e.g. "2 new commits".
+   * @param newRevision Run before queued chat so it sees the latest patch.
    */
-  requestFollowUp(prKey: string, note: string): void {
+  requestFollowUp(prKey: string, note: string, newRevision = false): void {
     const state: PrQueueState = this.state(prKey);
     const collapsed: boolean = state.followUpPending;
     state.followUpPending = true;
+    state.newRevision ||= newRevision;
     state.activity.push(note);
     log.info(
       "agent",
@@ -189,11 +194,12 @@ export class TurnQueue {
       state.firstLookPending = false;
       return { kind: "firstLook" };
     }
-    if (state.messages.length > 0) {
+    if (state.messages.length > 0 && !state.newRevision) {
       return { kind: "chat", messages: state.messages.splice(0).map((message) => message.body) };
     }
     if (state.followUpPending) {
       state.followUpPending = false;
+      state.newRevision = false;
       return { kind: "followUp", activity: state.activity.splice(0) };
     }
     const requestId = state.reviewerRequests.values().next().value;

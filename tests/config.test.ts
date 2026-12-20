@@ -223,3 +223,12 @@ it("keeps config files private and omits TOML values from parse errors", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("round trips reviewer limits and rejects conflicting or fractional values", () => {
+  const config = parseConfig("[agent]\nreviewer_soft_limit=0\nreviewer_hard_limit=4");
+  expect(settingsView(config, [])).toMatchObject({ reviewerSoftLimit: 0, reviewerHardLimit: 4 });
+  const changed = applySettings(config, { reviewerSoftLimit: 2, reviewerHardLimit: 3 });
+  expect(parseConfig(renderConfig(changed))).toEqual(changed);
+  expect(() => applySettings(config, { reviewerSoftLimit: 5 })).toThrow("Reviewer limits");
+  expect(() => parseConfig("[agent]\nreviewer_soft_limit=1.2")).toThrow("Reviewer limits");
+});

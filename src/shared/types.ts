@@ -124,7 +124,7 @@ export interface ConversationMessage {
   template?: string;
   launch?: string;
   reviewerRequest?: ReviewerRequestStatus;
-  /** Originating approval card for a persisted reviewer outcome. */
+  /** Originating approval card or chat review request for a persisted outcome. */
   reviewerRequestId?: number;
   /** Fingerprint of the PR revision and patch supplied to a specialist. */
   reviewerDiff?: string;

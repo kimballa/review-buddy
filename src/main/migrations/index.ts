@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { Umzug } from "umzug";
+import { chatReviews } from "./chatReviews";
 import { initial } from "./initial";
 import { issues } from "./issues";
 import { messageReview } from "./messageReview";
@@ -17,6 +18,7 @@ const migrations = [
   reviewerDetails,
   issues,
   tracking,
+  chatReviews,
 ];
 
 /** Hold the SQLite write lock from reading the ledger through committing all pending changes. */

@@ -49,6 +49,7 @@ import { wholePrContext, templateFor, expand, chatPrompt, firstLookPrompt, follo
 import type { PrDetails, PromptContext } from "./skills";
 import type { Store } from "./store";
 import { issueTools, startReviewerTool, issueFields, requestedReviewer } from "./reviewTools";
+import { ReviewWave, type ReviewSnapshot } from "./reviewWave";
 import { TurnQueue } from "./turnQueue";
 import type { TurnJob } from "./turnQueue";
 
@@ -77,7 +78,6 @@ export interface ReviewServiceDeps {
 
 /** GitHub's limit on the length of a comment. */
 const MAX_COMMENT_CHARS: number = 65536;
-const AUTOMATIC_REVIEWER_LIMIT: number = 3;
 
 function short(sha: string): string {
   return sha.slice(0, 7);
@@ -99,6 +99,7 @@ export class ReviewService {
   private settingsDraft?: { revision: string; config: AppConfig };
   private savingSettings = false;
   private readonly queue: TurnQueue;
+  private readonly waves = new Map<string, ReviewWave>();
   private readonly runningReviewers = new Map<string, Set<string>>();
   private readonly reviewerCatchUps = new Set<number>();
   private readonly now: () => Date;
@@ -241,9 +242,10 @@ export class ReviewService {
     agent: string,
     tool: string,
     detail: string,
+    requireApproval = false,
   ): Promise<void> {
     signal.throwIfAborted();
-    if (this.autoApprove) return;
+    if (this.autoApprove && !requireApproval) return;
     const id = ++this.nextPermission;
     const allowed = await new Promise<boolean>((resolve) => {
       const cancel = () => this.decideTool(id, false);
@@ -455,6 +457,8 @@ export class ReviewService {
         const section = sectionForState(restored.section, snap.state);
         this.deps.store.movePr(restored.key, section, restored.position);
         this.deps.onChange(restored.key);
+        const pending = this.deps.store.pendingChatReview(restored.key);
+        if (pending) this.queue.requestReviewers(restored.key, pending.id);
         if (isPolledSection(section)) this.requestCatchUp(restored.key, snap.headSha);
         return { ok: true, key: restored.key };
       }
@@ -495,6 +499,7 @@ export class ReviewService {
 
   stopTracking(key: string): void {
     if (!this.deps.store.getPr(key)) return;
+    this.waves.get(key)?.parent.abort();
     this.deps.store.stopTracking(key);
     this.catchUpRequested.delete(key);
     this.fileIndexes.delete(key);
@@ -659,6 +664,8 @@ export class ReviewService {
     if (!reviewersFor(this.config.reviewAgents, pr.repo).some(({ name }) => name === candidate)) {
       return { ok: false, error: "That reviewer is no longer configured for this PR." };
     }
+    if (this.config.reviewerHardLimit === 0 || this.reviewerBusy(key, candidate))
+      return { ok: false, error: "Reviewer unavailable or already queued." };
     if (names.length === 1) return this.startReviewers(key, request.id);
     const id = this.deps.store.splitReviewerRequest(
       key,
@@ -682,6 +689,10 @@ export class ReviewService {
     const reviewers = this.reviewersForRequest(pr, request);
     if (!reviewers)
       return { ok: false, error: "The reviewers on this card are no longer configured for this PR." };
+    if (reviewers.length > this.config.reviewerHardLimit)
+      return { ok: false, error: "Reviewer hard limit exceeded." };
+    if (reviewers.some((r) => this.reviewerBusy(key, r.name)))
+      return { ok: false, error: "A reviewer is already requested or queued." };
     const approval =
       (status === "retry" ? "Retry reviewers: " : "Start reviewers: ") +
       reviewers.map(({ name }) => name).join(", ");
@@ -696,7 +707,10 @@ export class ReviewService {
     if (!names) return undefined;
     const available = new Map(reviewersFor(this.config.reviewAgents, pr.repo).map((row) => [row.name, row]));
     const reviewers = names.flatMap((name) => available.get(name) ?? []);
-    return reviewers.length === names.length ? reviewers : undefined;
+    return reviewers.length === names.length &&
+      new Set(names.map((name) => name.toLowerCase())).size === names.length
+      ? reviewers
+      : undefined;
   }
 
   /**
@@ -853,6 +867,7 @@ export class ReviewService {
   /** Stops polling and releases the Codex App Server connection. */
   close(): void {
     this.stopPolling();
+    for (const wave of this.waves.values()) wave.parent.abort();
     this.deps.agent.close?.();
   }
 
@@ -951,6 +966,8 @@ export class ReviewService {
       this.pollChanges += 1;
       log.info("poll", `${key}: ${events.join("; ")}`);
     }
+    const wave = this.waves.get(key);
+    if (wave?.head && wave.head !== snap.headSha) wave.superseded();
     this.applySnapshot(key, snap);
     if (ciChanged && snap.ci.status !== "pending") {
       this.deps.store.addMessage(key, "activity", `CI ${snap.ci.status}: ${snap.ci.detail}`);
@@ -973,7 +990,7 @@ export class ReviewService {
     for (const note of notes) this.deps.store.addMessage(key, "activity", note);
     this.deps.onChange(key);
     if (notes.length > 0) {
-      this.queue.requestFollowUp(key, notes.join("; "));
+      this.queue.requestFollowUp(key, notes.join("; "), pr.headSha !== snap.headSha);
     } else {
       this.requestCatchUp(key, snap.headSha);
     }
@@ -1059,19 +1076,40 @@ export class ReviewService {
    * @param job Turn to run.
    */
   private async runTurn(key: string, job: TurnJob): Promise<void> {
-    const reviewerCatchUpAttempted = job.kind === "reviewers" && this.reviewerCatchUps.delete(job.requestId);
-    const pr: TrackedPr | undefined = this.deps.store.getPr(key);
-    if (!pr) return;
+    const tracked = this.deps.store.getPr(key);
+    if (!tracked) return;
+    const wave = new ReviewWave(tracked.headSha);
+    this.waves.set(key, wave);
     try {
+      await this.executeTurn(tracked, job, wave);
+    } finally {
+      await wave.finish();
+      this.waves.delete(key);
+    }
+  }
+
+  private async executeTurn(pr: TrackedPr, job: TurnJob, wave: ReviewWave): Promise<void> {
+    const { key } = pr;
+    const reviewerCatchUpAttempted = job.kind === "reviewers" && this.reviewerCatchUps.delete(job.requestId);
+    try {
+      const pending = this.deps.store.pendingChatReview(key);
+      if (pending) {
+        await this.recoverChatReview(key, pending);
+        if (job.kind === "reviewers" && job.requestId === pending.id) return;
+      }
       const context: PromptContext = await this.promptContext(pr);
+      wave.parent.signal.throwIfAborted();
       if (job.kind === "reviewers") {
         const messages = this.messages(key);
         const request = messages.find(({ id }) => id === job.requestId);
         if (request?.reviewerRequest !== "queued" && request?.reviewerRequest !== "running") return;
         const { store } = this.deps;
         const reviewers = this.reviewersForRequest(pr, request);
+        if (reviewers && reviewers.length > this.config.reviewerHardLimit)
+          throw new Error("Reviewer hard limit exceeded.");
         if (!reviewers) throw new Error("The reviewers on this card are no longer configured for this PR.");
         const details = await this.prDetails(pr);
+        wave.head = details.headSha;
         if (pr.lastReviewedSha && pr.lastReviewedSha !== details.headSha) {
           if (reviewerCatchUpAttempted) {
             throw new Error("The main review has not caught up to the current PR revision.");
@@ -1116,6 +1154,7 @@ export class ReviewService {
       if (job.kind === "firstLook") {
         const details = await this.prDetails(pr);
         const patch = await this.wholePrDiff(pr, details.headSha);
+        wave.head = details.headSha;
         firstLook = { details, patch };
         prompt = firstLookPrompt(context, patch, details, template);
         reviewedSha = details.headSha;
@@ -1125,6 +1164,7 @@ export class ReviewService {
         const from: string = threadId ? pr.lastReviewedSha : "";
         const details = await this.prDetails(pr);
         const to = details.headSha;
+        wave.head = to;
         let patch: string = "";
         let patchNote: string = "";
         let handOffText: string = "follow-up on new activity";
@@ -1163,6 +1203,8 @@ export class ReviewService {
         if (!threadId) {
           const details = await this.prDetails(pr);
           const patch = await this.wholePrDiff(pr, details.headSha);
+          wave.snapshot = Promise.resolve({ details, patch });
+          wave.head = details.headSha;
           prompt += "\n\n" + wholePrContext(context, details, patch);
         }
         this.handOff(key, "your message", template);
@@ -1182,11 +1224,14 @@ export class ReviewService {
         "agent",
         `${key} ${this.deps.agent.name} replied in ${elapsed(started)} (${reply.text.length} chars)`,
       );
-      if (reply.threadId && reply.threadId !== threadId)
-        this.deps.store.setAgentThreadId(key, reply.threadId);
-      this.deps.store.addMessage(key, "agent", reply.text);
-      if (reviewedSha) this.deps.store.updatePr(key, { lastReviewedSha: reviewedSha });
-      this.applyDirectives(key, parseDirectives(reply.text));
+      const { store } = this.deps;
+      store.transaction(() => {
+        if (reply.threadId && reply.threadId !== threadId) store.setAgentThreadId(key, reply.threadId);
+        store.addMessage(key, "agent", reply.text, { reviewerRequestId: wave.requestId });
+        if (reviewedSha) store.updatePr(key, { lastReviewedSha: reviewedSha });
+        this.applyDirectives(key, parseDirectives(reply.text));
+        if (wave.requestId) store.finishChatReview(key, wave.requestId);
+      });
       if (firstLook) await this.specialistReviews(pr, context, firstLook.details, firstLook.patch);
     } catch (error: unknown) {
       if (!this.deps.store.getPr(key)) return;
@@ -1204,6 +1249,47 @@ export class ReviewService {
     this.deps.onChange(key);
   }
 
+  private async recoverChatReview(
+    key: string,
+    pending: { id: number; head: string; context: string },
+  ): Promise<void> {
+    const { store } = this.deps;
+    const related = this.messages(key).filter((m) => m.reviewerRequestId === pending.id);
+    const feedback = related.flatMap((m) =>
+      m.reviewer && m.role === "agent" ? [{ name: m.reviewer, feedback: m.body }] : [],
+    );
+    const interrupted = related.flatMap((m) =>
+      m.launch && !feedback.some((r) => r.name === m.launch) ? [m.launch] : [],
+    );
+    let reply: AgentReply | undefined;
+    if (feedback.length) {
+      const template = templateFor("combine-reviews", this.deps.promptsDir);
+      reply = await this.runAgent(
+        { prKey: key, threadId: store.getAgentThreadId(key), history: this.mainHistory(key) },
+        "Recover interrupted triage for revision " +
+          pending.head +
+          ". Use only these reports and this patch. Check existing issues before filing findings.\n" +
+          pending.context +
+          "\n" +
+          expand(template, { FEEDBACK: JSON.stringify(feedback) }),
+      );
+    }
+    store.transaction(() => {
+      if (interrupted.length)
+        store.addMessage(
+          key,
+          "system",
+          "Interrupted reviews: " + interrupted.join(", ") + ". Ask again to rerun them.",
+        );
+      if (reply) {
+        if (reply.threadId) store.setAgentThreadId(key, reply.threadId);
+        store.addMessage(key, "agent", reply.text, { reviewerRequestId: pending.id });
+        this.applyDirectives(key, parseDirectives(reply.text));
+      }
+      store.finishChatReview(key, pending.id);
+    });
+  }
+
   private handOff(key: string, what: string, template: string): void {
     this.deps.store.addMessage(key, "activity", `Handed to ReviewBuddy: ${what}.`, { template });
     this.deps.onChange(key);
@@ -1219,6 +1305,87 @@ export class ReviewService {
     return true;
   }
 
+  private reviewerBusy(key: string, name: string): boolean {
+    const normalized = name.toLowerCase();
+    if (this.waves.get(key)?.names.has(normalized)) return true;
+    return this.messages(key).some(
+      (m) =>
+        m.role === "agent" &&
+        (m.reviewerRequest === "queued" || m.reviewerRequest === "running") &&
+        parseDirectives(m.body).additionalReviewers?.some(
+          (candidate) => candidate.toLowerCase() === normalized,
+        ),
+    );
+  }
+
+  private async loadReviewSnapshot(pr: TrackedPr, signal: AbortSignal): Promise<ReviewSnapshot> {
+    const details = await this.prDetails(pr);
+    signal.throwIfAborted();
+    if (pr.lastReviewedSha && pr.lastReviewedSha !== details.headSha) {
+      this.queue.requestFollowUp(pr.key, "New PR revision found before specialist launch", true);
+      throw new Error(
+        "The PR has changed. A follow-up is queued. Do not launch reviewers on the old revision.",
+      );
+    }
+    const patch = await this.wholePrDiff(pr, details.headSha);
+    return { details, patch };
+  }
+
+  private async startChatReviewer(
+    pr: TrackedPr,
+    wave: ReviewWave,
+    parent: AbortSignal,
+    selected: Reviewer,
+    detail: string,
+  ): Promise<unknown> {
+    const { key } = pr;
+    const signal = AbortSignal.any([parent, wave.specialists.signal]);
+    signal.throwIfAborted();
+    const name = selected.name.toLowerCase();
+    if (this.reviewerBusy(key, name)) throw new Error("Reviewer already requested or queued.");
+    if (wave.names.size >= this.config.reviewerHardLimit) throw new Error("Reviewer hard limit reached.");
+    // Reserve before awaiting approval so concurrent tool calls cannot oversubscribe.
+    wave.names.add(name);
+    let started = false;
+    try {
+      await this.authorize(
+        signal,
+        key,
+        "ReviewBuddy",
+        "StartReviewer",
+        detail,
+        wave.names.size > this.config.reviewerSoftLimit,
+      );
+      signal.throwIfAborted();
+      const { details, patch } = await wave.pinnedSnapshot(signal, () => this.loadReviewSnapshot(pr, signal));
+      signal.throwIfAborted();
+      const context = await this.promptContext(pr);
+      signal.throwIfAborted();
+      wave.head = details.headSha;
+      wave.requestId ??= this.deps.store.beginChatReview(
+        key,
+        wave.head,
+        wholePrContext(context, details, patch),
+      );
+      started = true;
+      const [result] = await this.collectReviews(
+        pr,
+        context,
+        details,
+        patch,
+        [selected],
+        templateFor("specialist-review", this.deps.promptsDir),
+        { id: wave.requestId, diff: wave.head, outcomes: [] },
+        signal,
+      );
+      signal.throwIfAborted();
+      if (!result) throw new Error("Reviewer failed.");
+      return { ...result, head: wave.head, issues: this.issues(key) };
+    } finally {
+      if (!started) wave.names.delete(name);
+    }
+  }
+
   private reviewTools(
     pr: TrackedPr,
     available: Reviewer[],
@@ -1230,7 +1397,7 @@ export class ReviewService {
     const { key } = pr;
     const { store, onChange } = this.deps;
     const actor = reviewer ?? "ReviewBuddy";
-    const launched = new Set<string>();
+    const wave = this.waves.get(key)!;
     return {
       specs: reviewer ? issueTools : [...issueTools, startReviewerTool],
       call: async (tool, args) => {
@@ -1240,23 +1407,13 @@ export class ReviewService {
         if (tool === "ListIssues") return this.issues(key);
         if (tool === "StartReviewer" && chat) {
           const { selected, detail } = requestedReviewer(args, available, pr.repo);
-          if (launched.has(selected.name)) throw new Error("Already requested this reviewer.");
-          launched.add(selected.name);
-          await this.authorize(signal, key, actor, tool, detail);
-          const context = await this.promptContext(pr);
-          const details = await this.prDetails(pr);
-          const patch = await this.wholePrDiff(pr, details.headSha);
-          signal.throwIfAborted();
-          const [result] = await this.collectReviews(
-            pr,
-            context,
-            details,
-            patch,
-            [selected],
-            templateFor("specialist-review", this.deps.promptsDir),
-          );
-          if (!result) throw new Error("Reviewer failed.");
-          return { ...result, head: details.headSha, issues: this.issues(key) };
+          const task = this.startChatReviewer(pr, wave, signal, selected, detail);
+          wave.pending.add(task);
+          try {
+            return await task;
+          } finally {
+            wave.pending.delete(task);
+          }
         }
         if (tool !== "CreateIssue" && tool !== "EditIssue")
           throw new Error("Tool unavailable for this turn.");
@@ -1274,12 +1431,23 @@ export class ReviewService {
           throw new Error("Use a reporting specialist as source or omit it.");
         const data = issueFields(fields, previous);
         const author = previous?.source ?? source ?? actor;
+        if (!previous && /^user$/i.test(author.trim()))
+          throw new Error("User attribution is reserved for manually filed issues.");
+        const changesUserContent =
+          previous?.source === "User" && Object.keys(fields).some((field) => field !== "status");
         await this.authorize(
           signal,
           key,
           actor,
           tool,
-          JSON.stringify({ id, source: author, ...data }, null, 2),
+          JSON.stringify(
+            changesUserContent
+              ? { before: previous, after: { id, source: author, ...data } }
+              : { id, source: author, ...data },
+            null,
+            2,
+          ),
+          changesUserContent,
         );
         signal.throwIfAborted();
         const issue = previous ? store.editIssue(key, previous, data) : store.createIssue(key, author, data);
@@ -1299,15 +1467,16 @@ export class ReviewService {
     const pr = this.deps.store.getPr(key);
     if (!pr) throw new Error("PR is no longer tracked.");
     const available = reviewersFor(this.config.reviewAgents, pr.repo);
+    const wave = this.waves.get(key)!;
     const controller = new AbortController();
-    const tools = this.reviewTools(
-      pr,
-      available,
+    const signal = AbortSignal.any([
       controller.signal,
-      reviewer,
-      chat,
-      !!conversation.reviewerNames,
-    );
+      wave.parent.signal,
+      ...(reviewer ? [wave.specialists.signal] : []),
+      ...(conversation.signal ? [conversation.signal] : []),
+    ]);
+    signal.throwIfAborted();
+    const tools = this.reviewTools(pr, available, signal, reviewer, chat, !!conversation.reviewerNames);
     if (!conversation.threadId && !reviewer && pr.lastReviewedSha) {
       const reports = this.messages(key).flatMap((m) =>
         m.reviewer && m.role === "agent" ? [{ reviewer: m.reviewer, feedback: m.body }] : [],
@@ -1330,9 +1499,10 @@ export class ReviewService {
       const reply = await this.deps.agent.runTurn(
         {
           ...conversation,
+          signal,
           tools,
           onReasoning: (summary) => {
-            if (!summary.trim()) return;
+            if (signal.aborted || !summary.trim()) return;
             try {
               this.deps.store.addMessage(conversation.prKey, "reasoning", summary.trim(), { reviewer });
               this.deps.onChange(conversation.prKey);
@@ -1350,6 +1520,8 @@ export class ReviewService {
         },
         prompt,
       );
+      signal.throwIfAborted();
+      if (chat && wave.pending.size) throw new Error("Parent ended before its specialists finished.");
       if (!this.deps.store.getPr(key)) throw new Error("PR is no longer tracked.");
       return reply;
     } finally {
@@ -1439,19 +1611,31 @@ export class ReviewService {
     }
     if (!Array.isArray(names)) throw new Error("Invalid reviewer selection.");
     const available = new Map(reviewers.map((row) => [row.name, row]));
-    const selected = [...new Set(names)].flatMap((name) => available.get(name) ?? []);
+    const matches = [...new Set(names)]
+      .flatMap((name) => available.get(name) ?? [])
+      .filter((row) => !this.reviewerBusy(key, row.name));
+    const selected = matches
+      .filter((row, i) => matches.findIndex((r) => r.name.toLowerCase() === row.name.toLowerCase()) === i)
+      .slice(0, this.config.reviewerHardLimit);
     if (!selected.length) {
       store.addMessage(key, "activity", "ReviewBuddy selected no specialists.");
       return;
     }
-    const additional = selected.slice(AUTOMATIC_REVIEWER_LIMIT);
+    const additional = selected.slice(this.config.reviewerSoftLimit);
     if (additional.length) {
       store.addMessage(key, "agent", reviewerRequestBody(additional.map(({ name }) => name)), {
         reviewerRequest: "pending",
       });
       onChange(key);
     }
-    await this.runSpecialists(pr, context, details, patch, selected.slice(0, AUTOMATIC_REVIEWER_LIMIT));
+    if (this.config.reviewerSoftLimit)
+      await this.runSpecialists(
+        pr,
+        context,
+        details,
+        patch,
+        selected.slice(0, this.config.reviewerSoftLimit),
+      );
   }
 
   private async collectReviews(
@@ -1462,6 +1646,7 @@ export class ReviewService {
     selected: Reviewer[],
     template: string,
     request?: { id: number; diff: string; outcomes: ConversationMessage[] },
+    signal?: AbortSignal,
   ): Promise<Array<{ name: string; feedback: string }>> {
     const { key } = pr;
     const { store, onChange } = this.deps;
@@ -1471,20 +1656,32 @@ export class ReviewService {
       selected.map(async ({ name, instruction, model, reasoning }) => {
         const previous = outcomes.get(name);
         if (previous) return previous.role === "agent" ? { name, feedback: previous.body } : null;
-        store.addMessage(key, "activity", "Launching " + name + "...", { launch: name });
+        const wave = this.waves.get(key)!;
+        if (!signal) {
+          if (wave.names.has(name.toLowerCase()) || wave.names.size >= this.config.reviewerHardLimit)
+            return null;
+          wave.names.add(name.toLowerCase());
+        }
+        if (wave.parent.signal.aborted || wave.specialists.signal.aborted) return null;
+        store.addMessage(key, "activity", "Launching " + name + "...", {
+          launch: name,
+          ...(signal ? metadata : {}),
+        });
         store.addMessage(key, "activity", "ReviewBuddy requested a review.", { template, reviewer: name });
         const id = reviewerConversationId(name);
         this.setReviewerRunning(key, id, true);
         onChange(key);
         try {
           const reply = await this.runAgent(
-            { prKey: key, threadId: "", history: [], model, reasoning },
+            { prKey: key, threadId: "", history: [], model, reasoning, signal },
             firstLookPrompt(context, patch, details, template, instruction),
             name,
           );
+          signal?.throwIfAborted();
           store.addMessage(key, "agent", reply.text, { reviewer: name, ...metadata });
           return { name, feedback: reply.text };
         } catch {
+          if (signal?.aborted || wave.parent.signal.aborted) return null;
           store.addMessage(key, "system", name + " could not run.", { reviewer: name, ...metadata });
           store.addMessage(key, "system", name + " could not run.");
           return null;

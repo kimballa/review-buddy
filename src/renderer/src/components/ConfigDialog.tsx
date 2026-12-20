@@ -208,6 +208,18 @@ function ConfigFields({
         </div>
       </Section>
       <Section name="Agent">
+        {(["reviewerSoftLimit", "reviewerHardLimit"] as const).map((key) => (
+          <label key={key}>
+            {key === "reviewerSoftLimit" ? "Reviewers before approval" : "Maximum reviewers per turn"}
+            <input
+              type="number"
+              min={0}
+              step={1}
+              value={Number.isNaN(current[key]) ? "" : current[key]}
+              onChange={(event) => change(key, event.target.valueAsNumber)}
+            />
+          </label>
+        ))}
         {textInput("model", "Model", "Codex default")}
         {textInput("reasoningEffort", "Reasoning level", "Codex default", {
           list: "config-reasoning-levels",

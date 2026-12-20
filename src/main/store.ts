@@ -527,10 +527,37 @@ export class Store {
     }
   }
 
+  beginChatReview(key: string, head: string, context: string): number {
+    return this.transaction(() => {
+      const request = this.addMessage(
+        key,
+        "activity",
+        "Reviewing " + head.slice(0, 7) + " with specialists.",
+      );
+      this.db
+        .prepare("INSERT INTO pending_chat_reviews(pr_key,request_id,head_sha,context) VALUES(?,?,?,?)")
+        .run(key, request.id, head, context);
+      return request.id;
+    });
+  }
+
+  pendingChatReview(key: string): { id: number; head: string; context: string } | undefined {
+    const row = this.db.prepare("SELECT * FROM pending_chat_reviews WHERE pr_key=?").get(key);
+    return row
+      ? { id: Number(row.request_id), head: String(row.head_sha), context: String(row.context) }
+      : undefined;
+  }
+
+  finishChatReview(key: string, id: number): void {
+    this.db.prepare("DELETE FROM pending_chat_reviews WHERE pr_key=? AND request_id=?").run(key, id);
+  }
+
   /** Lists approved requests with unfinished review work. */
   unfinishedReviewerRequests(): Array<{ prKey: string; id: number }> {
     return this.db
-      .prepare("SELECT pr_key, id FROM messages WHERE reviewer_request IN ('queued', 'running') ORDER BY id")
+      .prepare(
+        "SELECT pr_key, request_id AS id FROM pending_chat_reviews WHERE pr_key IN (SELECT key FROM prs WHERE tracked=1) UNION ALL SELECT pr_key, id FROM messages WHERE reviewer_request IN ('queued', 'running')",
+      )
       .all()
       .map((row) => ({ prKey: String(row.pr_key), id: Number(row.id) }));
   }

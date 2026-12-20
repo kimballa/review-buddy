@@ -132,8 +132,10 @@ export class CodexAppServer {
     report: Route["report"],
     onReasoning?: Turn["onReasoning"],
     tools?: AgentConversation["tools"],
+    signal?: AbortSignal,
   ): Promise<AgentReply> {
     await this.ready;
+    signal?.throwIfAborted();
     // Start directly in the existing runtime directory, including for read-only turns.
     const params = { ...options, cwd: this.cwd };
     const result = fields(
@@ -141,6 +143,7 @@ export class CodexAppServer {
         ? this.request("thread/resume", { ...params, threadId, excludeTurns: true })
         : this.startThread({ ...params, dynamicTools: tools?.specs })),
     );
+    signal?.throwIfAborted();
     const id = fields(result.thread).id;
     if (typeof id !== "string") throw new Error("Codex App Server did not return a thread ID.");
     this.routes.set(id, { report, child: false });
@@ -156,6 +159,13 @@ export class CodexAppServer {
         tools,
       });
     });
+    const interrupt = (): void => {
+      const turn = this.turns.get(id);
+      if (!turn?.id) return;
+      const cancelled = () => turn.reject(new Error("Review turn cancelled."));
+      void this.request("turn/interrupt", { threadId: id, turnId: turn.id }).then(cancelled, cancelled);
+    };
+    signal?.addEventListener("abort", interrupt, { once: true });
     const start = this.request("turn/start", {
       threadId: id,
       input: [{ type: "text", text: input, text_elements: [] }],
@@ -166,6 +176,10 @@ export class CodexAppServer {
       const turn = this.turns.get(id);
       if (turn) {
         turn.id = turnId;
+        if (signal?.aborted) {
+          interrupt();
+          return;
+        }
         for (const summary of turn.pendingReasoning.get(turnId) ?? []) turn.onReasoning?.(summary);
         turn.pendingReasoning.clear();
         this.finish(turn);
@@ -175,6 +189,7 @@ export class CodexAppServer {
       const [, text] = await Promise.all([start, final]);
       return { text, threadId: id };
     } finally {
+      signal?.removeEventListener("abort", interrupt);
       this.turns.delete(id);
     }
   }

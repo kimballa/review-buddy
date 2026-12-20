@@ -1,0 +1,47 @@
+import type { PrDetails } from "./skills";
+
+export interface ReviewSnapshot {
+  details: PrDetails & { headSha: string };
+  patch: string;
+}
+
+/** One queued PR turn owns all specialist work it starts. */
+export class ReviewWave {
+  readonly parent = new AbortController();
+  readonly specialists = new AbortController();
+  readonly names = new Set<string>();
+  readonly pending = new Set<Promise<unknown>>();
+  snapshot?: Promise<ReviewSnapshot>;
+  requestId?: number;
+  private grace?: ReturnType<typeof setTimeout>;
+  private deadline?: ReturnType<typeof setTimeout>;
+
+  constructor(public head: string) {}
+
+  /** A cancelled tool must not wait on GitHub or launch when a late response arrives. */
+  async pinnedSnapshot(signal: AbortSignal, load: () => Promise<ReviewSnapshot>): Promise<ReviewSnapshot> {
+    signal.throwIfAborted();
+    this.snapshot ??= load();
+    const snapshot = this.snapshot;
+    return new Promise((resolve, reject) => {
+      const cancelled = () => reject(signal.reason);
+      signal.addEventListener("abort", cancelled, { once: true });
+      void snapshot.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancelled));
+    });
+  }
+
+  /** Keep polling while the old head drains. Bound both specialist and final triage waits. */
+  superseded(): void {
+    if (this.grace) return;
+    this.grace = setTimeout(() => this.specialists.abort(), 60_000);
+    this.deadline = setTimeout(() => this.parent.abort(), 90_000);
+  }
+
+  async finish(): Promise<void> {
+    clearTimeout(this.grace);
+    clearTimeout(this.deadline);
+    this.parent.abort();
+    this.specialists.abort();
+    await Promise.allSettled(this.pending);
+  }
+}

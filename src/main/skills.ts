@@ -55,7 +55,7 @@ const stock = {
   "on-new-patch": "Use the /follow-up skill.\n\n[RANGE]\n\n[ACTIVITY]\n\n[PR_DETAILS]\n\n[PATCH]",
   "on-message": "Use the /directives skill.\n\nThe reviewer asks:\n\n[MESSAGES]",
   "choose-reviewers":
-    "Use the /select-reviewers skill. Return the exact names in priority order in the reviewers array. ReviewBuddy starts the first three and asks the user to approve any additional reviewers.\n\n[REVIEWERS]",
+    "Use the /select-reviewers skill. Return the exact names in priority order in the reviewers array. ReviewBuddy applies the configured launch limits.\n\n[REVIEWERS]",
   "specialist-review":
     "Report your findings to ReviewBuddy.\n\n[INSTRUCTION]\n\n[PR_URL]\n\n[PR_DETAILS]\n\n[PATCH]",
   "combine-reviews":
@@ -64,6 +64,8 @@ const stock = {
 
 export type Operation = keyof typeof stock;
 
+const previousLimitPrompt =
+  "Use the /select-reviewers skill. Return the exact names in priority order in the reviewers array. ReviewBuddy starts the first three and asks the user to approve any additional reviewers.\n\n[REVIEWERS]\n";
 const previousReviewerPrompt =
   "Choose the specialists needed for this PR based on their triggers. Return their exact names in the reviewers array, possibly empty. ReviewBuddy will run them.\n\n[REVIEWERS]\n";
 
@@ -83,7 +85,10 @@ The bundled skills are maintained separately by ReviewBuddy.
   for (const [name, body] of Object.entries({ ...stock, "README-prompts": readme })) {
     const path = join(dir, name + ".md");
     if (!existsSync(path)) writeFileSync(path, body + "\n", { flag: "wx" });
-    else if (name === "choose-reviewers" && readFileSync(path, "utf8") === previousReviewerPrompt) {
+    else if (
+      name === "choose-reviewers" &&
+      [previousLimitPrompt, previousReviewerPrompt].includes(readFileSync(path, "utf8"))
+    ) {
       writeFileSync(path, body + "\n");
     }
   }

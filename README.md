@@ -148,8 +148,19 @@ and their status when ReviewBuddy runs through App Server.
 
 **Issues** tracks findings locally for each PR. Discuss attaches a finding to the main conversation
 (Cmd/Ctrl+Enter sends it). Post comment opens an editable GitHub draft for you to confirm.
-ReviewBuddy asks before tool-driven reviewer launches and issue changes. **Auto** allows those
-actions across PRs until you turn it off or restart the app. GitHub posting still requires confirmation.
+**Auto** lets agents change local issues and launch reviewers across PRs for this session.
+Changes to user-created issues always require approval except for status-only edits. The original
+author stays on the issue. GitHub posting always requires confirmation.
+
+Under **Edit config → Agent**, set the reviewer limits per turn. The soft limit (default 3)
+controls automatic first-look launches and how many chat launches Auto permits before asking.
+The hard limit (default 8) rejects additional launches. In TOML, set `reviewer_soft_limit` and
+`reviewer_hard_limit` under `[agent]`.
+
+Specialists in a turn share one patch. When a newer revision arrives, ReviewBuddy gives them
+60 seconds to finish and allows another 30 seconds for the main agent to wrap up. If chat triage
+is interrupted, ReviewBuddy keeps the patch context and completed reports until it can finish
+triage. Interrupted specialists can be requested again.
 
 When an agent has questions for the implementer, the card offers **Post as comment…**: an editable
 draft opens in a dialog, and **Post comment** sends it with `gh pr comment` under your account, only

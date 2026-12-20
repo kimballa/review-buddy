@@ -99,7 +99,7 @@ export function requestedReviewer(
     throw new Error("Invalid reviewer name.");
   if (focus !== undefined && (typeof focus !== "string" || focus.length > 2000))
     throw new Error("Invalid review focus.");
-  const configured = available.find((row) => row.name === name);
+  const configured = available.find((row) => row.name.toLowerCase() === name.toLowerCase());
   if (!configured && (!focus?.trim() || name.length > 80 || /^(User|ReviewBuddy)$/i.test(name)))
     throw new Error("Unknown reviewer. Provide a name and focus for a one-off review.");
   const instruction = [configured?.instruction, focus?.trim()].filter(Boolean).join("\n");

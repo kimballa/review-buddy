@@ -8,6 +8,8 @@ export interface SettingsFields {
   prefersReducedMotion: boolean | null;
   defaultRepo: string;
   pollIntervalSeconds: number;
+  reviewerSoftLimit: number;
+  reviewerHardLimit: number;
   reviewerLogin: string;
   model: string;
   reasoningEffort: string;

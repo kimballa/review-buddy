@@ -10,6 +10,7 @@ export interface AgentConversation {
   threadId: string;
   /** Full stored backscroll, oldest first, for agents that do not keep their own history. */
   history: ConversationMessage[];
+  signal?: AbortSignal;
   reviewerNames?: string[];
   tools?: { specs: object[]; call: (name: string, args: unknown) => Promise<unknown> };
   onReasoning?: (summary: string) => void;
