@@ -1964,7 +1964,7 @@ export class ReviewService {
         this.deps.store.movePr(key, classification.section, targetCount);
         log.info(
           "agent",
-          `${key} reclassified ${SECTION_TITLES[pr.section]} → ${SECTION_TITLES[classification.section]}: ${classification.reason}`,
+          `${key} reclassified ${SECTION_TITLES[pr.section]} → ${SECTION_TITLES[classification.section]}`,
         );
         const time: string = this.now().toLocaleString();
         const { detail } = classificationReason(classification.reason);
