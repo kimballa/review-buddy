@@ -175,7 +175,6 @@ export class ReviewService {
     revision: unknown,
     value: unknown,
     authorizeExecutionChanges: (settings: AppConfig) => Promise<boolean>,
-    authorizeAutoApprove: () => Promise<boolean>,
   ): Promise<SaveResult> {
     if (this.savingSettings) return { ok: false, error: "Another settings save is in progress." };
     const draft = this.settingsDraft;
@@ -194,9 +193,6 @@ export class ReviewService {
       const needsApproval = approvedExecution !== executionSettings(preview);
       if (needsApproval && !(await authorizeExecutionChanges(proposed))) {
         throw new Error("Executable and agent permissions changes were canceled.");
-      }
-      if (autoApprove === true && !(await authorizeAutoApprove())) {
-        throw new Error("Enabling Auto mode was canceled.");
       }
       if (autoRequest !== undefined) this.checkAutoApproveRequest(autoRequest);
       const before = this.config;
@@ -251,7 +247,7 @@ export class ReviewService {
   >();
 
   private beginAutoApproveChange(enabled: boolean): number {
-    // A newer request supersedes any enable confirmation that is still open.
+    // A newer request supersedes an Auto mode change in a pending settings save.
     const request = ++this.autoApproveRequest;
     if (!enabled && this.autoApprove) {
       this.autoApprove = false;
@@ -265,11 +261,9 @@ export class ReviewService {
       throw new Error("A newer Auto mode change superseded this request.");
   }
 
-  async setAutoApprove(enabled: boolean, authorize: () => Promise<boolean>): Promise<SaveResult> {
-    const request = this.beginAutoApproveChange(enabled);
+  setAutoApprove(enabled: boolean): SaveResult {
+    this.beginAutoApproveChange(enabled);
     try {
-      if (enabled && !(await authorize())) throw new Error("Enabling Auto mode was canceled.");
-      this.checkAutoApproveRequest(request);
       const result = this.updateConfig(
         (fresh) => ({ ...fresh, autoApprove: enabled }),
         `auto_approve = ${enabled}`,

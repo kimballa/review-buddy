@@ -191,19 +191,6 @@ async function createService(): Promise<ReviewService | undefined> {
   });
 }
 
-async function confirmAutoApprove(window: BrowserWindow): Promise<boolean> {
-  const { response } = await dialog.showMessageBox(window, {
-    type: "warning",
-    message: "Enable Auto mode?",
-    detail:
-      "ReviewBuddy will automatically approve eligible issue changes and reviewer launches up to the configured soft limit. Edits to user findings beyond status still require approval. This choice takes effect now and is saved for future launches.",
-    buttons: ["Cancel", "Enable Auto mode"],
-    defaultId: 0,
-    cancelId: 0,
-  });
-  return response === 1;
-}
-
 function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.getSnapshot, () => service.snapshot());
   ipcMain.handle(IPC.getSettings, () => service.getSettings());
@@ -240,9 +227,7 @@ function registerIpc(service: ReviewService): void {
       });
       return response === 1;
     };
-    const result = await service.saveSettings(revision, value, authorizeExecutionChanges, () =>
-      confirmAutoApprove(window),
-    );
+    const result = await service.saveSettings(revision, value, authorizeExecutionChanges);
     if (result.ok) nativeTheme.themeSource = service.currentConfig.theme;
     return result;
   });
@@ -271,7 +256,7 @@ function registerIpc(service: ReviewService): void {
       typeof value !== "boolean"
     )
       return { ok: false, error: "Invalid Auto mode request." };
-    return service.setAutoApprove(value, () => confirmAutoApprove(window));
+    return service.setAutoApprove(value);
   });
   ipcMain.handle(IPC.decideTool, (event, id: unknown, allow: unknown) => {
     if (
