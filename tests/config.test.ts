@@ -218,6 +218,25 @@ describe("ConfigFile.update", () => {
       expect(file.read().autoApprove).toBe(false);
     });
   });
+
+  it.each(["managed.toml/", "missing.toml/"])("refuses to write through a link to %s", (target) => {
+    withFile((path) => {
+      const directory = dirname(path);
+      const managed = join(directory, "managed.toml");
+      const original = "[agent]\nauto_approve = true\n";
+      writeFileSync(managed, original);
+      symlinkSync(target, path);
+
+      const file = new ConfigFile(path);
+      expect(file.load()).toEqual(defaultConfig());
+      expect(file.loadError).toContain("Could not read");
+      expect(() => file.update((fresh) => ({ ...fresh, autoApprove: false }))).toThrow("Could not read");
+      expect(() => file.save(defaultConfig())).toThrow("ends with a directory separator");
+      expect(readFileSync(managed, "utf8")).toBe(original);
+      expect(readlinkSync(path)).toBe(target);
+      expect(readdirSync(directory).sort()).toEqual(["config.toml", "managed.toml"]);
+    });
+  });
 });
 
 it("merges edited settings without exposing the stored token or losing other config", () => {

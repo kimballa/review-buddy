@@ -3,7 +3,6 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  existsSync,
   fchmodSync,
   fstatSync,
   fsyncSync,
@@ -556,13 +555,17 @@ function restrictConfigPermissions(fd: number): void {
   if (fstatSync(fd).mode & 0o077) fchmodSync(fd, 0o600);
 }
 
-/** Finds the file to replace while preserving links, including links to a file not created yet. */
-function configWritePath(path: string): string {
+/** Finds the file behind the links, including a target that has yet to be created. */
+function resolveConfigPath(path: string): { path: string; exists: boolean } {
   const visited = new Set<string>();
   for (let candidate = path; ;) {
+    if (candidate.endsWith("/") || candidate.endsWith(sep)) {
+      throw new Error("Config file path ends with a directory separator.");
+    }
+    const entry = lstatSync(candidate, { throwIfNoEntry: false });
+    if (!entry?.isSymbolicLink()) return { path: candidate, exists: entry !== undefined };
     const directory = realpathSync.native(dirname(candidate));
     const destination = join(directory, basename(candidate));
-    if (!lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) return destination;
     if (visited.has(destination)) throw new Error("Config path contains a symbolic link loop.");
     visited.add(destination);
     const target = readlinkSync(destination);
@@ -574,7 +577,7 @@ function configWritePath(path: string): string {
 export class ConfigFile {
   /** Absolute path of the TOML file. */
   readonly path: string;
-  /** Why the file could not be parsed at the last read, or empty when it was valid or absent. */
+  /** Why the config could not be loaded, or empty when it was valid or absent. */
   loadError: string = "";
 
   /**
@@ -589,31 +592,37 @@ export class ConfigFile {
   /**
    * Loads the configuration, writing a commented default file when none exists.
    *
-   * @returns The configuration; defaults (with `loadError` set) when the file is invalid TOML.
+   * @returns The configuration; defaults (with `loadError` set) when loading fails.
    */
   load(): AppConfig {
-    if (!existsSync(this.path)) {
-      const config: AppConfig = defaultConfig();
-      this.save(config);
-      log.info("config", `created default config ${this.path}`);
-      return config;
-    }
     try {
-      const config: AppConfig = this.read();
-      log.info("config", `loaded ${this.path}`);
-      return config;
+      const config = this.readExisting();
+      if (config) {
+        log.info("config", `loaded ${this.path}`);
+        return config;
+      }
+      const defaults = defaultConfig();
+      this.save(defaults);
+      log.info("config", `created default config ${this.path}`);
+      return defaults;
     } catch (error: unknown) {
+      this.loadError ||= `Could not create the config file at ${this.path}.`;
       log.error("config", `ignoring invalid config ${this.path}; using defaults and refusing to save`, error);
       return defaultConfig();
     }
   }
 
   read(): AppConfig {
+    return this.readExisting() ?? defaultConfig();
+  }
+
+  private readExisting(): AppConfig | undefined {
     this.loadError = "";
     let contents: string;
     try {
-      if (!existsSync(this.path)) return defaultConfig();
-      const fd = openSync(this.path, "r");
+      const resolved = resolveConfigPath(this.path);
+      if (!resolved.exists) return undefined;
+      const fd = openSync(resolved.path, "r");
       try {
         restrictConfigPermissions(fd);
         contents = readFileSync(fd, "utf8");
@@ -655,9 +664,10 @@ export class ConfigFile {
    */
   save(config: AppConfig): void {
     mkdirSync(dirname(this.path), { recursive: true });
-    const destination = configWritePath(this.path);
+    const { path: destination } = resolveConfigPath(this.path);
     const contents = renderConfig(config);
-    const replacement = join(dirname(destination), `.reviewbuddy-config-${randomUUID()}.tmp`);
+    const directory = realpathSync.native(dirname(destination));
+    const replacement = join(directory, `.reviewbuddy-config-${randomUUID()}.tmp`);
     const fd = openSync(replacement, "wx", 0o600);
     try {
       try {
