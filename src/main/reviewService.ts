@@ -131,6 +131,8 @@ function latestRecommendation(history: ConversationMessage[]): Recommendation | 
 
 type SaveFollowUpIssue = (save: () => Issue, previous?: Issue) => Issue;
 
+const CODEX_ARCHIVE_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000, 60_000];
+
 function settingsSaveError(error: unknown, autoDisabled: boolean): SaveResult {
   const detail = error instanceof Error ? error.message : String(error);
   return {
@@ -154,6 +156,7 @@ export class ReviewService {
   private savingSettings = false;
   private readonly queue: TurnQueue;
   private readonly codexArchiveSyncs = new Map<string, Promise<void>>();
+  private readonly codexArchiveRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private closed = false;
   private readonly chatTitles = new AbortController();
   private readonly waves = new Map<string, ReviewWave>();
@@ -815,18 +818,20 @@ export class ReviewService {
     void this.syncCodexArchive(key);
   }
 
-  private async syncCodexArchive(key: string): Promise<void> {
-    if (!this.deps.agent.setThreadArchived) return;
+  private async syncCodexArchive(key: string, attempt = 0): Promise<void> {
+    if (this.closed || !this.deps.agent.setThreadArchived) return;
     // The queue can still be saving the IDs of new specialist threads.
     await this.queue.whenIdle(key);
     await this.codexArchiveSyncs.get(key);
     if (this.closed || this.queue.activity(key).running || this.codexArchiveSyncs.has(key)) return;
+    clearTimeout(this.codexArchiveRetries.get(key));
+    this.codexArchiveRetries.delete(key);
     const done = this.deps.store.isDone(key);
     if (done === undefined) {
       this.deps.store.finishCodexArchive(key);
       return;
     }
-    const sync = this.syncCodexThreads(key, done).catch((error: unknown) => {
+    const sync = this.syncCodexThreads(key, done, attempt).catch((error: unknown) => {
       log.error("agent", `${key} could not save Codex archive state`, error);
     });
     this.codexArchiveSyncs.set(key, sync);
@@ -837,8 +842,8 @@ export class ReviewService {
     }
   }
 
-  private async syncCodexThreads(key: string, done: boolean): Promise<void> {
-    const { store, agent, onChange } = this.deps;
+  private async syncCodexThreads(key: string, done: boolean, attempt: number): Promise<void> {
+    const { store, onChange } = this.deps;
     let failed = false;
     const threadIds = store.codexThreadsNeedingArchiveChange(key, done);
     // Codex can cascade a parent archive. Handle the descendants we know about first.
@@ -846,8 +851,7 @@ export class ReviewService {
     for (const threadId of threadIds) {
       if (this.closed || store.isDone(key) !== done || this.queue.activity(key).running) return;
       try {
-        await agent.setThreadArchived?.(threadId, done);
-        if (!this.closed) store.setCodexThreadArchived(key, threadId, done);
+        await this.setCodexThreadArchived(key, threadId, done);
       } catch (error: unknown) {
         failed = true;
         log.warn(
@@ -857,16 +861,34 @@ export class ReviewService {
       }
     }
     if (this.closed || store.isDone(key) !== done || this.queue.activity(key).running) return;
-    if (failed) {
-      store.addMessage(
-        key,
-        "system",
-        `Could not ${done ? "archive" : "unarchive"} every linked thread in Codex.`,
-      );
-      onChange(key);
-    } else {
+    if (!failed) {
       store.finishCodexArchive(key);
+      return;
     }
+    const delay = CODEX_ARCHIVE_RETRY_DELAYS_MS[attempt];
+    if (delay !== undefined) {
+      const timer = setTimeout(() => {
+        this.codexArchiveRetries.delete(key);
+        void this.syncCodexArchive(key, attempt + 1);
+      }, delay);
+      this.codexArchiveRetries.set(key, timer);
+      return;
+    }
+    store.addMessage(
+      key,
+      "system",
+      `Could not ${done ? "archive" : "unarchive"} every linked thread in Codex.`,
+    );
+    onChange(key);
+  }
+
+  private async setCodexThreadArchived(key: string, threadId: string, archived: boolean): Promise<void> {
+    const { agent, store } = this.deps;
+    if (this.closed || !agent.setThreadArchived) return;
+    // Codex can apply the change even when we never receive its reply.
+    store.beginCodexArchiveChange(key, threadId);
+    await agent.setThreadArchived(threadId, archived);
+    if (!this.closed) store.setCodexThreadArchived(key, threadId, archived);
   }
 
   showTip(key: string): Tip | null {
@@ -1303,6 +1325,8 @@ export class ReviewService {
   /** Stops polling and releases the Codex App Server connection. */
   close(): void {
     this.closed = true;
+    for (const timer of this.codexArchiveRetries.values()) clearTimeout(timer);
+    this.codexArchiveRetries.clear();
     this.chatTitles.abort();
     this.stopPolling();
     for (const wave of this.waves.values()) wave.parent.abort();
@@ -2369,12 +2393,10 @@ export class ReviewService {
           signal,
           tools,
           onThread: (threadId) => this.deps.store.rememberCodexThread(key, threadId),
-          beforeResumeThread: async (threadId) => {
-            const { agent, store } = this.deps;
-            if (!agent.setThreadArchived || !store.isCodexThreadArchived(key, threadId)) return;
-            await agent.setThreadArchived(threadId, false);
-            if (!this.closed) store.setCodexThreadArchived(key, threadId, false);
-          },
+          beforeResumeThread: (threadId) =>
+            this.deps.store.codexThreadNeedsRestore(key, threadId)
+              ? this.setCodexThreadArchived(key, threadId, false)
+              : Promise.resolve(),
           settings: {
             model: this.config.agent.model,
             reasoningEffort: this.config.agent.reasoningEffort,

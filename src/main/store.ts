@@ -221,23 +221,38 @@ export class Store {
   codexThreadsNeedingArchiveChange(key: string, archived: boolean): string[] {
     return this.db
       .prepare(
-        "SELECT thread_id FROM codex_threads WHERE conversation_key = ? AND archived <> ? ORDER BY rowid",
+        `SELECT thread_id FROM codex_threads
+         WHERE conversation_key = ? AND (archived <> ? OR archive_uncertain = 1) ORDER BY rowid`,
       )
       .all(key, Number(archived))
       .map(({ thread_id }) => String(thread_id));
   }
 
-  isCodexThreadArchived(key: string, threadId: string): boolean {
-    return Boolean(
+  codexThreadNeedsRestore(key: string, threadId: string): boolean {
+    return !!this.db
+      .prepare(
+        `SELECT 1 FROM codex_threads WHERE conversation_key = ? AND thread_id = ?
+         AND (archived = 1 OR archive_uncertain = 1)`,
+      )
+      .get(key, threadId);
+  }
+
+  beginCodexArchiveChange(key: string, threadId: string): void {
+    this.transaction(() => {
       this.db
-        .prepare("SELECT archived FROM codex_threads WHERE conversation_key = ? AND thread_id = ?")
-        .get(key, threadId)?.archived,
-    );
+        .prepare(
+          "UPDATE codex_threads SET archive_uncertain = 1 WHERE conversation_key = ? AND thread_id = ?",
+        )
+        .run(key, threadId);
+      this.queueCodexArchive(key);
+    });
   }
 
   setCodexThreadArchived(key: string, threadId: string, archived: boolean): void {
     this.db
-      .prepare("UPDATE codex_threads SET archived = ? WHERE conversation_key = ? AND thread_id = ?")
+      .prepare(
+        "UPDATE codex_threads SET archived = ?, archive_uncertain = 0 WHERE conversation_key = ? AND thread_id = ?",
+      )
       .run(Number(archived), key, threadId);
   }
 

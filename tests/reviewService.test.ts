@@ -3013,6 +3013,74 @@ it("archives a standalone chat after its turn and restores its linked Codex thre
   reopened.close();
 });
 
+it.each([false, true])(
+  "reconciles a timed-out Codex archive change when reversed (was archived: %s)",
+  async (wasArchived) => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = service.newChat();
+    store.rememberCodexThread(key, "chat-thread");
+    let archivedInCodex = false;
+    const setArchived = vi.fn(async (_id: string, archived: boolean) => {
+      archivedInCodex = archived;
+    });
+    agent.setThreadArchived = setArchived;
+    vi.useFakeTimers();
+    try {
+      service.setChatDone(key, wasArchived);
+      await vi.advanceTimersByTimeAsync(0);
+      setArchived.mockClear().mockImplementationOnce(async (_id, archived) => {
+        archivedInCodex = archived;
+        throw new Error("Timed out waiting for the RPC reply.");
+      });
+      service.setChatDone(key, !wasArchived);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(archivedInCodex).toBe(!wasArchived);
+      expect(store.pendingCodexArchives()).toEqual([key]);
+      expect(store.codexThreadsNeedingArchiveChange(key, wasArchived)).toEqual(["chat-thread"]);
+
+      service.setChatDone(key, wasArchived);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(archivedInCodex).toBe(wasArchived);
+      expect(store.pendingCodexArchives()).toEqual([]);
+      await vi.runAllTimersAsync();
+      expect(setArchived.mock.calls).toEqual([
+        ["chat-thread", !wasArchived],
+        ["chat-thread", wasArchived],
+      ]);
+    } finally {
+      service.close();
+      vi.useRealTimers();
+      store.close();
+    }
+  },
+);
+
+it("retries a busy Codex archive after the thread becomes idle", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = service.newChat();
+  store.rememberCodexThread(key, "chat-thread");
+  const setArchived = vi.fn(async () => undefined).mockRejectedValueOnce(new ReviewThreadBusyError());
+  agent.setThreadArchived = setArchived;
+  vi.useFakeTimers();
+  try {
+    service.setChatDone(key, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setArchived).toHaveBeenCalledTimes(1);
+    expect(store.pendingCodexArchives()).toEqual([key]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(setArchived).toHaveBeenCalledTimes(2);
+    expect(store.pendingCodexArchives()).toEqual([]);
+    expect(store.codexThreadNeedsRestore(key, "chat-thread")).toBe(true);
+  } finally {
+    service.close();
+    vi.useRealTimers();
+    store.close();
+  }
+});
+
 it("archives linked PR and specialist threads on entry to Done, including after a merge", async () => {
   const store = await Store.open(":memory:");
   const service = makeService(store);

@@ -272,18 +272,30 @@ export class CodexAppServer {
 
   async setThreadArchived(threadId: string, archived: boolean): Promise<void> {
     await this.ready;
-    if (archived) {
-      if (this.turns.has(threadId) || this.unconfirmedTurns.has(threadId)) {
-        const result = fields(await this.request("thread/read", { threadId }));
-        if (fields(fields(result.thread).status).type === "active") {
-          throw new ReviewThreadBusyError("Codex is still finishing the previous turn.");
-        }
+    if (archived && (this.turns.has(threadId) || this.unconfirmedTurns.has(threadId))) {
+      const result = fields(await this.request("thread/read", { threadId }));
+      if (fields(fields(result.thread).status).type === "active") {
+        throw new ReviewThreadBusyError("Codex is still finishing the previous turn.");
       }
-      await this.request("thread/archive", { threadId });
+    }
+    try {
+      await this.request(archived ? "thread/archive" : "thread/unarchive", { threadId });
+    } catch (error: unknown) {
+      const missing = `no ${archived ? "" : "archived "}rollout found for thread id ${threadId}`;
+      if (!(error instanceof AppServerError) || error.code !== -32600 || error.message !== missing) {
+        throw error;
+      }
+      // Older servers can reject a repeated archive or restore after the first request succeeded.
+      const result = fields(await this.request("thread/read", { threadId }));
+      const path = fields(result.thread).path;
+      const parts = typeof path === "string" ? path.split(/[\\/]/) : [];
+      const archivedOnDisk = parts.at(-2) === "archived_sessions";
+      const activeOnDisk = parts.at(-5) === "sessions";
+      if (archived ? !archivedOnDisk : !activeOnDisk) throw error;
+    }
+    if (archived) {
       this.routes.delete(threadId);
       this.unconfirmedTurns.delete(threadId);
-    } else {
-      await this.request("thread/unarchive", { threadId });
     }
   }
 

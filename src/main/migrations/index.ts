@@ -3,6 +3,7 @@ import { Umzug } from "umzug";
 import { chatDone } from "./chatDone";
 import { chatReviews } from "./chatReviews";
 import { chatTitles } from "./chatTitles";
+import { codexArchiveUncertainty } from "./codexArchiveUncertainty";
 import { codexThreads } from "./codexThreads";
 import { configProposalTool } from "./configProposalTool";
 import { conversations } from "./conversations";
@@ -43,6 +44,7 @@ const migrations = [
   chatTitles,
   chatDone,
   codexThreads,
+  codexArchiveUncertainty,
 ];
 
 /** Hold the SQLite write lock from reading the ledger through committing all pending changes. */
