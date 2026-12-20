@@ -23,6 +23,7 @@ import { PermissionCard } from "./PermissionCard";
 import { Issues } from "./Issues";
 import type { Issue } from "../../../shared/types";
 import { CiIndicator } from "./CiIndicator";
+import { CopyButton } from "./CopyButton";
 import { Markdown } from "./Markdown";
 import { PromptText } from "./PromptText";
 import { useSkillNames } from "../useSkillNames";
@@ -260,12 +261,18 @@ function MessageView({
     return <div className="msg system">⚠ {message.body}</div>;
   }
   const discussion = message.role === "user" ? parseIssueDiscussion(message.body) : null;
+  const markdown = discussion
+    ? `${discussion.feedback}\n\n**Issue ${discussion.issue.code || "#" + discussion.issue.id}**\n\n${discussion.issue.body}`
+    : message.body;
   return (
     <div className={`msg ${message.role}`}>
       <div className="msg-head">
         <span className="who">{message.role === "agent" ? agentName : "You"}</span>
         <span>{timeOf(message.createdAt)}</span>
         {queued && <span className="msg-queued">Queued</span>}
+        <div className="msg-copy">
+          <CopyButton text={markdown} iconOnly />
+        </div>
       </div>
       <Markdown
         source={discussion?.feedback ?? message.body}
