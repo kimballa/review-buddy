@@ -279,6 +279,8 @@ function ExternalLinkIcon(): ReactElement {
 export interface MarkdownProps {
   /** Markdown source. */
   source: string;
+  /** Whether ReviewBuddy directive fences can render as cards. */
+  renderDirectives?: boolean;
   /** The PR's changed files; when given, code references such as `service.py:38` link to GitHub. */
   fileIndex?: PrFileIndex | null;
   /** When given, a questions card offers a button that calls this with the questions as markdown. */
@@ -303,6 +305,7 @@ function urlTransform(url: string): string {
  */
 export function Markdown({
   source,
+  renderDirectives = true,
   fileIndex,
   onPostQuestions,
   reviewerRequest,
@@ -315,8 +318,8 @@ export function Markdown({
     return list;
   }, [fileIndex, skills]);
   const directiveOffsets = useMemo(
-    () => new Set(directiveBlocks(source).map(({ offset }) => offset)),
-    [source],
+    () => (renderDirectives ? new Set(directiveBlocks(source).map(({ offset }) => offset)) : undefined),
+    [source, renderDirectives],
   );
   return (
     <DirectiveActionsContext.Provider

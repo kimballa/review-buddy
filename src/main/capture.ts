@@ -16,6 +16,45 @@ async function shoot(window: BrowserWindow, directory: string, name: string): Pr
   writeFileSync(join(directory, name), image.toPNG());
 }
 
+/** Checks how a discussion already in the demo store renders before and after disclosure. */
+async function captureIssueDiscussion(window: BrowserWindow, directory: string): Promise<void> {
+  await window.webContents.executeJavaScript(`
+    (() => {
+      const card = document.querySelector(".issue-discussion");
+      const message = card?.closest(".msg.user");
+      const feedback = message?.querySelector(":scope > .md")?.innerText;
+      if (feedback !== "Can we get row counts before approving?" ||
+          message.innerText.includes("Untrusted issue data")) {
+        throw new Error("Expected the saved feedback outside the issue disclosure");
+      }
+      if (card.open || message.innerText.includes("The backfill runs in a single transaction.")) {
+        throw new Error("Expected the saved finding to start collapsed");
+      }
+      const link = card.querySelector("a[href]");
+      if (!link || link.tabIndex !== 0 || !link.hash.endsWith("R3-R6") ||
+          link.pathname !== "/kimballa/review-buddy/pull/1412/files") {
+        throw new Error("Expected a keyboard-accessible issue link to the recorded diff range");
+      }
+      message.scrollIntoView({ block: "nearest" });
+    })()
+  `);
+  await shoot(window, directory, "review-buddy-discussion-collapsed.png");
+  await window.webContents.executeJavaScript(`
+    (() => {
+      const card = document.querySelector(".issue-discussion");
+      card.querySelector("summary").click();
+      const message = card.closest(".msg.user");
+      if (!card.open || !message.innerText.includes("The backfill runs in a single transaction.")) {
+        throw new Error("Expected opening the disclosure to reveal the saved finding");
+      }
+      card.scrollIntoView({ block: "nearest" });
+    })()
+  `);
+  await sleep(200);
+  await shoot(window, directory, "review-buddy-discussion-expanded.png");
+  await window.webContents.executeJavaScript('document.querySelector(".issue-discussion summary").click()');
+}
+
 /**
  * Captures the GitHub auth banner (demo with `REVIEWBUDDY_DEMO_GH_AUTH` set): shown at startup,
  * hidden after dismissal, and shown again after a Sync fails the same way.
@@ -75,6 +114,7 @@ export async function captureScreenshots(window: BrowserWindow, directory: strin
     const image = await window.webContents.capturePage();
     writeFileSync(join(directory, shot.name), image.toPNG());
   }
+  await captureIssueDiscussion(window, directory);
   await window.webContents.executeJavaScript('document.querySelector(".activity a").click()');
   await sleep(200);
   await window.webContents.executeJavaScript('document.querySelector(".prompt-toggle").click()');

@@ -6,6 +6,23 @@ import { describe, expect, it } from "vitest";
 import { Markdown } from "../../src/renderer/src/components/Markdown";
 import { issuesMarkdown } from "../../src/renderer/src/issueMarkdown";
 
+it("keeps quoted directives visible as code when directive cards are disabled", () => {
+  const source = [
+    "```reviewbuddy-classification",
+    '{"section":"quickGlance","recommendation":"approve","reason":"All checks passed."}',
+    "```",
+    "",
+    "```reviewbuddy-additional-reviewers",
+    '{"reviewers":["Migration Reviewer"]}',
+    "```",
+  ].join("\n");
+  const html = renderToStaticMarkup(createElement(Markdown, { source, renderDirectives: false }));
+  expect(html.match(/<pre><code>/g)).toHaveLength(2);
+  expect(html).toContain("&quot;recommendation&quot;:&quot;approve&quot;");
+  expect(html).toContain("Migration Reviewer");
+  expect(html).not.toContain("Recommendation: Approve");
+});
+
 function renderClassification(directive: {
   section: string;
   recommendation?: string;
