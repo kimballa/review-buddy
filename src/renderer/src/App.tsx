@@ -26,6 +26,7 @@ import { PrList } from "./components/PrList";
 import { ProposalsDialog } from "./components/ProposalsDialog";
 import { ReviewersDialog } from "./components/ReviewersDialog";
 import { Tooltip } from "./components/Tooltip";
+import { SettingsIcon } from "./components/icons/SettingsIcon";
 import { useAppliedTheme } from "./useAppliedTheme";
 import { useReducedMotion } from "./useReducedMotion";
 
@@ -400,16 +401,7 @@ export function App(): ReactElement {
         </Tooltip>
         <Tooltip content={proposalCount ? "Settings · " + proposalCount + " pending proposals" : "Settings"}>
           <button className="btn icon" aria-label="Settings" popoverTarget="settings">
-            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-              <path
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinejoin="round"
-                d="M10.3 2.5h3.4l.5 2.6 1.9.8 2.2-1.5 2.4 2.4-1.5 2.2.8 1.9 2.6.5v3.4l-2.6.5-.8 1.9 1.5 2.2-2.4 2.4-2.2-1.5-1.9.8-.5 2.6h-3.4l-.5-2.6-1.9-.8-2.2 1.5-2.4-2.4 1.5-2.2-.8-1.9-2.6-.5v-3.4l2.6-.5.8-1.9-1.5-2.2 2.4-2.4 2.2 1.5 1.9-.8z"
-              />
-              <circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" strokeWidth="1.8" />
-            </svg>
+            <SettingsIcon />
           </button>
         </Tooltip>
         {proposalBadge}

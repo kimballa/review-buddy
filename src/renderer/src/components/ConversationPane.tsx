@@ -23,12 +23,16 @@ import { PermissionCard } from "./PermissionCard";
 import { Issues } from "./Issues";
 import type { Issue } from "../../../shared/types";
 import { CiIndicator } from "./CiIndicator";
+import { CopyButton } from "./CopyButton";
 import { Markdown } from "./Markdown";
 import { PromptText } from "./PromptText";
 import { useSkillNames } from "../useSkillNames";
 import { PrLink } from "./PrLink";
 import { TagChips } from "./TagChips";
 import { Tooltip } from "./Tooltip";
+import { ConversationsIcon } from "./icons/ConversationsIcon";
+import { GitHubIcon } from "./icons/GitHubIcon";
+import { SyncIcon } from "./icons/SyncIcon";
 
 /** Length of the `msg-enter` animation in app.css, plus a frame of slack for keeping the view pinned. */
 const ENTER_FOLLOW_MS: number = 220;
@@ -260,12 +264,20 @@ function MessageView({
     return <div className="msg system">⚠ {message.body}</div>;
   }
   const discussion = message.role === "user" ? parseIssueDiscussion(message.body) : null;
+  const markdown = discussion
+    ? `${discussion.feedback}\n\n**Issue ${discussion.issue.code || "#" + discussion.issue.id}**\n\n${discussion.issue.body}`
+    : message.body;
   return (
     <div className={`msg ${message.role}`}>
       <div className="msg-head">
         <span className="who">{message.role === "agent" ? agentName : "You"}</span>
         <span>{timeOf(message.createdAt)}</span>
         {queued && <span className="msg-queued">Queued</span>}
+        <div className="msg-copy">
+          <Tooltip content="Copy to clipboard">
+            <CopyButton text={markdown} iconOnly aria-label="Copy to clipboard" />
+          </Tooltip>
+        </div>
       </div>
       <Markdown
         source={discussion?.feedback ?? message.body}
@@ -611,21 +623,12 @@ export function ConversationPane({
                 disabled={!canSync || syncing}
                 aria-busy={syncing}
               >
-                <svg className="sync-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-                  <path
-                    d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9M18.5 3v4.2h-4.2M5.5 21v-4.2h4.2"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
+                <SyncIcon className="sync-icon" />
                 Sync
               </button>
             </Tooltip>
             <button className="btn" onClick={() => void window.reviewBuddy.openExternal(pr.url)}>
-              <span className="github-icon" aria-hidden="true" />
+              <GitHubIcon />
               GitHub
             </button>
             <Tooltip content="Conversations">
@@ -635,16 +638,7 @@ export function ConversationPane({
                 popoverTarget="conversations"
                 disabled={reviewers.size === 0}
               >
-                <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
-                  <path
-                    d="M4 4h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-4 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm15 4h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2v3l-4-3h-4a2 2 0 0 1-2-2"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.7"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
+                <ConversationsIcon />
               </button>
             </Tooltip>
             <Tooltip content="Close review">

@@ -10,6 +10,9 @@ import type {
   SettingsResult,
   SettingsView,
 } from "../../../shared/settings";
+import { ChevronRightIcon } from "./icons/ChevronRightIcon";
+import { EditFileIcon } from "./icons/EditFileIcon";
+import { TrashIcon } from "./icons/TrashIcon";
 
 const SANDBOX_HELP: Record<AgentSandboxMode, string> = {
   "read-only": "Read-only filesystem access, no network access.",
@@ -31,15 +34,7 @@ function Section({
   return (
     <details name={independent ? undefined : "config-section"} open={open}>
       <summary>
-        <svg className="config-chevron" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-          <path
-            d="m6 3 5 5-5 5"
-            fill="none"
-            stroke="currentColor"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
+        <ChevronRightIcon className="config-chevron" />
         {name}
       </summary>
       <div className="config-fields">{children}</div>
@@ -330,15 +325,7 @@ function ConfigFields({
                       changeRepo(repo, null);
                     }}
                   >
-                    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                      <path
-                        d="M2.5 4h11M6 4V2.5h4V4m2 0-.5 9.5h-7L4 4m3 2.5v4.5m2-4.5v4.5"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
+                    <TrashIcon />
                     Remove {repo}
                   </button>
                 </Section>
@@ -472,16 +459,7 @@ export function ConfigDialog({
                 .then(setError, () => setError("Could not open the config file."))
             }
           >
-            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-              <path
-                d="M13 21H5V3h9l4 4v3m-5-7v5h5m-7 12 1-4 7-7 3 3-7 7-4 1Z"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.7"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
+            <EditFileIcon />
             Edit file
           </button>
           <button type="button" className="btn" onClick={onClose} disabled={busy}>

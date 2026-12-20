@@ -26,6 +26,7 @@ import { CODE_REF_CLASS, remarkCodeRefs } from "../../../shared/remarkCodeRefs";
 import { SKILL_URL_SCHEME, remarkSkillRefs } from "../../../shared/remarkSkillRefs";
 import { CopyButton } from "./CopyButton";
 import { Tooltip } from "./Tooltip";
+import { ExternalLinkIcon } from "./icons/ExternalLinkIcon";
 
 /** Props for a highlighted code block. */
 interface CodeBlockProps {
@@ -253,27 +254,11 @@ const components: Components = {
           }}
         >
           {children}
-          {className?.split(" ").includes(CODE_REF_CLASS) && <ExternalLinkIcon />}
+          {className?.split(" ").includes(CODE_REF_CLASS) && <ExternalLinkIcon className="ext-icon" />}
         </a>
       </Tooltip>
     ),
 };
-
-/** Square-with-outward-arrow icon marking a link that opens GitHub. */
-function ExternalLinkIcon(): ReactElement {
-  return (
-    <svg className="ext-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-      <path
-        d="M9.5 2.5h4v4M13.5 2.5 8 8M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
 
 /** Props for the markdown renderer. */
 export interface MarkdownProps {

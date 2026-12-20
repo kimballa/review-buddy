@@ -1028,7 +1028,7 @@ body.resizing {
 .msg-head {
   display: flex;
   gap: 8px;
-  align-items: baseline;
+  align-items: center;
   font-family: var(--font-mono);
   font-size: 12px;
   letter-spacing: 0.1em;
@@ -1065,6 +1065,41 @@ body.resizing {
 
 .msg-queued {
   color: var(--accent);
+}
+
+.msg-copy {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  margin-inline-start: auto;
+}
+
+.msg-copy .copy-status {
+  font: 12px var(--font-body);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.msg-copy .copy-status:not(:empty) {
+  margin-inline-end: 4px;
+}
+
+.copy-icon {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.copy-icon:hover,
+.copy-icon:focus-visible {
+  color: var(--text);
 }
 
 .msg.activity {
