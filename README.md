@@ -1,6 +1,11 @@
 # ReviewBuddy
 
-A local Electron app that gives you a curated inbox of the pull requests you review, and agentic support in focusing your review attention.
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/wordmark.png">
+  <img src="assets/wordmark-animated.webp" width="360" height="80" alt="Review//Buddy">
+</picture>
+
+A curated inbox of the pull requests you review, and agentic support in focusing your review attention.
 
 Requirements and scope: [docs/requirements.md](docs/requirements.md).
 

@@ -4,7 +4,7 @@ appId: com.kimballa.reviewbuddy
 productName: ReviewBuddy
 directories:
   output: release
-  buildResources: build
+  buildResources: assets
 # The renderer is fully bundled by electron-vite; only the main-process runtime dependencies
 # (Umzug, smol-toml and the Codex SDK's JavaScript) ship in node_modules. The SDK's `@openai/codex`
 # launcher and its ~370 MB platform binary package are left out: the app runs the user's own
@@ -22,7 +22,7 @@ files:
 # Package the Electron already installed for development instead of downloading another copy.
 electronDist: node_modules/electron/dist
 mac:
-  icon: build/icon.png
+  icon: assets/icon.png
   category: public.app-category.developer-tools
   identity: null
   target:
