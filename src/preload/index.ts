@@ -17,6 +17,7 @@ const api: ReviewBuddyApi = {
   saveIssue: (key, value, id, headSha, expectedLocation) =>
     ipcRenderer.invoke(IPC.saveIssue, key, value, id, headSha, expectedLocation),
   setAutoApprove: (enabled) => ipcRenderer.invoke(IPC.setAutoApprove, enabled),
+  viewToolPermission: (id) => ipcRenderer.invoke(IPC.viewToolPermission, id),
   decideTool: (id, allow) => ipcRenderer.invoke(IPC.decideTool, id, allow),
   getMessages: (key) => ipcRenderer.invoke(IPC.getMessages, key),
   getPrFiles: (key) => ipcRenderer.invoke(IPC.getPrFiles, key),

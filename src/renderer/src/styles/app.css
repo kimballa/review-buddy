@@ -549,7 +549,7 @@ body.resizing {
   border-color: var(--border-strong);
 }
 
-:root[data-theme="dark"] .row.selected {
+:root[data-theme="dark"] .row.selected:not(.needs-approval) {
   border-color: #6bf1e66e;
 }
 
@@ -573,12 +573,12 @@ body.resizing {
   100% {
     box-shadow:
       var(--card-shadow),
-      0 0 5.8px color-mix(in srgb, var(--approval-border) 25%, transparent);
+      0 0 6px color-mix(in srgb, var(--approval-border) 35%, transparent);
   }
   50% {
     box-shadow:
       var(--card-shadow),
-      0 0 6.2px color-mix(in srgb, var(--approval-border) 55%, transparent);
+      0 0 10px 1px color-mix(in srgb, var(--approval-border) 65%, transparent);
   }
 }
 

@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { app, BrowserWindow, ipcMain } from "electron";
+
+const out = fileURLToPath(new URL("../../out/", import.meta.url));
+const userData = mkdtempSync(join(tmpdir(), "review-buddy-renderer-test-"));
+app.setPath("userData", userData);
+app.on("quit", () => rmSync(userData, { recursive: true, force: true }));
+
+const pr = {
+  key: "example/repo#42",
+  repo: "example/repo",
+  number: 42,
+  title: "Example review",
+  url: "https://github.com/example/repo/pull/42",
+  author: "example",
+  section: "needsReview",
+  state: "open",
+  headSha: "test",
+  ciStatus: "none",
+  userTags: [],
+};
+const otherPr = {
+  ...pr,
+  key: "example/other#43",
+  repo: "example/other",
+  number: 43,
+  title: "Other review",
+  url: "https://github.com/example/other/pull/43",
+};
+const requests = [
+  { id: 1, conversationId: "reviewer:Docs", tool: "the first read" },
+  { id: 2, conversationId: "reviewer:Docs", tool: "the second read" },
+  { id: 3, conversationId: "reviewer:Tests", tool: "the third read" },
+].map((request) => ({
+  ...request,
+  key: pr.key,
+  needsAttention: true,
+  // Keep the second card below the approvals viewport until the reviewer scrolls to it.
+  detail: "Example justification\n".repeat(36),
+}));
+const messages = ["Docs", "Tests"].map((reviewer, index) => ({
+  id: index + 1,
+  prKey: pr.key,
+  reviewer,
+  role: "agent",
+  body: "Review in progress.",
+  createdAt: new Date().toISOString(),
+}));
+
+async function run() {
+  const window = new BrowserWindow({
+    width: 1100,
+    height: 640,
+    webPreferences: { preload: join(out, "preload/index.js"), sandbox: true, contextIsolation: true },
+  });
+  const viewAttempts = [];
+  const decisions = [];
+  const handle = (name, handler) => ipcMain.handle("rb:" + name, (_event, ...args) => handler(...args));
+  handle("getSnapshot", () => ({
+    autoApprove: false,
+    activity: {},
+    config: { theme: "dark", cursor: "bar", showDone: true, listWidth: 330, prefersReducedMotion: true },
+    ghAuth: { problem: "none" },
+    permissions: requests,
+    proposals: [],
+    prs: [pr, otherPr],
+  }));
+  handle("getMessages", () => messages);
+  handle("getIssues", () => []);
+  handle("getPrFiles", () => null);
+  handle("listSkills", () => []);
+  handle("viewToolPermission", (id) => {
+    viewAttempts.push(id);
+    if (viewAttempts.length === 1) throw new Error("Simulated acknowledgement failure");
+    const request = requests.find((request) => request.id === id);
+    request.needsAttention = false;
+    window.webContents.send("rb:changed", {});
+  });
+  handle("decideTool", (id, allow) => decisions.push({ id, allow }));
+
+  const render = (read, ...args) =>
+    window.webContents.executeJavaScript(`(${read})(...${JSON.stringify(args)})`);
+  const press = (keyCode) => {
+    window.webContents.sendInputEvent({ type: "keyDown", keyCode });
+    window.webContents.sendInputEvent({ type: "keyUp", keyCode });
+  };
+  const activatePr = async () => {
+    await render(() => document.querySelector(".row").focus());
+    press("Return");
+  };
+  const activeTab = () => document.querySelector('.review-tabs button[aria-pressed="true"]')?.textContent;
+  const focusedCard = () => document.activeElement?.closest(".permission")?.querySelector("h2")?.textContent;
+  const glowing = () => !!document.querySelector(".row.needs-approval");
+  const pendingCount = () => document.querySelector(".approval-menu-button .badge-count")?.textContent;
+
+  await window.loadFile(join(out, "renderer/index.html"));
+  await waitFor(() => render(glowing), "unseen approvals should light the PR row");
+  await render(() => document.fonts.ready.then(() => true));
+
+  await activatePr();
+  await waitFor(() => viewAttempts.length === 1, "activating the row should open the first card");
+  assert.equal(await render(activeTab), "Docs");
+  assert.equal(await render(focusedCard), "Allow the first read?");
+  assert.equal(requests[0].needsAttention, true);
+  await waitFor(() => !requests[0].needsAttention, "a visible card should retry a failed acknowledgement");
+  assert.deepEqual(viewAttempts, [1, 1]);
+  assert.ok(await render(glowing), "the PR should stay lit while other approvals are unseen");
+
+  await activatePr();
+  await waitFor(() => !requests[1].needsAttention, "the next activation should reach the second Docs card");
+  assert.equal(await render(activeTab), "Docs");
+  assert.ok(await render(() => document.querySelector(".chat-permissions").scrollTop > 0));
+  assert.equal(await render(focusedCard), "Allow the second read?");
+  press("Tab");
+  await waitFor(
+    () => render(() => document.activeElement?.matches(".permission pre")),
+    "Tab should move from the approval card to its first control",
+  );
+  assert.equal(await render(focusedCard), "Allow the second read?");
+  assert.ok(await render(glowing), "the PR should stay lit while the Tests approval is unseen");
+
+  await activatePr();
+  await waitFor(async () => !(await render(glowing)), "viewing the last card should clear the PR glow");
+  assert.equal(await render(activeTab), "Tests");
+  assert.equal(await render(focusedCard), "Allow the third read?");
+  assert.deepEqual(viewAttempts, [1, 1, 2, 3]);
+  assert.equal(await render(pendingCount), "3", "viewed requests should all still be pending");
+
+  const changeRepo = (repo) => {
+    const filter = document.querySelector('select[aria-label="Filter by repository"]');
+    filter.focus();
+    filter.value = repo;
+    filter.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  await render(changeRepo, otherPr.repo);
+  await waitFor(
+    () => render(() => !document.querySelector(".content")),
+    "filtering out the selected PR should close its pane",
+  );
+  await render(changeRepo, "all");
+  await waitFor(
+    () => render(() => document.querySelector(".permission h2")?.textContent === "Allow the third read?"),
+    "clearing the filter should restore the pending approval",
+  );
+  assert.equal(
+    await render(() => document.activeElement?.getAttribute("aria-label")),
+    "Filter by repository",
+    "restoring the approval pane should leave focus on the filter",
+  );
+  assert.deepEqual(decisions, [], "routing and viewing must leave approval decisions to the user");
+}
+
+async function waitFor(check, description) {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await delay(25);
+  }
+  assert.fail(description);
+}
+
+app
+  .whenReady()
+  .then(run)
+  .then(() => {
+    console.log("Approval renderer test passed.");
+    app.exit(0);
+  })
+  .catch((error) => {
+    console.error(error);
+    app.exit(1);
+  });

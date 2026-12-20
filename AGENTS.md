@@ -29,6 +29,7 @@ pnpm format      # prettier --write on src, tests, scripts
 ```
 
 - One test file: `pnpm vitest run tests/<file>.test.ts`; one case: add `-t "<name substring>"`.
+- `pnpm test:renderer` runs the approval interaction test in a local Electron window with mock data.
 - Check formatting of specific files: `pnpm exec prettier --check <files>`.
 - CI (`.github/workflows/ci.yml`) runs typecheck, lint, and test on PRs to `main` via
   `pull_request_target` (the workflow from `main`, read-only token, no secrets). Keep it that way:

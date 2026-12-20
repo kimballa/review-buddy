@@ -2337,9 +2337,14 @@ it("keeps simultaneous native requests scoped to their chats with Auto on", asyn
       expect.objectContaining({ key: keys[1], conversationId: "native:security", scope: "turn" }),
     ]),
   );
+  expect(pending.map(({ needsAttention }) => needsAttention)).toEqual([true, true, true]);
+  const [first] = pending;
+  const afterView = [{ ...first, needsAttention: false }, ...pending.slice(1)];
+  service.viewToolPermission(first.id);
+  expect(service.snapshot().permissions).toEqual(afterView);
   const last = pending.find(({ key }) => key === keys[1])!;
   service.decideTool(last.id, true);
-  expect(service.snapshot().permissions).toEqual(pending.filter(({ id }) => id !== last.id));
+  expect(service.snapshot().permissions).toEqual(afterView.filter(({ id }) => id !== last.id));
   service.stopTracking(keys[0]);
   expect(await responses).toEqual([
     expect.objectContaining({ status: "rejected" }),

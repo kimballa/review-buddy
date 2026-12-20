@@ -299,6 +299,15 @@ function registerIpc(service: ReviewService): void {
       return { ok: false, error: "Invalid Auto mode request." };
     return service.setAutoApprove(value);
   });
+  ipcMain.handle(IPC.viewToolPermission, (event, id: unknown) => {
+    if (
+      mainWindow &&
+      event.senderFrame === mainWindow.webContents.mainFrame &&
+      typeof id === "number" &&
+      Number.isSafeInteger(id)
+    )
+      service.viewToolPermission(id);
+  });
   ipcMain.handle(IPC.decideTool, (event, id: unknown, allow: unknown) => {
     if (
       event.senderFrame === mainWindow?.webContents.mainFrame &&

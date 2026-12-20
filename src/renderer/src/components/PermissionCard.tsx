@@ -1,6 +1,8 @@
-import { useId } from "react";
-import type { ReactElement } from "react";
+import { useEffect, useId, useRef } from "react";
+import type { ReactElement, Ref } from "react";
 import type { ToolPermission } from "../../../shared/types";
+
+const VIEW_RETRY_MS = 1000;
 
 // Keep the display unambiguous even when the native filename is legal but visually deceptive.
 function displayPath(path: string): string {
@@ -9,12 +11,75 @@ function displayPath(path: string): string {
   );
 }
 
-export function PermissionCard({ request }: { request: ToolPermission }): ReactElement {
+export function PermissionCard({
+  request,
+  ref,
+}: {
+  request: ToolPermission;
+  ref?: Ref<HTMLElement>;
+}): ReactElement {
   const heading = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { id, needsAttention } = request;
+
+  useEffect(() => {
+    const element = headingRef.current;
+    if (!needsAttention || !element) return;
+    let active = true;
+    let acknowledging = false;
+    let retry: number | undefined;
+    // The heading can come fully into view even when the card is taller than the approval list.
+    const modalIsOpen = (): boolean =>
+      document.querySelector("dialog:modal, .overlay:not([hidden])") !== null;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.intersectionRatio !== 1 || document.visibilityState !== "visible") return;
+        observer.disconnect();
+        if (modalIsOpen()) {
+          modalObserver.observe(document.body, {
+            subtree: true,
+            childList: true,
+            attributeFilter: ["open", "hidden"],
+          });
+          return;
+        }
+        acknowledging = true;
+        void window.reviewBuddy.viewToolPermission(id).catch(() => {
+          if (!active) return;
+          retry = window.setTimeout(() => {
+            acknowledging = false;
+            observe();
+          }, VIEW_RETRY_MS);
+        });
+      },
+      { threshold: 1 },
+    );
+    const observe = (): void => {
+      observer.disconnect();
+      modalObserver.disconnect();
+      if (!acknowledging && document.visibilityState === "visible") observer.observe(element);
+    };
+    // Closing a modal can reveal the heading without changing its intersection.
+    const modalObserver = new MutationObserver(() => {
+      if (!modalIsOpen()) observe();
+    });
+    observe();
+    document.addEventListener("visibilitychange", observe);
+    return () => {
+      active = false;
+      window.clearTimeout(retry);
+      document.removeEventListener("visibilitychange", observe);
+      observer.disconnect();
+      modalObserver.disconnect();
+    };
+  }, [id, needsAttention]);
+
   const decide = (allow: boolean): void => void window.reviewBuddy.decideTool(request.id, allow);
   return (
-    <section className="permission" aria-labelledby={heading}>
-      <h2 id={heading}>Allow {request.tool}?</h2>
+    <section className="permission" aria-labelledby={heading} ref={ref} tabIndex={-1}>
+      <h2 id={heading} ref={headingRef}>
+        Allow {request.tool}?
+      </h2>
       {request.readPaths ? (
         <>
           <h3>
