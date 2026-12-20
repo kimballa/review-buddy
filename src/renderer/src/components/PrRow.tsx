@@ -49,7 +49,9 @@ export function PrRow(props: PrRowProps): ReactElement {
   const label = `${pr.repo.split("/")[1]}#${pr.number}`;
   const classes: string[] = ["row"];
   if (props.selected) classes.push("selected");
+  const reviewUpdated = !props.needsApproval && pr.reviewUpdateMessageId !== undefined;
   if (props.needsApproval) classes.push("needs-approval");
+  if (reviewUpdated) classes.push("review-updated");
   if (props.dragging) classes.push("dragging");
   const agentLabel: string | undefined = activity?.running
     ? "agent…"
@@ -109,6 +111,7 @@ export function PrRow(props: PrRowProps): ReactElement {
         <span>@{pr.author}</span>
       </span>
       <span className="row-meta">
+        {props.needsApproval && <span className="chip needs-attention">Needs attention</span>}
         {pr.threadsTotal > 0 && (
           <Tooltip content={`${pr.threadsUnresolved} of ${pr.threadsTotal} of your threads unresolved`}>
             <span className={`chip${pr.threadsUnresolved > 0 ? " threads-open" : ""}`}>
@@ -122,9 +125,6 @@ export function PrRow(props: PrRowProps): ReactElement {
       </span>
     </div>
   );
-  return (
-    <Tooltip content={`${label}: ${pr.title}${props.needsApproval ? " · Agent approval needed" : ""}`}>
-      {row}
-    </Tooltip>
-  );
+  const status = props.needsApproval ? " · Agent approval needed" : reviewUpdated ? " · Review updated" : "";
+  return <Tooltip content={`${label}: ${pr.title}${status}`}>{row}</Tooltip>;
 }

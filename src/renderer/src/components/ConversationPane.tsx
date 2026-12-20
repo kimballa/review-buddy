@@ -32,6 +32,7 @@ import { Tooltip } from "./Tooltip";
 
 /** Length of the `msg-enter` animation in app.css, plus a frame of slack for keeping the view pinned. */
 const ENTER_FOLLOW_MS: number = 220;
+const VIEW_RETRY_MS = 1000;
 
 /** Composer hint for the platform's newline chord. */
 const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "Ctrl+↵";
@@ -53,6 +54,8 @@ export interface ConversationPaneProps {
   permissions: ToolPermission[];
   approvalChat?: ApprovalChat;
   revealedApprovalRef: RefObject<ApprovalChat | undefined>;
+  reviewUpdate?: { messageId: number };
+  onViewReviewUpdate: (key: string, messageId: number) => Promise<boolean>;
   /** Agent display name. */
   agentName: string;
   /** When true, new messages appear without animating in. */
@@ -338,6 +341,8 @@ export function ConversationPane({
   permissions,
   approvalChat,
   revealedApprovalRef,
+  reviewUpdate,
+  onViewReviewUpdate,
   agentName,
   reducedMotion,
   draft,
@@ -356,6 +361,12 @@ export function ConversationPane({
       if (requestedChat && !tabs.includes(requestedChat)) setTabs([...tabs, requestedChat]);
     }
   }
+  const [lastReviewUpdate, setLastReviewUpdate] = useState(reviewUpdate);
+  if (lastReviewUpdate !== reviewUpdate) {
+    setLastReviewUpdate(reviewUpdate);
+    if (reviewUpdate) setChoice("");
+  }
+  const reviewUpdateMessageId = reviewUpdate?.messageId;
   const showIssues = choice === "issues";
   const open = issues.filter((i) => i.status === "open").length;
   const reviewers = new Map<string, string>();
@@ -372,12 +383,15 @@ export function ConversationPane({
   const chatPermissions = permissions.filter(({ conversationId }) => conversationId === reviewerId);
   const revealApproval = !showIssues && chatPermissions.some(({ id }) => id === approvalChat?.id);
   const approvalRef = useRef<HTMLElement>(null);
+  const reviewUpdateRef = useRef<HTMLDivElement>(null);
   const reviewer = reviewers.get(reviewerId) ?? "";
   const messages = allMessages?.filter(
     (message) =>
       (message.reviewer ? reviewerConversationId(message.reviewer, message.nativeThreadId) : "") ===
       reviewerId,
   );
+  const revealReviewUpdate =
+    !showIssues && !reviewerId && messages?.some(({ id }) => id === reviewUpdateMessageId);
   const entries: Array<{ message: ConversationMessage; reasoning?: string[] }> = [];
   for (const message of messages ?? []) {
     if (message.role === "reasoning") {
@@ -415,7 +429,10 @@ export function ConversationPane({
   // so the first render and switching PRs never animate. Set during render (not in an effect) so
   // the loaded messages never render once as "new".
   const [baseline, setBaseline] = useState<{ key: string; lastId: number } | undefined>(undefined);
-  if (messages && baseline?.key !== pr.key) setBaseline({ key: pr.key, lastId });
+  // Give the jump its final layout even if some of these messages just arrived.
+  if (messages && (baseline?.key !== pr.key || (revealReviewUpdate && baseline.lastId < lastId))) {
+    setBaseline({ key: pr.key, lastId });
+  }
   const appendedAfter: number = baseline?.key === pr.key && !reducedMotion ? baseline.lastId : Infinity;
   // Messages whose enter animation has finished; their slots drop the clipping it needs.
   const [settled, setSettled] = useState<ReadonlySet<number>>(new Set());
@@ -450,6 +467,43 @@ export function ConversationPane({
     frame = requestAnimationFrame(follow);
     return () => cancelAnimationFrame(frame);
   }, [lastId, pr.key, reviewerId, animatingAppend, running, showIssues]);
+
+  useLayoutEffect(() => {
+    const reply = reviewUpdateRef.current;
+    if (!revealReviewUpdate || !reviewUpdate || !reply) return;
+    const doc = reply.ownerDocument;
+    let active = true;
+    let acknowledging = false;
+    let revealed = false;
+    let retry: number | undefined;
+    const reveal = (): void => {
+      if (acknowledging || doc.visibilityState !== "visible" || !doc.hasFocus()) return;
+      window.clearTimeout(retry);
+      if (!revealed) {
+        followThread.current = false;
+        reply.scrollIntoView({ block: "start", behavior: "instant" });
+        reply.focus({ preventScroll: true });
+        revealed = doc.activeElement === reply;
+      }
+      if (!revealed) return;
+      acknowledging = true;
+      void onViewReviewUpdate(pr.key, reviewUpdate.messageId).then((viewed) => {
+        if (!active || viewed) return;
+        acknowledging = false;
+        // Native focus can change between the renderer's check and the IPC call.
+        retry = window.setTimeout(reveal, VIEW_RETRY_MS);
+      });
+    };
+    reveal();
+    doc.addEventListener("visibilitychange", reveal);
+    window.addEventListener("focus", reveal);
+    return () => {
+      active = false;
+      window.clearTimeout(retry);
+      doc.removeEventListener("visibilitychange", reveal);
+      window.removeEventListener("focus", reveal);
+    };
+  }, [onViewReviewUpdate, pr.key, revealReviewUpdate, reviewUpdate]);
 
   // Size the composer to its content; CSS caps it at 8 lines.
   useLayoutEffect(() => {
@@ -683,6 +737,9 @@ export function ConversationPane({
               return (
                 <div
                   key={message.id}
+                  ref={message.id === reviewUpdateMessageId ? reviewUpdateRef : undefined}
+                  role={message.role === "agent" ? "article" : undefined}
+                  tabIndex={message.role === "agent" ? -1 : undefined}
                   className={`msg-slot${entering ? " enter" : ""}`}
                   onAnimationEnd={(event) => {
                     if (event.target === event.currentTarget) {

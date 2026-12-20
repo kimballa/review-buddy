@@ -122,6 +122,9 @@ async function checkDivider(first, second) {
   await focus(first);
   await waitFor(() => call(first, "viewToolPermission", 0), "the focused window may acknowledge");
   assert.equal(await call(second, "viewToolPermission", 0), false);
+  const key = "kimballa/review-buddy#1412";
+  assert.equal(await call(first, "viewReviewUpdate", key, 1), true);
+  assert.equal(await call(second, "viewReviewUpdate", key, 1), false);
 
   const initialWidth = await render(first, queueWidth);
   await render(first, () => document.querySelector(".pane-divider").focus());

@@ -5,6 +5,7 @@ import { configProposalTool } from "./configProposalTool";
 import { initial } from "./initial";
 import { issues } from "./issues";
 import { messageReview } from "./messageReview";
+import { reviewUpdate } from "./reviewUpdate";
 import { reviewerDetails } from "./reviewerDetails";
 import { reviewerRequestProgress } from "./reviewerRequestProgress";
 import { reviewerRequests } from "./reviewerRequests";
@@ -31,6 +32,7 @@ const migrations = [
   reviewerSelectionAttempt,
   toolCalls,
   turnPause,
+  reviewUpdate,
 ];
 
 /** Hold the SQLite write lock from reading the ledger through committing all pending changes. */
