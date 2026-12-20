@@ -2,7 +2,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { nextLastCiResult } from "../shared/ciStatus";
-import { hunkRanges } from "../shared/codeRefs";
+import { findFile, hunkRanges } from "../shared/codeRefs";
 import { classifyGhError } from "../shared/ghAuth";
 import type { GhAuthStatus, GhAuthView } from "../shared/ghAuth";
 import type { PrFileIndex } from "../shared/codeRefs";
@@ -15,7 +15,7 @@ import type { ParsedDirectives } from "../shared/directives";
 import { parsePrInput, prKey } from "../shared/prInput";
 import type { PrInputResult } from "../shared/prInput";
 import { isPolledSection, sectionForState } from "../shared/sections";
-import { reviewerConversationId, SECTION_TITLES } from "../shared/types";
+import { COMMENT_OUTCOME_UNKNOWN, reviewerConversationId, SECTION_TITLES } from "../shared/types";
 import type {
   Issue,
   ToolPermission,
@@ -23,8 +23,11 @@ import type {
   AgentActivity,
   AppSnapshot,
   CiResult,
+  CommentLocation,
   ConfigProposal,
   ConversationMessage,
+  IssueLocation,
+  PostCommentResult,
   PrRef,
   Reviewer,
   SaveResult,
@@ -43,7 +46,7 @@ import {
   reviewersFor,
 } from "./config";
 import type { AppConfig, ConfigFile } from "./config";
-import { diffAnchor } from "./github";
+import { diffAnchor, GhCommentError } from "./github";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
 import { elapsed, log } from "./log";
 import { wholePrContext, templateFor, expand, chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
@@ -322,15 +325,37 @@ export class ReviewService {
     return this.deps.store.listIssues(key);
   }
 
-  saveIssue(key: string, value: unknown, id?: number): SaveResult {
+  saveIssue(
+    key: string,
+    value: unknown,
+    id?: number,
+    headSha?: string,
+    expectedLocation?: IssueLocation,
+  ): SaveResult {
     try {
       const { store, onChange } = this.deps;
-      if (!store.getPr(key)) throw new Error("Unknown PR.");
-      if (id === undefined) store.createIssue(key, "User", issueFields(value));
+      const pr = store.getPr(key);
+      if (!pr) throw new Error("Unknown PR.");
+      if (headSha !== undefined && headSha !== pr.headSha)
+        throw new Error("The PR changed. Review the location on the current revision.");
+      if (id === undefined)
+        store.createIssue(key, "User", issueFields(value, undefined, headSha || undefined));
       else {
         const previous = this.issues(key).find((issue) => issue.id === id);
         if (!previous) throw new Error("Unknown issue.");
-        store.editIssue(key, previous, issueFields(value, previous));
+        const data = issueFields(value, previous, headSha || undefined);
+        // Updates without an editor snapshot may change only non-location fields.
+        const expected = expectedLocation ?? (headSha === undefined ? data : undefined);
+        if (
+          !expected ||
+          expected.file !== previous.file ||
+          expected.line !== previous.line ||
+          expected.endLine !== previous.endLine ||
+          expected.locationHeadSha !== previous.locationHeadSha
+        ) {
+          throw new Error("The issue location changed. Reopen the editor to review the latest location.");
+        }
+        store.editIssue(key, previous, data);
       }
       onChange(key);
       return { ok: true };
@@ -632,7 +657,7 @@ export class ReviewService {
   }
 
   private async loadFileIndex(pr: TrackedPr): Promise<PrFileIndex> {
-    const files: ChangedFile[] = await this.deps.github.fetchChangedFiles(refOf(pr));
+    const files: ChangedFile[] = await this.deps.github.fetchChangedFiles(refOf(pr), pr.headSha);
     return {
       repo: pr.repo,
       number: pr.number,
@@ -807,9 +832,10 @@ export class ReviewService {
    *
    * @param key PR key.
    * @param text Markdown comment; surrounding whitespace is trimmed.
-   * @returns A user-facing error when the comment was not posted.
+   * @param location Diff location captured when the user opened an inline comment.
+   * @returns The GitHub outcome, with uncertain failures marked for manual verification.
    */
-  async postComment(key: string, text: string): Promise<SaveResult> {
+  async postComment(key: string, text: string, location?: CommentLocation): Promise<PostCommentResult> {
     const pr: TrackedPr | undefined = this.deps.store.getPr(key);
     const body: string = text.trim();
     if (!pr) return { ok: false, error: "That PR is no longer tracked." };
@@ -817,17 +843,49 @@ export class ReviewService {
     if (body.length > MAX_COMMENT_CHARS) {
       return { ok: false, error: `GitHub comments are limited to ${MAX_COMMENT_CHARS} characters.` };
     }
-    try {
-      await this.deps.github.postComment(refOf(pr), body);
-    } catch (error: unknown) {
-      log.warn("gh", `${key} comment not posted: ${error instanceof Error ? error.message : String(error)}`);
-      await this.noteGhFailure(error, true);
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    if (location) {
+      const changed = {
+        ok: false as const,
+        error: "The issue location or PR revision changed. Reopen the issue and review its target.",
+      };
+      if (!location.headSha || location.headSha !== pr.headSha) return changed;
+      const index = await this.prFiles(key);
+      const issue = this.issues(key).find(({ id }) => id === location.issueId);
+      if (
+        this.deps.store.getPr(key)?.headSha !== location.headSha ||
+        !issue?.file ||
+        issue.locationHeadSha !== location.headSha ||
+        issue.line !== location.line ||
+        issue.endLine !== location.endLine
+      ) {
+        return changed;
+      }
+      const file = index?.headSha === location.headSha ? findFile(issue.file, index.files) : undefined;
+      if (!file || file.removed || file.path !== location.file) {
+        return {
+          ok: false,
+          error: "Could not verify the target file on this PR revision. Sync the PR and review the location.",
+        };
+      }
     }
-    this.noteGhSuccess();
+    try {
+      await this.deps.github.postComment(refOf(pr), body, location);
+    } catch (error: unknown) {
+      if (error instanceof GhCommentError && !error.uncertain) {
+        await this.noteGhFailure(error, true);
+        return { ok: false, error: error.message };
+      }
+      log.warn("gh", `${key} comment outcome could not be confirmed`);
+      return { ok: false, error: COMMENT_OUTCOME_UNKNOWN, uncertain: true };
+    }
     log.info("gh", `${key} you posted a comment (${body.length} chars)`);
-    this.deps.store.addMessage(key, "activity", "You posted a comment on the PR.");
-    this.deps.onChange(key);
+    try {
+      this.noteGhSuccess();
+      this.deps.store.addMessage(key, "activity", "You posted a comment on the PR.");
+      this.deps.onChange(key);
+    } catch {
+      log.warn("gh", `${key} comment posted but local activity could not be recorded`);
+    }
     return { ok: true };
   }
 
@@ -1284,6 +1342,7 @@ export class ReviewService {
       );
       let firstLook: ReviewSnapshot | undefined;
       let reviewedSha: string | undefined;
+      let chatHeadSha: string | undefined;
       if (job.kind === "firstLook") {
         const details = await this.prDetails(pr);
         const patch = await this.wholePrDiff(pr, details.headSha);
@@ -1338,6 +1397,7 @@ export class ReviewService {
           const patch = await this.wholePrDiff(pr, details.headSha);
           wave.snapshot = Promise.resolve({ details, patch });
           wave.head = details.headSha;
+          chatHeadSha = details.headSha;
           prompt += "\n\n" + wholePrContext(context, details, patch);
         }
         this.handOff(key, "your message", template);
@@ -1352,6 +1412,7 @@ export class ReviewService {
         prompt,
         undefined,
         job.kind === "chat",
+        reviewedSha ?? chatHeadSha,
       );
       log.info(
         "agent",
@@ -1520,6 +1581,9 @@ export class ReviewService {
           pending.context +
           "\n" +
           expand(template, { FEEDBACK: JSON.stringify(feedback) }),
+        undefined,
+        false,
+        pending.head,
       );
     }
     store.transaction(() => {
@@ -1642,6 +1706,7 @@ export class ReviewService {
     reviewer: string | undefined,
     chat: boolean,
     selection: boolean,
+    reviewedHeadSha?: string,
   ): NonNullable<AgentConversation["tools"]> {
     const { key } = pr;
     const { store, onChange } = this.deps;
@@ -1684,7 +1749,7 @@ export class ReviewService {
             !this.messages(key).some((m) => m.role === "agent" && m.reviewer === source))
         )
           throw new Error("Use a reporting specialist as source or omit it.");
-        const data = issueFields(fields, previous);
+        const data = issueFields(fields, previous, reviewedHeadSha);
         const author = previous?.source ?? source ?? actor;
         if (!previous && /^user$/i.test(author.trim()))
           throw new Error("User attribution is reserved for manually filed issues.");
@@ -1717,6 +1782,7 @@ export class ReviewService {
     prompt: string,
     reviewer?: string,
     chat = false,
+    reviewedHeadSha?: string,
   ): Promise<AgentReply> {
     const { prKey: key } = conversation;
     const pr = this.deps.store.getPr(key);
@@ -1731,7 +1797,15 @@ export class ReviewService {
       ...(conversation.signal ? [conversation.signal] : []),
     ]);
     signal.throwIfAborted();
-    const tools = this.reviewTools(pr, available, signal, reviewer, chat, !!conversation.reviewerNames);
+    const tools = this.reviewTools(
+      pr,
+      available,
+      signal,
+      reviewer,
+      chat,
+      !!conversation.reviewerNames,
+      reviewedHeadSha,
+    );
     if (!conversation.threadId && !reviewer && pr.lastReviewedSha) {
       const reports = this.messages(key).flatMap((m) =>
         m.reviewer && m.role === "agent" ? [{ reviewer: m.reviewer, feedback: m.body }] : [],
@@ -1982,7 +2056,7 @@ export class ReviewService {
   private async collectReviews(
     pr: TrackedPr,
     context: PromptContext,
-    details: PrDetails,
+    details: ReviewSnapshot["details"],
     patch: string,
     selected: Reviewer[],
     template: string,
@@ -2017,6 +2091,8 @@ export class ReviewService {
             { prKey: key, threadId: "", history: [], model, reasoning, signal },
             firstLookPrompt(context, patch, details, template, instruction),
             name,
+            false,
+            details.headSha,
           );
           signal?.throwIfAborted();
           store.addMessage(key, "agent", reply.text, { reviewer: name, ...metadata });
@@ -2038,7 +2114,7 @@ export class ReviewService {
   private async runSpecialists(
     pr: TrackedPr,
     context: PromptContext,
-    details: PrDetails,
+    details: ReviewSnapshot["details"],
     patch: string,
     selected: Reviewer[],
     request: { id: number; diff: string; outcomes: ConversationMessage[]; mode: "approval" | "automatic" },
@@ -2058,6 +2134,9 @@ export class ReviewService {
       reply = await this.runAgent(
         { prKey: key, threadId, history: this.mainHistory(key) },
         threadId ? instructions : wholePrContext(context, details, patch) + "\n\n" + instructions,
+        undefined,
+        false,
+        details.headSha,
       );
     }
     store.transaction(() => {

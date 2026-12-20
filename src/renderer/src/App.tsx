@@ -7,6 +7,7 @@ import { SECTION_IDS } from "../../shared/types";
 import type {
   Issue,
   AppSnapshot,
+  CommentLocation,
   ConversationMessage,
   PrState,
   SaveResult,
@@ -104,7 +105,9 @@ export function App(): ReactElement {
   const [mine, setMine] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [attachments, setAttachments] = useState<Record<string, Issue | undefined>>({});
-  const [commentEditors, setCommentEditors] = useState<Map<string, string>>(() => new Map());
+  const [commentEditors, setCommentEditors] = useState<
+    Map<string, { body: string; location?: CommentLocation; prUrl: string }>
+  >(() => new Map());
   const [adding, setAdding] = useState<boolean>(false);
   const [showProposals, setShowProposals] = useState<boolean>(false);
   const [themeOverride, setThemeOverride] = useState<ThemePreference | undefined>(undefined);
@@ -434,8 +437,12 @@ export function App(): ReactElement {
             reducedMotion={reducedMotion}
             draft={drafts[selected.key] ?? ""}
             setDraft={(draft) => setDrafts((current) => ({ ...current, [selected.key]: draft }))}
-            onPostQuestions={(body) =>
-              setCommentEditors((editors) => new Map(editors).set(selected.key, body))
+            onPostComment={(body, location) =>
+              setCommentEditors((editors) =>
+                editors.has(selected.key)
+                  ? editors
+                  : new Map(editors).set(selected.key, { body, location, prUrl: selected.url }),
+              )
             }
           />
         ) : (
@@ -446,11 +453,13 @@ export function App(): ReactElement {
           />
         )}
       </div>
-      {[...commentEditors].map(([key, body]) => (
+      {[...commentEditors].map(([key, { body, location, prUrl }]) => (
         <PostCommentDialog
           key={key}
           prKey={key}
+          prUrl={prUrl}
           initialBody={body}
+          location={location}
           visible={key === effectiveKey}
           onClose={() =>
             setCommentEditors((editors) => {

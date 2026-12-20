@@ -24,7 +24,7 @@ export const issueTools = [
   tool("ListIssues", "Read this PR's local issues, including resolved issues.", {}, []),
   tool(
     "CreateIssue",
-    "Record an open issue. Use a repo-relative file and inclusive lines. Only ReviewBuddy may credit a reporting specialist by source.",
+    "Record an open issue. Use a repo-relative file and inclusive head-side lines from the patch being reviewed. Omit line numbers for deleted lines or when the revision is uncertain. Only ReviewBuddy may credit a reporting specialist by source.",
     { ...fields, source: string },
     ["body"],
   ),
@@ -87,7 +87,11 @@ function argumentsFor(value: unknown, allowed: string[]): Record<string, unknown
   return value as Record<string, unknown>;
 }
 
-export function issueFields(value: unknown, previous?: Issue): IssueFields & Pick<Issue, "status"> {
+export function issueFields(
+  value: unknown,
+  previous?: Issue,
+  reviewedHeadSha?: string,
+): IssueFields & Pick<Issue, "status" | "locationHeadSha"> {
   const args = argumentsFor(value, [...Object.keys(fields), ...(previous ? ["status"] : [])]);
   const merged: Record<string, unknown> = { ...previous, ...args };
   function text(key: string, limit: number): string | undefined {
@@ -111,9 +115,29 @@ export function issueFields(value: unknown, previous?: Issue): IssueFields & Pic
     throw new Error("Use a repository-relative path.");
   if ((line && !file) || (endLine && (!line || endLine < line)))
     throw new Error("Provide a file and a valid line range.");
+  const sameLocation =
+    previous && file === previous.file && line === previous.line && endLine === previous.endLine;
+  const suppliedLocation =
+    typeof args.file === "string" &&
+    typeof args.line === "number" &&
+    (endLine === undefined || Object.hasOwn(args, "endLine"));
+  const locationHeadSha =
+    file && line
+      ? ((suppliedLocation ? reviewedHeadSha : undefined) ??
+        (sameLocation ? previous?.locationHeadSha : undefined))
+      : undefined;
   const status = previous ? merged.status : "open";
   if (status !== "open" && status !== "resolved") throw new Error("Invalid issue status.");
-  return { body, file, line, endLine, priority: text("priority", 64), code: text("code", 64), status };
+  return {
+    body,
+    file,
+    line,
+    endLine,
+    priority: text("priority", 64),
+    code: text("code", 64),
+    status,
+    locationHeadSha,
+  };
 }
 
 export function requestedReviewer(

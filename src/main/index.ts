@@ -11,6 +11,7 @@ import { isGithubHttpsUrl } from "../shared/prInput";
 import { SANDBOX_LABELS } from "../shared/settings";
 import { toSectionId } from "../shared/sections";
 import { toThemePreference } from "../shared/theme";
+import type { CommentLocation, IssueLocation } from "../shared/types";
 import {
   DEFAULT_WINDOW_HEIGHT,
   DEFAULT_WINDOW_WIDTH,
@@ -56,6 +57,40 @@ const loginPathReady: Promise<void> = applyLoginShellPath().catch((error: unknow
 });
 
 let mainWindow: BrowserWindow | undefined;
+
+function isCommentLocation(value: unknown): value is CommentLocation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { issueId, file, line, endLine, headSha } = value as Record<string, unknown>;
+  return (
+    typeof issueId === "number" &&
+    Number.isSafeInteger(issueId) &&
+    issueId > 0 &&
+    typeof file === "string" &&
+    file.trim().length > 0 &&
+    file.length <= 1024 &&
+    !/^[/\\]|[\r\n]/.test(file) &&
+    !file.includes("\0") &&
+    !file.split("/").includes("..") &&
+    typeof line === "number" &&
+    Number.isSafeInteger(line) &&
+    line > 0 &&
+    (endLine === undefined ||
+      (typeof endLine === "number" && Number.isSafeInteger(endLine) && endLine >= line)) &&
+    typeof headSha === "string" &&
+    /^[a-z0-9]{1,64}$/i.test(headSha)
+  );
+}
+
+function isIssueLocation(value: unknown): value is IssueLocation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { file, line, endLine, locationHeadSha } = value as Record<string, unknown>;
+  return (
+    (file === undefined || typeof file === "string") &&
+    (line === undefined || (typeof line === "number" && Number.isSafeInteger(line))) &&
+    (endLine === undefined || (typeof endLine === "number" && Number.isSafeInteger(endLine))) &&
+    (locationHeadSha === undefined || typeof locationHeadSha === "string")
+  );
+}
 
 function broadcast(prKey?: string): void {
   const event: ChangeEvent = prKey ? { prKey } : {};
@@ -243,10 +278,15 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.getIssues, (_event, key: unknown) =>
     typeof key === "string" ? service.issues(key) : [],
   );
-  ipcMain.handle(IPC.saveIssue, (_event, key: unknown, value: unknown, id: unknown) =>
-    typeof key === "string" && (id === undefined || (typeof id === "number" && Number.isSafeInteger(id)))
-      ? service.saveIssue(key, value, id)
-      : { ok: false, error: "Invalid issue." },
+  ipcMain.handle(
+    IPC.saveIssue,
+    (_event, key: unknown, value: unknown, id: unknown, headSha: unknown, expectedLocation: unknown) =>
+      typeof key === "string" &&
+      (id === undefined || (typeof id === "number" && Number.isSafeInteger(id) && id > 0)) &&
+      (headSha === undefined || typeof headSha === "string") &&
+      (expectedLocation === undefined || isIssueLocation(expectedLocation))
+        ? service.saveIssue(key, value, id, headSha, expectedLocation)
+        : { ok: false, error: "Invalid issue." },
   );
   ipcMain.handle(IPC.setAutoApprove, (event, value: unknown) => {
     const window = mainWindow;
@@ -288,9 +328,11 @@ function registerIpc(service: ReviewService): void {
       ? service.startReviewers(key, id)
       : { ok: false, error: "Invalid reviewer request." },
   );
-  ipcMain.handle(IPC.postComment, (_event, key: unknown, body: unknown) =>
-    typeof key === "string" && typeof body === "string"
-      ? service.postComment(key, body)
+  ipcMain.handle(IPC.postComment, (_event, key: unknown, body: unknown, location: unknown) =>
+    typeof key === "string" &&
+    typeof body === "string" &&
+    (location === undefined || isCommentLocation(location))
+      ? service.postComment(key, body, location)
       : { ok: false, error: "Invalid comment request." },
   );
   ipcMain.handle(IPC.setTheme, (_event, theme: unknown) => {

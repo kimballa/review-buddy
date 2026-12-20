@@ -3,10 +3,13 @@
 import type {
   Issue,
   IssueFields,
+  IssueLocation,
   Reviewer,
   AddPrResult,
   AppSnapshot,
+  CommentLocation,
   ConversationMessage,
+  PostCommentResult,
   SaveResult,
   SectionId,
   ThemePreference,
@@ -69,7 +72,13 @@ export interface ReviewBuddyApi {
   movePr(key: string, toSection: SectionId, toIndex: number): Promise<void>;
   /** Returns a PR's conversation in chronological order. */
   getIssues(key: string): Promise<Issue[]>;
-  saveIssue(key: string, fields: IssueFields | Pick<Issue, "status">, id?: number): Promise<SaveResult>;
+  saveIssue(
+    key: string,
+    fields: Partial<IssueFields & Pick<Issue, "status">>,
+    id?: number,
+    headSha?: string,
+    expectedLocation?: IssueLocation,
+  ): Promise<SaveResult>;
   setAutoApprove(enabled: boolean): Promise<SaveResult>;
   decideTool(id: number, allow: boolean): Promise<void>;
   getMessages(key: string): Promise<ConversationMessage[]>;
@@ -83,8 +92,8 @@ export interface ReviewBuddyApi {
   sendMessage(key: string, text: string): Promise<void>;
   /** Approves an additional reviewer request in this PR conversation. */
   startReviewers(key: string, requestId: number): Promise<SaveResult>;
-  /** Posts a comment on the PR as the signed-in `gh` user; resolves with an error when it was not posted. */
-  postComment(key: string, body: string): Promise<SaveResult>;
+  /** Posts a comment on the PR as the signed-in `gh` user. */
+  postComment(key: string, body: string, location?: CommentLocation): Promise<PostCommentResult>;
   /** Persists the theme preference to the config file; fails while the file is invalid. */
   setTheme(theme: ThemePreference): Promise<SaveResult>;
   /** Persists whether the review queue shows the Done section. */

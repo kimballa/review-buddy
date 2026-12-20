@@ -19,7 +19,7 @@ import type { AgentConversation, AgentReply, ReviewAgent } from "../src/main/age
 import { ReviewThreadResumeError } from "../src/main/agents/agent";
 import { FakeAgent } from "../src/main/agents/fakeAgent";
 import { ConfigFile, defaultConfig } from "../src/main/config";
-import { GhCliClient } from "../src/main/github";
+import { GhCliClient, GhCommentError } from "../src/main/github";
 import { log } from "../src/main/log";
 import { ReviewService } from "../src/main/reviewService";
 import { Store } from "../src/main/store";
@@ -49,6 +49,7 @@ class RecordingAgent implements ReviewAgent {
 let dir: string;
 let pr: FakePrState;
 let calls: string[][];
+let commentRequests: Array<{ args: string[]; payload: unknown }>;
 let graphqlDelayMs: number;
 let patchText: string;
 let compareResult: { status: string; merges: number };
@@ -57,6 +58,7 @@ let agent: RecordingAgent;
 let previousHeadChecks: FakePrState["checks"] | null;
 /** When true, gh behaves as if signed out. */
 let signedOut: boolean;
+let rejectInlineComment: boolean;
 
 function graphql(args: string[]): string {
   const previous: object | null | undefined = args.includes("hasPrevious=true")
@@ -114,8 +116,16 @@ function graphql(args: string[]): string {
   });
 }
 
-async function stubGh(args: string[]): Promise<string> {
+async function stubGh(args: string[], input?: string): Promise<string> {
   calls.push(args);
+  if (input !== undefined) {
+    commentRequests.push({ args, payload: JSON.parse(input) });
+    if (signedOut) throw new GhCommentError("Sign in to GitHub with gh auth login.");
+    if (rejectInlineComment && args[1] === "repos/o/r/pulls/7/comments") {
+      throw new GhCommentError("GitHub rejected the comment (HTTP 422). Check the comment and its target.");
+    }
+    return "";
+  }
   if (signedOut) {
     throw new Error(`gh ${args[0]} failed: To get started with GitHub CLI, please run:  gh auth login`);
   }
@@ -128,6 +138,14 @@ async function stubGh(args: string[]): Promise<string> {
     return JSON.stringify({ pull_requests: [{ number: 7 }, { number: 8 }, { number: 9 }] });
   }
   if (args[0] === "api" && args[1] === "user") return "reviewer\n";
+  if (args.includes(".head.sha")) return pr.head + "\n";
+  if (args[1] === "--paginate") {
+    return JSON.stringify({
+      filename: "orders/service.py",
+      status: "modified",
+      patch: "@@ -12,5 +12,5 @@\n+    Check this branch.",
+    });
+  }
   if (args[0] === "api" && args.includes("--jq")) return JSON.stringify(compareResult);
   return patchText;
 }
@@ -153,6 +171,7 @@ beforeEach(() => {
   new ConfigFile(join(dir, "config.toml")).save({ ...defaultConfig(), defaultRepo: "o/r" });
   previousHeadChecks = null;
   signedOut = false;
+  rejectInlineComment = false;
   pr = {
     state: "OPEN",
     head: "aaaaaaa1",
@@ -163,6 +182,7 @@ beforeEach(() => {
     ],
   };
   calls = [];
+  commentRequests = [];
   graphqlDelayMs = 0;
   patchText = "diff --git a/x b/x\n+changed\n";
   compareResult = { status: "ahead", merges: 0 };
@@ -1257,6 +1277,8 @@ describe("ReviewService", () => {
       "-H",
       "Accept: application/vnd.github.diff",
       "repos/o/r/compare/aaaaaaa1...bbbbbbb2",
+      "--hostname",
+      "github.com",
     ]);
     expect(store.getPr("o/r#7")).toMatchObject({
       lastReviewedSha: "bbbbbbb2",
@@ -1279,18 +1301,30 @@ describe("ReviewService", () => {
     const service = makeService(store);
     await service.addPr("7");
     await service.turns.whenIdle("o/r#7");
-    const posted = (): string[][] => calls.filter((args) => args[0] === "pr" && args[1] === "comment");
-
     expect(await service.postComment("o/r#7", "  \n ")).toEqual({
       ok: false,
       error: "The comment is empty.",
     });
     expect((await service.postComment("o/r#9", "Hi")).ok).toBe(false);
-    expect(posted()).toHaveLength(0);
+    expect(commentRequests).toHaveLength(0);
 
     const result = await service.postComment("o/r#7", "- Is it safe?\n- Why now?\n");
     expect(result).toEqual({ ok: true });
-    expect(posted()).toEqual([["pr", "comment", "7", "--repo", "o/r", "--body=- Is it safe?\n- Why now?"]]);
+    expect(commentRequests).toEqual([
+      {
+        args: [
+          "api",
+          "repos/o/r/issues/7/comments",
+          "--method=POST",
+          "--input",
+          "-",
+          "--silent",
+          "--hostname",
+          "github.com",
+        ],
+        payload: { body: "- Is it safe?\n- Why now?" },
+      },
+    ]);
     expect(
       service
         .messages("o/r#7")
@@ -1301,6 +1335,139 @@ describe("ReviewService", () => {
     const failed = await service.postComment("o/r#7", "Again");
     expect(failed.ok).toBe(false);
     expect(failed.ok ? "" : failed.error).toContain("gh auth login");
+    store.close();
+  });
+
+  it("posts review comments on the selected line or range without falling back to a PR comment", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    await service.addPr("7");
+    await service.turns.whenIdle("o/r#7");
+    const key = "o/r#7";
+    const file = "orders/service.py";
+    const headSha = pr.head;
+    const [single, range, outside] = [undefined, 15, 42].map((endLine) => {
+      expect(
+        service.saveIssue(
+          key,
+          { body: "Check this branch.", file: "service.py", line: 12, endLine },
+          undefined,
+          headSha,
+        ),
+      ).toEqual({ ok: true });
+      const issue = service.issues(key).at(-1)!;
+      return { issueId: issue.id, file, line: 12, headSha, endLine };
+    });
+    expect(await service.postComment(key, "Check this branch.", single)).toEqual({ ok: true });
+    expect(await service.postComment(key, "Check these branches.", range)).toEqual({ ok: true });
+
+    rejectInlineComment = true;
+    expect(await service.postComment(key, "Outside the diff.", outside)).toEqual({
+      ok: false,
+      error: "GitHub rejected the comment (HTTP 422). Check the comment and its target.",
+    });
+
+    const args = [
+      "api",
+      "repos/o/r/pulls/7/comments",
+      "--method=POST",
+      "--input",
+      "-",
+      "--silent",
+      "--hostname",
+      "github.com",
+    ];
+    const anchor = { commit_id: headSha, path: file, side: "RIGHT" };
+    expect(commentRequests).toEqual([
+      { args, payload: { ...anchor, body: "Check this branch.", line: 12 } },
+      {
+        args,
+        payload: { ...anchor, body: "Check these branches.", line: 15, start_line: 12, start_side: "RIGHT" },
+      },
+      {
+        args,
+        payload: { ...anchor, body: "Outside the diff.", line: 42, start_line: 12, start_side: "RIGHT" },
+      },
+    ]);
+    expect(calls.filter(([command]) => command === "api").every((args) => args.at(-1) === "github.com")).toBe(
+      true,
+    );
+    store.close();
+  });
+
+  it("requires re-anchoring for stale and legacy issue locations and rejects an old editor revision", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    await service.addPr("7");
+    await service.turns.whenIdle(key);
+    const originalHead = pr.head;
+    const location = { file: "orders/service.py", line: 12 };
+    service.saveIssue(key, { ...location, body: "Reviewed finding" }, undefined, originalHead);
+    service.saveIssue(key, { ...location, body: "Legacy finding" });
+    const [reviewed, legacy] = service.issues(key);
+    expect(reviewed.locationHeadSha).toBe(originalHead);
+    expect(legacy.locationHeadSha).toBeUndefined();
+
+    pr.head = "bbbbbbb2";
+    store.updatePr(key, { headSha: pr.head });
+    service.saveIssue(key, { status: "resolved" }, reviewed.id);
+    expect(service.issues(key)[0].locationHeadSha).toBe(originalHead);
+    for (const issue of [reviewed, legacy]) {
+      const target = { ...location, issueId: issue.id, headSha: pr.head };
+      expect(await service.postComment(key, issue.body, target)).toMatchObject({ ok: false });
+    }
+    expect(service.saveIssue(key, { ...location, line: 13 }, reviewed.id, originalHead, reviewed).ok).toBe(
+      false,
+    );
+    expect(commentRequests).toHaveLength(0);
+
+    for (const issue of [reviewed, legacy]) {
+      const reanchored = { ...location, line: 13 };
+      expect(service.saveIssue(key, reanchored, issue.id, pr.head, issue).ok).toBe(true);
+      const target = { ...reanchored, issueId: issue.id, headSha: pr.head };
+      expect(await service.postComment(key, issue.body, target)).toEqual({ ok: true });
+    }
+    expect(commentRequests).toHaveLength(2);
+    store.close();
+  });
+
+  it("rejects re-anchoring over a concurrent location change on the same revision", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    await service.addPr("7");
+    await service.turns.whenIdle(key);
+    const file = "orders/service.py";
+    const data = { body: "Finding", file, line: 12, endLine: 14 };
+    service.saveIssue(key, data, undefined, pr.head);
+    const [opened] = service.issues(key);
+    const { id, status, locationHeadSha } = opened;
+    const moved = store.editIssue(key, opened, { ...data, line: 13, endLine: 15, status, locationHeadSha });
+    const newLocation = { file, line: 16, endLine: 16 };
+
+    expect(service.saveIssue(key, newLocation, id, pr.head, opened)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("location changed"),
+    });
+    expect(service.issues(key)).toEqual([moved]);
+
+    expect(service.saveIssue(key, { status: "resolved" }, id)).toEqual({ ok: true });
+    expect(service.saveIssue(key, newLocation, id, pr.head, moved)).toEqual({ ok: true });
+    expect(service.issues(key)[0]).toMatchObject({ ...newLocation, status: "resolved" });
+    store.close();
+  });
+
+  it("returns GitHub success when recording the local activity fails", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    await service.addPr("7");
+    await service.turns.whenIdle("o/r#7");
+    vi.spyOn(store, "addMessage").mockImplementationOnce(() => {
+      throw new Error("Cannot write to SQLite");
+    });
+    expect(await service.postComment("o/r#7", "Confirmed comment")).toEqual({ ok: true });
+    expect(commentRequests).toHaveLength(1);
     store.close();
   });
 
@@ -1347,6 +1514,8 @@ describe("ReviewService", () => {
       "-H",
       "Accept: application/vnd.github.diff",
       "repos/o/r/compare/aaaaaaa1...bbbbbbb2",
+      "--hostname",
+      "github.com",
     ]);
     expect(store.getPr("o/r#7")?.lastReviewedSha).toBe("bbbbbbb2");
     expect(store.getPr(never.key)?.lastReviewedSha).toBe("bbbbbbb2");
@@ -1400,7 +1569,7 @@ describe("ReviewService", () => {
     await service.turns.whenIdle("o/r#7");
 
     const later: string[][] = calls.slice(before);
-    expect(later).toContainEqual(["pr", "diff", "7", "--repo", "o/r"]);
+    expect(later).toContainEqual(["pr", "diff", "7", "--repo", "github.com/o/r"]);
     expect(later.some((args) => args.includes("Accept: application/vnd.github.diff"))).toBe(false);
     expect(agent.prompts.at(-1)).toContain("the patch shown is the whole PR, not an increment");
     expect(store.getPr("o/r#7")?.lastReviewedSha).toBe("ddddddd4");
@@ -1444,7 +1613,7 @@ describe("ReviewService", () => {
     const beforeReimport: number = calls.length;
     expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#7" });
     expect(calls.slice(beforeReimport)).toEqual([
-      ["api", "-H", "X-GitHub-Api-Version: 2026-03-10", "repos/o/r/stacks/42"],
+      ["api", "-H", "X-GitHub-Api-Version: 2026-03-10", "repos/o/r/stacks/42", "--hostname", "github.com"],
     ]);
   });
 
@@ -1529,6 +1698,26 @@ it("scopes issues to their PR, preserves attribution and rejects stale edits", a
   expect(() => store.editIssue(key, first, { body: "stale", status: "open" })).toThrow("changed");
   expect(service.saveIssue(key, { status: "open" }, first.id).ok).toBe(true);
   expect(service.issues(key)).toEqual([first]);
+  store.close();
+});
+
+it("records the revision supplied to an agent even if the tracked head advances during its review", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = "o/r#7";
+  const reviewedHead = pr.head;
+  service.setAutoApprove(true);
+  agent.runTurn = async ({ tools }) => {
+    store.updatePr(key, { headSha: "bbbbbbb2" });
+    await tools!.call("CreateIssue", { body: "Reviewed finding", file: "service.py", line: 12 });
+    return { text: "Reviewed", threadId: "review-thread" };
+  };
+  await service.addPr("7");
+  await service.turns.whenIdle(key);
+  expect(service.issues(key)).toEqual([
+    expect.objectContaining({ file: "service.py", line: 12, locationHeadSha: reviewedHead }),
+  ]);
+  expect(store.getPr(key)?.headSha).toBe("bbbbbbb2");
   store.close();
 });
 

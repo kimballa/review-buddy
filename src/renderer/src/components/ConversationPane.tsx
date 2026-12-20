@@ -6,7 +6,13 @@ import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
 import { SECTION_TITLES, reviewerConversationId } from "../../../shared/types";
-import type { AgentActivity, ConversationMessage, ToolPermission, TrackedPr } from "../../../shared/types";
+import type {
+  AgentActivity,
+  CommentLocation,
+  ConversationMessage,
+  ToolPermission,
+  TrackedPr,
+} from "../../../shared/types";
 import { ciIndicator } from "../../../shared/ciStatus";
 import { resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
 import { issueDiscussion, parseIssueDiscussion, type DiscussedIssue } from "../../../shared/issueDiscussion";
@@ -50,7 +56,7 @@ export interface ConversationPaneProps {
   /** Current PR's unsent chat message. */
   draft: string;
   setDraft: (draft: string) => void;
-  onPostQuestions: (body: string) => void;
+  onPostComment: (body: string, location?: CommentLocation) => void;
 }
 
 function ApprovalDot(): ReactElement {
@@ -219,7 +225,7 @@ export function ConversationPane({
   reducedMotion,
   draft,
   setDraft,
-  onPostQuestions,
+  onPostComment,
 }: ConversationPaneProps): ReactElement {
   const requestedChat = approvalChat?.conversationId ?? "";
   const [choice, setChoice] = useState(requestedChat);
@@ -517,6 +523,8 @@ export function ConversationPane({
       {showIssues ? (
         <Issues
           prKey={pr.key}
+          repo={pr.repo}
+          headSha={pr.headSha}
           issues={issues}
           fileIndex={fileIndex}
           discuss={(issue) => {
@@ -524,7 +532,7 @@ export function ConversationPane({
             select("");
             requestAnimationFrame(() => composerRef.current?.focus());
           }}
-          post={onPostQuestions}
+          post={onPostComment}
         />
       ) : (
         <>
@@ -572,7 +580,7 @@ export function ConversationPane({
                       select={select}
                       fileIndex={fileIndex}
                       queued={activity?.queuedMessageIds.includes(message.id) ?? false}
-                      onPostQuestions={onPostQuestions}
+                      onPostQuestions={onPostComment}
                       skills={skills}
                     />
                   </div>

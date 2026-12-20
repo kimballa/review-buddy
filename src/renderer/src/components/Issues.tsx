@@ -1,7 +1,7 @@
 import { useState, useLayoutEffect, useMemo, useRef } from "react";
 import type { FormEvent, ReactElement } from "react";
-import type { Issue } from "../../../shared/types";
-import { resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
+import type { CommentLocation, Issue, IssueFields } from "../../../shared/types";
+import { findFile, resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
 import { issuesMarkdown } from "../issueMarkdown";
 import { CopyButton } from "./CopyButton";
 import { Markdown } from "./Markdown";
@@ -16,57 +16,150 @@ function useModal() {
   return ref;
 }
 
-function NewIssue({ prKey, close }: { prKey: string; close: () => void }): ReactElement {
+function IssueEditor({
+  prKey,
+  repo,
+  headSha,
+  issue,
+  postOnPr,
+  close,
+}: {
+  prKey: string;
+  repo: string;
+  headSha: string;
+  issue?: Issue;
+  postOnPr?: () => void;
+  close: () => void;
+}): ReactElement {
   const ref = useModal();
+  const [revision] = useState(headSha);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const title = issue ? "Re-anchor issue" : "New issue";
   async function submit(e: FormEvent<HTMLFormElement>): Promise<void> {
     e.preventDefault();
-    if (busy) return;
+    if (busy || (issue && !revision)) return;
     const form = new FormData(e.currentTarget);
     const text = (key: string) => String(form.get(key) ?? "").trim();
     setBusy(true);
-    const result = await window.reviewBuddy.saveIssue(prKey, {
-      body: text("body"),
+    const location = {
       file: text("file"),
       line: text("line") ? Number(text("line")) : undefined,
       endLine: text("endLine") ? Number(text("endLine")) : undefined,
-      priority: text("priority"),
-      code: text("code"),
-    });
-    if (result.ok) close();
-    else {
-      setError(result.error);
+    };
+    try {
+      let fields: Partial<IssueFields>;
+      if (issue) {
+        const index = await window.reviewBuddy.getPrFiles(prKey);
+        if (!index || index.headSha !== revision) {
+          setError("Sync the PR and reopen this editor to verify the current revision.");
+          return;
+        }
+        const file = findFile(location.file, index.files);
+        if (!file || file.removed) {
+          setError("Enter the path of a file on the head side of this PR diff.");
+          return;
+        }
+        fields = { ...location, file: file.path };
+      } else {
+        fields = { ...location, body: text("body"), priority: text("priority"), code: text("code") };
+      }
+      const result = await window.reviewBuddy.saveIssue(
+        prKey,
+        fields,
+        issue?.id,
+        revision,
+        issue && {
+          file: issue.file,
+          line: issue.line,
+          endLine: issue.endLine,
+          locationHeadSha: issue.locationHeadSha,
+        },
+      );
+      if (result.ok) close();
+      else setError(result.error);
+    } catch {
+      setError("Could not save the issue. Refresh the issue list and check its location.");
+    } finally {
       setBusy(false);
     }
   }
   return (
-    <dialog ref={ref} className="dialog post-comment new-issue" aria-label="New issue" onCancel={close}>
+    <dialog
+      ref={ref}
+      className={`dialog post-comment new-issue${issue ? " reanchor-issue" : ""}`}
+      aria-label={title}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) close();
+      }}
+    >
       <form onSubmit={(e) => void submit(e)}>
-        <h2>New issue</h2>
-        <p>{prKey} · Saved locally</p>
-        <textarea required name="body" aria-label="Issue text" placeholder="Describe the issue…" />
+        <h2>{title}</h2>
+        {issue ? (
+          <>
+            {issue.locationHeadSha !== revision && (
+              <p>
+                {issue.locationHeadSha ? (
+                  <>
+                    Saved revision <code>{issue.locationHeadSha.slice(0, 12)}</code>
+                  </>
+                ) : (
+                  "The saved location has no recorded revision."
+                )}
+              </p>
+            )}
+            {revision ? (
+              <>
+                <p>
+                  Review the head-side lines on revision <code>{revision.slice(0, 12)}</code> and enter the
+                  correct location.
+                </p>
+                <button
+                  className="pr-link"
+                  type="button"
+                  onClick={() =>
+                    void window.reviewBuddy.openExternal(`https://github.com/${repo}/tree/${revision}`)
+                  }
+                >
+                  Browse files at this revision on GitHub
+                </button>
+              </>
+            ) : (
+              <p>Sync the PR and reopen this editor to review the current revision.</p>
+            )}
+          </>
+        ) : (
+          <>
+            <p>{prKey} · Saved locally</p>
+            <textarea required name="body" aria-label="Issue text" placeholder="Describe the issue…" />
+          </>
+        )}
         <div className="issue-fields">
           <label>
             File
-            <input name="file" placeholder="src/example.ts" />
+            <input name="file" defaultValue={issue?.file} required={!!issue} placeholder="src/example.ts" />
           </label>
           <label>
-            Line
-            <input name="line" type="number" min="1" />
+            Head line
+            <input name="line" type="number" min="1" required={!!issue} defaultValue={issue?.line} />
           </label>
           <label>
             End line
-            <input name="endLine" type="number" min="1" />
+            <input name="endLine" type="number" min="1" defaultValue={issue?.endLine} />
           </label>
-          <label>
-            Priority
-            <input name="priority" placeholder="P1" />
-          </label>
-          <label>
-            Code
-            <input name="code" placeholder="C-3" />
-          </label>
+          {!issue && (
+            <>
+              <label>
+                Priority
+                <input name="priority" placeholder="P1" />
+              </label>
+              <label>
+                Code
+                <input name="code" placeholder="C-3" />
+              </label>
+            </>
+          )}
         </div>
         {error && (
           <div className="error" role="alert">
@@ -74,11 +167,16 @@ function NewIssue({ prKey, close }: { prKey: string; close: () => void }): React
           </div>
         )}
         <div className="buttons">
-          <button className="btn" type="button" onClick={close}>
+          {postOnPr && (
+            <button className="btn" type="button" disabled={busy} onClick={postOnPr}>
+              Open PR comment draft
+            </button>
+          )}
+          <button className="btn" type="button" disabled={busy} onClick={close}>
             Cancel
           </button>
-          <button className="btn primary" disabled={busy}>
-            Create issue
+          <button className="btn primary" disabled={busy || (!!issue && !revision)}>
+            {issue ? "Confirm location" : "Create issue"}
           </button>
         </div>
       </form>
@@ -88,14 +186,18 @@ function NewIssue({ prKey, close }: { prKey: string; close: () => void }): React
 
 interface Props {
   prKey: string;
+  repo: string;
+  headSha: string;
   issues: Issue[];
   fileIndex: PrFileIndex | null;
   discuss: (issue: Issue) => void;
-  post: (body: string) => void;
+  post: (body: string, location?: CommentLocation) => void;
 }
-export function Issues({ prKey, issues, fileIndex, discuss, post }: Props): ReactElement {
+export function Issues({ prKey, repo, headSha, issues, fileIndex, discuss, post }: Props): ReactElement {
   const [showResolved, setShowResolved] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [reanchoring, setReanchoring] = useState<{ issue: Issue; comment: string }>();
+  const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState("");
   const { visible, issueList } = useMemo(() => {
     const visible = issues
@@ -108,6 +210,38 @@ export function Issues({ prKey, issues, fileIndex, discuss, post }: Props): Reac
       });
     return { visible, issueList: issuesMarkdown(visible.map(({ comment }) => comment)) };
   }, [issues, showResolved]);
+
+  async function postIssue(issue: Issue, comment: string): Promise<void> {
+    const { file, line, endLine, locationHeadSha } = issue;
+    setError("");
+    if (!file || !line) {
+      post(comment);
+      return;
+    }
+    if (!headSha || locationHeadSha !== headSha) {
+      setReanchoring({ issue, comment });
+      return;
+    }
+    setPreparing(true);
+    try {
+      const index = fileIndex ?? (await window.reviewBuddy.getPrFiles(prKey));
+      if (!index || index.headSha !== locationHeadSha) {
+        setError("Could not verify the file on this revision. Sync the PR and try again.");
+        return;
+      }
+      const target = findFile(file, index.files);
+      if (!target || target.removed) {
+        setReanchoring({ issue, comment });
+        return;
+      }
+      post(issue.body, { issueId: issue.id, file: target.path, line, endLine, headSha: locationHeadSha });
+    } catch {
+      setError("Could not load the PR diff. Sync the PR and try again.");
+    } finally {
+      setPreparing(false);
+    }
+  }
+
   return (
     <div className="issues">
       <div className="issue-actions">
@@ -124,7 +258,9 @@ export function Issues({ prKey, issues, fileIndex, discuss, post }: Props): Reac
       {!visible.length && <p>{issues.length ? "No open issues." : "No local issues yet."}</p>}
       {visible.map(({ issue, location, comment }) => {
         const { file, line, endLine, priority, source, body, id, code, status } = issue;
+        const stale = !!line && (!issue.locationHeadSha || issue.locationHeadSha !== headSha);
         const link =
+          !stale &&
           fileIndex &&
           file &&
           resolveCodeRef({ path: file, line, endLine, text: location, index: 0 }, fileIndex);
@@ -148,6 +284,7 @@ export function Issues({ prKey, issues, fileIndex, discuss, post }: Props): Reac
                 location
               )}
               {resolved && <span className="chip">Resolved</span>}
+              {stale && <span>Location needs review</span>}
             </div>
             <Markdown source={body} fileIndex={fileIndex} />
             <div className="issue-actions">
@@ -168,16 +305,40 @@ export function Issues({ prKey, issues, fileIndex, discuss, post }: Props): Reac
                 </svg>
                 Discuss
               </button>
-              <button className="btn" onClick={() => post(comment)}>
+              <button className="btn" disabled={preparing} onClick={() => void postIssue(issue, comment)}>
                 <span className="github-icon" aria-hidden="true" />
                 Post comment
               </button>
+              {file && line && headSha && (
+                <button
+                  className="btn"
+                  disabled={preparing}
+                  onClick={() => setReanchoring({ issue, comment })}
+                >
+                  Re-anchor
+                </button>
+              )}
               <CopyButton text={comment} />
             </div>
           </article>
         );
       })}
-      {creating && <NewIssue prKey={prKey} close={() => setCreating(false)} />}
+      {creating && (
+        <IssueEditor prKey={prKey} repo={repo} headSha={headSha} close={() => setCreating(false)} />
+      )}
+      {reanchoring && (
+        <IssueEditor
+          prKey={prKey}
+          repo={repo}
+          headSha={headSha}
+          issue={reanchoring.issue}
+          postOnPr={() => {
+            setReanchoring(undefined);
+            post(reanchoring.comment);
+          }}
+          close={() => setReanchoring(undefined)}
+        />
+      )}
     </div>
   );
 }

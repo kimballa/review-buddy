@@ -230,6 +230,11 @@ export interface AppSnapshot {
 /** Result of a request that writes the config file. */
 export type SaveResult = { ok: true } | { ok: false; error: string };
 
+export type PostCommentResult = SaveResult | { ok: false; error: string; uncertain: true };
+
+export const COMMENT_OUTCOME_UNKNOWN =
+  "ReviewBuddy could not confirm whether GitHub posted the comment. Check the PR before posting again.";
+
 /** Result of an add-PR request. */
 export type AddPrResult = { ok: true; key: string } | { ok: false; error: string };
 
@@ -254,7 +259,21 @@ export interface Issue extends IssueFields {
   id: number;
   source: string;
   status: "open" | "resolved";
+  /** Head revision against which the saved lines were reviewed, when known. */
+  locationHeadSha?: string;
 }
+
+export type IssueLocation = Pick<Issue, "file" | "line" | "endLine" | "locationHeadSha">;
+
+/** Line or inclusive range on the head side of a PR diff. */
+export interface CommentLocation {
+  issueId: number;
+  file: string;
+  line: number;
+  endLine?: number;
+  headSha: string;
+}
+
 export interface ToolPermission {
   id: number;
   key: string;
