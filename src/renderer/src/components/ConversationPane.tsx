@@ -479,7 +479,7 @@ export function ConversationPane({
     const reveal = (): void => {
       if (acknowledging || doc.visibilityState !== "visible" || !doc.hasFocus()) return;
       window.clearTimeout(retry);
-      if (!revealed || doc.activeElement !== reply) {
+      if (!revealed) {
         followThread.current = false;
         reply.scrollIntoView({ block: "start", behavior: "instant" });
         reply.focus({ preventScroll: true });

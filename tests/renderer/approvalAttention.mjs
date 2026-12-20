@@ -93,15 +93,16 @@ async function run() {
   });
   handle("viewReviewUpdate", async (key, id) => {
     if (!window.isFocused()) return false;
-    if (declineNextReviewView) {
-      declineNextReviewView = false;
-      return false;
-    }
     const replyFocused = await render(
       () =>
         document.activeElement?.matches(".thread [role=article]") &&
         document.activeElement.textContent.includes("The recommendation changed here."),
     );
+    if (declineNextReviewView) {
+      assert.equal(replyFocused, true, "initial reveal should focus the reply before acknowledgement");
+      declineNextReviewView = false;
+      return false;
+    }
     viewedUpdates.push({ key, id, replyFocused });
     if (key === pr.key && id === pr.reviewUpdateMessageId) delete pr.reviewUpdateMessageId;
     window.webContents.send("rb:changed", {});
@@ -163,7 +164,13 @@ async function run() {
   assert.equal(await render(activeTab), "Docs");
   assert.equal(await render(focusedCard), "Allow the first read?");
   assert.equal(requests[0].needsAttention, true);
-  await waitFor(() => !requests[0].needsAttention, "a visible card should retry a failed acknowledgement");
+  await waitFor(() => {
+    if (!window.isFocused()) {
+      app.focus({ steal: true });
+      window.focus();
+    }
+    return !requests[0].needsAttention;
+  }, "a visible card should retry a failed acknowledgement");
   assert.deepEqual(viewAttempts, [1, 1]);
   foreground.destroy();
   window.focus();
@@ -317,12 +324,18 @@ async function run() {
   window.focus();
   await waitFor(() => !declineNextReviewView, "returning to the window should attempt acknowledgement");
   assert.ok(await render(reviewUpdated), "a declined acknowledgement should leave the border visible");
+  await render(() => document.querySelector('textarea[aria-label="Message the agent"]').focus());
   await waitFor(
     () => viewedUpdates.length === 3,
     "the focused window should retry without reactivating the PR",
   );
   assert.ok(await render(targetInView), "the review reply should be visible after switching windows");
-  assert.equal(viewedUpdates[2].replyFocused, true);
+  assert.equal(viewedUpdates[2].replyFocused, false);
+  assert.equal(
+    await render(() => document.activeElement?.getAttribute("aria-label")),
+    "Message the agent",
+    "retrying acknowledgement should leave focus in the composer",
+  );
   await waitFor(
     async () => !(await render(reviewUpdated)),
     "the accepted acknowledgement should clear the border",
