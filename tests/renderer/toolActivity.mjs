@@ -54,7 +54,7 @@ async function run() {
   const chats = [];
   const sent = [];
   ipcMain.handle("rb:newChat", () => {
-    chats.push({ key: "chat:1", title: "New conversation", detached: true });
+    chats.push({ key: "chat:1", title: "New conversation", detached: true, done: false });
     window.webContents.send("rb:changed", {});
     return "chat:1";
   });

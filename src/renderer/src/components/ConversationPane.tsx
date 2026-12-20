@@ -33,6 +33,7 @@ import { useSkillNames } from "../useSkillNames";
 import { PrLink } from "./PrLink";
 import { TagChips } from "./TagChips";
 import { Tooltip } from "./Tooltip";
+import { ArchiveIcon } from "./icons/ArchiveIcon";
 import { ConversationsIcon } from "./icons/ConversationsIcon";
 import { GitHubIcon } from "./icons/GitHubIcon";
 import { SyncIcon } from "./icons/SyncIcon";
@@ -54,6 +55,7 @@ export interface ConversationPaneProps {
   attachment?: Issue;
   attach: (issue?: Issue) => void;
   onClose: () => void;
+  onSetChatDone: (done: boolean) => void;
   /** Its conversation, oldest first; undefined while it loads. */
   messages: ConversationMessage[] | undefined;
   /** Agent activity for the PR, if any. */
@@ -351,6 +353,7 @@ export function ConversationPane({
   attachment,
   attach,
   onClose,
+  onSetChatDone,
   messages: allMessages,
   activity,
   permissions,
@@ -648,6 +651,12 @@ export function ConversationPane({
                   GitHub
                 </button>
               </>
+            )}
+            {!attached && (
+              <button className="btn" type="button" onClick={() => onSetChatDone(!pr.done)}>
+                <ArchiveIcon />
+                {pr.done ? "Unarchive" : "Archive"}
+              </button>
             )}
             <Tooltip content="Conversations">
               <button

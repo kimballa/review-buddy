@@ -1,11 +1,14 @@
 // Left-pane queue grouped by section, with drag-and-drop ordering within and between sections.
 
-import { Fragment, useState } from "react";
-import type { DragEvent, ReactElement } from "react";
+import { Fragment, useId, useState } from "react";
+import type { DragEvent, ReactElement, ReactNode } from "react";
 import { dropIndex } from "../../../shared/sections";
 import { SECTION_IDS, SECTION_TITLES } from "../../../shared/types";
 import type { AgentActivity, Chat, SectionId, TrackedPr } from "../../../shared/types";
 import { PrRow } from "./PrRow";
+import { Tooltip } from "./Tooltip";
+import { ArchiveIcon } from "./icons/ArchiveIcon";
+import { ChevronRightIcon } from "./icons/ChevronRightIcon";
 
 /** Props for the queue list. */
 export interface PrListProps {
@@ -19,10 +22,11 @@ export interface PrListProps {
   /** Agent activity keyed by PR. */
   activity: Record<string, AgentActivity>;
   needsApproval: ReadonlySet<string>;
-  /** Whether to show the Done section. */
+  /** Whether to show the Done and Archived Conversations sections. */
   showDone: boolean;
   /** Selects a PR. */
   onSelect: (key: string) => void;
+  onArchive: (key: string) => void;
   /** Moves a PR to an index within a section (index in the unfiltered section). */
   onMove: (key: string, section: SectionId, index: number) => void;
 }
@@ -38,6 +42,66 @@ function DropLine(): ReactElement {
   return (
     <div className="drop-slot" role="presentation" aria-hidden="true">
       <div className="drop-line" />
+    </div>
+  );
+}
+
+function SectionContents({
+  title,
+  count,
+  children,
+}: {
+  title: string;
+  count: number;
+  children: ReactNode;
+}): ReactElement {
+  const [expanded, setExpanded] = useState(true);
+  const id = useId();
+  return (
+    <>
+      <button
+        className="section-header"
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={id}
+        onClick={() => setExpanded(!expanded)}
+      >
+        <span aria-hidden="true">{"//"}</span>
+        <span>{title}</span>
+        <span className="count">{String(count).padStart(2, "0")}</span>
+        <ChevronRightIcon />
+      </button>
+      <div className="section-body" id={id} data-expanded={expanded} inert={!expanded}>
+        <div className="section-clip">{children}</div>
+      </div>
+    </>
+  );
+}
+
+function ChatRow({ chat, list }: { chat: Chat; list: PrListProps }): ReactElement {
+  return (
+    <div className="chat-entry">
+      <button
+        className="chat-row"
+        type="button"
+        aria-pressed={list.selectedKey === chat.key}
+        onClick={() => list.onSelect(chat.key)}
+      >
+        {list.needsApproval.has(chat.key) ? "● " : ""}
+        {chat.title}
+      </button>
+      {!chat.done && (
+        <Tooltip content="Archive conversation">
+          <button
+            className="btn icon chat-archive"
+            type="button"
+            aria-label="Archive conversation"
+            onClick={() => list.onArchive(chat.key)}
+          >
+            <ArchiveIcon />
+          </button>
+        </Tooltip>
+      )}
     </div>
   );
 }
@@ -85,6 +149,7 @@ export function PrList(props: PrListProps): ReactElement {
       : undefined;
 
   const sections: SectionId[] = SECTION_IDS.filter((section) => section !== "done" || props.showDone);
+  const archived = props.chats.filter((chat) => chat.done);
   return (
     <nav className="queue" aria-label="Review queue">
       <div className="chats">
@@ -94,17 +159,11 @@ export function PrList(props: PrListProps): ReactElement {
         >
           + New conversation
         </button>
-        {props.chats.map(({ key, title }) => (
-          <button
-            className="chat-row"
-            key={key}
-            aria-pressed={props.selectedKey === key}
-            onClick={() => props.onSelect(key)}
-          >
-            {props.needsApproval.has(key) ? "● " : ""}
-            {title}
-          </button>
-        ))}
+        {props.chats
+          .filter((chat) => !chat.done)
+          .map((chat) => (
+            <ChatRow key={chat.key} chat={chat} list={props} />
+          ))}
       </div>
       {sections.map((section) => {
         const rows: TrackedPr[] = props.prs.filter((pr) => pr.section === section);
@@ -126,47 +185,53 @@ export function PrList(props: PrListProps): ReactElement {
               drop(section, props.sectionSizes[section]);
             }}
           >
-            <div className="section-header">
-              <span>{"//"}</span>
-              <span>{SECTION_TITLES[section]}</span>
-              <span className="count">{String(rows.length).padStart(2, "0")}</span>
-            </div>
-            <div role="listbox" aria-label={`${SECTION_TITLES[section]} PRs`}>
-              {rows.length === 0 && <div className="section-empty">— empty —</div>}
-              {rows.map((pr) => (
-                <Fragment key={pr.key}>
-                  {lineBeforeKey === pr.key && <DropLine />}
-                  <PrRow
-                    pr={pr}
-                    selected={pr.key === props.selectedKey}
-                    activity={props.activity[pr.key]}
-                    needsApproval={props.needsApproval.has(pr.key)}
-                    dragging={pr.key === dragKey}
-                    onSelect={() => props.onSelect(pr.key)}
-                    onDragStart={(event) => {
-                      event.dataTransfer.effectAllowed = "move";
-                      event.dataTransfer.setData("text/plain", pr.key);
-                      setDragKey(pr.key);
-                    }}
-                    onDragEnd={clear}
-                    onDragOver={(event, side) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      hover(section, pr.position + (side === "after" ? 1 : 0));
-                    }}
-                    onDrop={(event, side) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      drop(section, pr.position + (side === "after" ? 1 : 0));
-                    }}
-                  />
-                </Fragment>
-              ))}
-              {lineSection === section && lineBeforeKey === undefined && <DropLine />}
-            </div>
+            <SectionContents title={SECTION_TITLES[section]} count={rows.length}>
+              <div role="listbox" aria-label={`${SECTION_TITLES[section]} PRs`}>
+                {rows.length === 0 && <div className="section-empty">— empty —</div>}
+                {rows.map((pr) => (
+                  <Fragment key={pr.key}>
+                    {lineBeforeKey === pr.key && <DropLine />}
+                    <PrRow
+                      pr={pr}
+                      selected={pr.key === props.selectedKey}
+                      activity={props.activity[pr.key]}
+                      needsApproval={props.needsApproval.has(pr.key)}
+                      dragging={pr.key === dragKey}
+                      onSelect={() => props.onSelect(pr.key)}
+                      onDragStart={(event) => {
+                        event.dataTransfer.effectAllowed = "move";
+                        event.dataTransfer.setData("text/plain", pr.key);
+                        setDragKey(pr.key);
+                      }}
+                      onDragEnd={clear}
+                      onDragOver={(event, side) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        hover(section, pr.position + (side === "after" ? 1 : 0));
+                      }}
+                      onDrop={(event, side) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        drop(section, pr.position + (side === "after" ? 1 : 0));
+                      }}
+                    />
+                  </Fragment>
+                ))}
+                {lineSection === section && lineBeforeKey === undefined && <DropLine />}
+              </div>
+            </SectionContents>
           </section>
         );
       })}
+      {props.showDone && archived.length > 0 && (
+        <section className="section" aria-label="Archived conversations">
+          <SectionContents title="Archived conversations" count={archived.length}>
+            {archived.map((chat) => (
+              <ChatRow key={chat.key} chat={chat} list={props} />
+            ))}
+          </SectionContents>
+        </section>
+      )}
     </nav>
   );
 }

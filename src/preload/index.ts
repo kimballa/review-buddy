@@ -8,6 +8,7 @@ import type { ThemePreference } from "../shared/types";
 
 const api: ReviewBuddyApi = {
   newChat: () => ipcRenderer.invoke(IPC.newChat),
+  setChatDone: (key, done) => ipcRenderer.invoke(IPC.setChatDone, key, done),
   showTip: (key) => ipcRenderer.invoke(IPC.showTip, key),
   dismissTip: (key, hide) => ipcRenderer.invoke(IPC.dismissTip, key, hide),
   getSnapshot: () => ipcRenderer.invoke(IPC.getSnapshot),

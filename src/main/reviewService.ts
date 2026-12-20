@@ -57,7 +57,7 @@ import {
 import type { AppConfig, ConfigFile } from "./config";
 import { diffAnchor, GhCommentError } from "./github";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
-import { elapsed, log } from "./log";
+import { elapsed, errorText, log } from "./log";
 import { resolveChatSkills, findSkills, UnavailableSkillError, type SkillIndex } from "./skillFiles";
 import { wholePrContext, templateFor, expand, chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
 import type { PrDetails, PromptContext } from "./skills";
@@ -153,6 +153,8 @@ export class ReviewService {
   private readonly settingsDrafts = new Map<number, { revision: string; config: AppConfig }>();
   private savingSettings = false;
   private readonly queue: TurnQueue;
+  private readonly codexArchiveSyncs = new Map<string, Promise<void>>();
+  private closed = false;
   private readonly waves = new Map<string, ReviewWave>();
   private nextTurnId = 0;
   private readonly runningReviewers = new Map<string, Set<string>>();
@@ -679,9 +681,21 @@ export class ReviewService {
    * @param toIndex Destination index.
    */
   movePr(key: string, toSection: SectionId, toIndex: number): void {
-    this.deps.store.movePr(key, toSection, toIndex);
+    const pr = this.deps.store.getPr(key);
+    if (!pr) return;
+    this.movePrWithArchive(pr, toSection, toIndex);
     log.info("app", `you moved ${key} to ${SECTION_TITLES[toSection]} (position ${toIndex + 1})`);
     this.deps.onChange();
+  }
+
+  private movePrWithArchive(pr: TrackedPr, toSection: SectionId, toIndex: number): void {
+    const { store, agent } = this.deps;
+    const sync = !!agent.setThreadArchived && (pr.section === "done") !== (toSection === "done");
+    store.transaction(() => {
+      store.movePr(pr.key, toSection, toIndex);
+      if (sync) store.queueCodexArchive(pr.key);
+    });
+    if (sync) void this.syncCodexArchive(pr.key);
   }
 
   /**
@@ -772,6 +786,72 @@ export class ReviewService {
     this.deps.store.createChat(key);
     this.deps.onChange();
     return key;
+  }
+
+  setChatDone(key: string, done: boolean): void {
+    const { store, agent, onChange } = this.deps;
+    const changed = store.transaction(() => {
+      if (!store.setChatDone(key, done)) return false;
+      if (agent.setThreadArchived) store.queueCodexArchive(key);
+      return true;
+    });
+    if (!changed) return;
+    onChange();
+    void this.syncCodexArchive(key);
+  }
+
+  private async syncCodexArchive(key: string): Promise<void> {
+    if (!this.deps.agent.setThreadArchived) return;
+    // The queue can still be saving the IDs of new specialist threads.
+    await this.queue.whenIdle(key);
+    await this.codexArchiveSyncs.get(key);
+    if (this.closed || this.queue.activity(key).running || this.codexArchiveSyncs.has(key)) return;
+    const done = this.deps.store.isDone(key);
+    if (done === undefined) {
+      this.deps.store.finishCodexArchive(key);
+      return;
+    }
+    const sync = this.syncCodexThreads(key, done).catch((error: unknown) => {
+      log.error("agent", `${key} could not save Codex archive state`, error);
+    });
+    this.codexArchiveSyncs.set(key, sync);
+    try {
+      await sync;
+    } finally {
+      this.codexArchiveSyncs.delete(key);
+    }
+  }
+
+  private async syncCodexThreads(key: string, done: boolean): Promise<void> {
+    const { store, agent, onChange } = this.deps;
+    let failed = false;
+    const threadIds = store.codexThreadsNeedingArchiveChange(key, done);
+    // Codex can cascade a parent archive. Handle the descendants we know about first.
+    if (done) threadIds.reverse();
+    for (const threadId of threadIds) {
+      if (this.closed || store.isDone(key) !== done || this.queue.activity(key).running) return;
+      try {
+        await agent.setThreadArchived?.(threadId, done);
+        if (!this.closed) store.setCodexThreadArchived(key, threadId, done);
+      } catch (error: unknown) {
+        failed = true;
+        log.warn(
+          "agent",
+          `${key} could not ${done ? "archive" : "unarchive"} a Codex thread: ${errorText(error)}`,
+        );
+      }
+    }
+    if (this.closed || store.isDone(key) !== done || this.queue.activity(key).running) return;
+    if (failed) {
+      store.addMessage(
+        key,
+        "system",
+        `Could not ${done ? "archive" : "unarchive"} every linked thread in Codex.`,
+      );
+      onChange(key);
+    } else {
+      store.finishCodexArchive(key);
+    }
   }
 
   showTip(key: string): Tip | null {
@@ -1198,6 +1278,7 @@ export class ReviewService {
         this.queue.requestReviewerSelection(key, id);
       }
       this.queue.startPending();
+      for (const key of store.pendingCodexArchives()) void this.syncCodexArchive(key);
     }
     void this.reviewerLogin().then(() => this.deps.onChange());
     this.pollTimer = setInterval(() => void this.pollAll(), this.config.pollIntervalSeconds * 1000);
@@ -1206,6 +1287,7 @@ export class ReviewService {
 
   /** Stops polling and releases the Codex App Server connection. */
   close(): void {
+    this.closed = true;
     this.stopPolling();
     for (const wave of this.waves.values()) wave.parent.abort();
     for (const tracking of this.trackingLifetimes.values()) tracking.abort();
@@ -1342,7 +1424,7 @@ export class ReviewService {
       this.deps.store.addMessage(key, "activity", `CI ${snap.ci.status}: ${snap.ci.detail}`);
     }
     if (target !== pr.section) {
-      this.deps.store.movePr(key, target, 0);
+      this.movePrWithArchive(pr, target, 0);
       log.info("poll", `${key} ${snap.state}; moved to ${SECTION_TITLES[target]} and no longer polled`);
       this.deps.store.addMessage(
         key,
@@ -1454,8 +1536,13 @@ export class ReviewService {
    * @param job Turn to run.
    */
   private async runTurn(key: string, job: TurnJob): Promise<void> {
+    const archiveSync = this.codexArchiveSyncs.get(key);
+    if (archiveSync) await archiveSync;
     const tracked = this.deps.store.getPr(key);
     if (!tracked && !this.deps.store.hasChat(key)) return;
+    if (this.deps.agent.setThreadArchived && this.deps.store.isDone(key)) {
+      this.deps.store.queueCodexArchive(key);
+    }
     const wave = new ReviewWave(tracked?.headSha ?? "", ++this.nextTurnId);
     this.waves.set(key, wave);
     try {
@@ -1463,6 +1550,7 @@ export class ReviewService {
     } finally {
       await wave.finish();
       this.waves.delete(key);
+      void this.syncCodexArchive(key);
     }
   }
 
@@ -2260,6 +2348,13 @@ export class ReviewService {
           mainConversation: !reviewer,
           signal,
           tools,
+          onThread: (threadId) => this.deps.store.rememberCodexThread(key, threadId),
+          beforeResumeThread: async (threadId) => {
+            const { agent, store } = this.deps;
+            if (!agent.setThreadArchived || !store.isCodexThreadArchived(key, threadId)) return;
+            await agent.setThreadArchived(threadId, false);
+            if (!this.closed) store.setCodexThreadArchived(key, threadId, false);
+          },
           settings: {
             model: this.config.agent.model,
             reasoningEffort: this.config.agent.reasoningEffort,
@@ -2304,6 +2399,7 @@ export class ReviewService {
           onNativeReviewer: (event) => {
             if (trackingSignal.aborted) return;
             try {
+              this.deps.store.rememberCodexThread(key, event.threadId);
               this.recordNativeReviewer(conversation.prKey, event, reviewedHeadSha);
             } catch (error: unknown) {
               log.error("agent", "could not record Codex child activity", error);

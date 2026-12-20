@@ -7,6 +7,7 @@
   --list-width: 288px;
   --radius: 6px;
   --approval-dot: #6bf1e6;
+  --unfurl-duration: 200ms;
 }
 
 :root[data-theme="dark"] {
@@ -497,9 +498,14 @@ body.resizing {
 
 .section-header {
   display: flex;
+  width: 100%;
   align-items: center;
   gap: 6px;
   padding: 10px 6px 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  text-align: left;
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 700;
@@ -507,6 +513,20 @@ body.resizing {
   text-transform: uppercase;
   color: var(--accent-2);
   text-shadow: 0 0 7px var(--section-glow);
+  cursor: pointer;
+}
+
+.section-header:hover {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.section-header svg {
+  flex-shrink: 0;
+  transition: transform var(--unfurl-duration) ease-in-out;
+}
+
+.section-header[aria-expanded="true"] svg {
+  transform: rotate(90deg);
 }
 
 .section-header .count {
@@ -977,7 +997,6 @@ body.resizing {
 }
 
 .thread {
-  --unfurl-duration: 200ms;
   overflow-y: auto;
   padding: 14px 18px 18px;
   display: flex;
@@ -1845,7 +1864,8 @@ body.resizing {
   cursor: pointer;
   line-height: 1;
 }
-.activity-details {
+.activity-details,
+.section-body {
   display: grid;
   grid-template-rows: 1fr;
   opacity: 1;
@@ -1854,18 +1874,21 @@ body.resizing {
     opacity var(--unfurl-duration) ease-in-out,
     display var(--unfurl-duration) allow-discrete;
 }
-.activity-details[data-expanded="false"] {
+.activity-details[data-expanded="false"],
+.section-body[data-expanded="false"] {
   display: none;
   grid-template-rows: 0fr;
   opacity: 0;
 }
 @starting-style {
-  .activity-details[data-expanded="true"] {
+  .activity-details[data-expanded="true"],
+  .section-body[data-expanded="true"] {
     grid-template-rows: 0fr;
     opacity: 0;
   }
 }
-.activity-details-clip {
+.activity-details-clip,
+.section-clip {
   overflow: hidden;
 }
 .md a.skill-ref,
@@ -2458,7 +2481,13 @@ dialog.dialog::backdrop {
   max-height: 25vh;
   overflow: auto;
 }
+.chat-entry {
+  display: flex;
+  align-items: center;
+}
 .chat-row {
+  flex: 1;
+  min-width: 0;
   background: transparent;
   color: var(--text);
   border: 0;
@@ -2469,10 +2498,19 @@ dialog.dialog::backdrop {
   text-overflow: ellipsis;
   cursor: pointer;
 }
-.chat-row:hover,
-.chat-row[aria-pressed="true"],
+.chat-entry:hover,
+.chat-entry:has(.chat-row[aria-pressed="true"]),
 .motd {
   background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.chat-archive {
+  flex-shrink: 0;
+  margin: 2px;
+  opacity: 0;
+}
+.chat-entry:hover .chat-archive,
+.chat-entry:focus-within .chat-archive {
+  opacity: 1;
 }
 .motd {
   margin: 8px 16px;
