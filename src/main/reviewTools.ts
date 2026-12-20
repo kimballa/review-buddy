@@ -1,3 +1,4 @@
+import { validateProposal, type ProposalDirective } from "../shared/directives";
 import type { Issue, IssueFields, Reviewer } from "../shared/types";
 
 const string = { type: "string" };
@@ -42,6 +43,29 @@ export const issueTools = [
     ["id"],
   ),
 ];
+export const proposeConfigChangeTool = tool(
+  "ProposeConfigChange",
+  "Queue a suggestion for explicit approval in Proposals. Use owner/repo for default_repo, seconds (at least 15) for poll_interval_seconds, or the complete replacement list of paths for this PR's repository for personal_code_paths.",
+  {
+    key: { type: "string", enum: ["default_repo", "poll_interval_seconds", "personal_code_paths"] },
+    value: { anyOf: [string, { type: "integer", minimum: 15 }, { type: "array", items: string }] },
+    reason: string,
+  },
+  ["key", "value", "reason"],
+);
+
+export function configProposal(value: unknown): ProposalDirective {
+  const args = argumentsFor(value, ["key", "value", "reason"]);
+  const proposal = validateProposal(args);
+  if (
+    !proposal ||
+    !proposal.reason.trim() ||
+    (typeof args.value === "number" && !Number.isSafeInteger(args.value))
+  )
+    throw new Error("Provide a supported setting, matching value and reason.");
+  return proposal;
+}
+
 export const startReviewerTool = tool(
   "StartReviewer",
   "Run a user-requested review of the current PR. Use a configured name when available. Otherwise supply a short name and required review focus for a one-off specialist.",

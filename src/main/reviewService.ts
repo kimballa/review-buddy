@@ -48,7 +48,14 @@ import { elapsed, log } from "./log";
 import { wholePrContext, templateFor, expand, chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
 import type { PrDetails, PromptContext } from "./skills";
 import type { Store } from "./store";
-import { issueTools, startReviewerTool, issueFields, requestedReviewer } from "./reviewTools";
+import {
+  configProposal,
+  proposeConfigChangeTool,
+  issueTools,
+  startReviewerTool,
+  issueFields,
+  requestedReviewer,
+} from "./reviewTools";
 import { ReviewWave, type ReviewSnapshot } from "./reviewWave";
 import { TurnQueue } from "./turnQueue";
 import type { TurnJob } from "./turnQueue";
@@ -1427,12 +1434,18 @@ export class ReviewService {
     const actor = reviewer ?? "ReviewBuddy";
     const wave = this.waves.get(key)!;
     return {
-      specs: reviewer ? issueTools : [...issueTools, startReviewerTool],
+      specs: reviewer ? issueTools : [...issueTools, startReviewerTool, proposeConfigChangeTool],
       call: async (tool, args) => {
         signal.throwIfAborted();
         if (!store.getPr(key)) throw new Error("PR is no longer tracked.");
         if (selection) throw new Error("Selection only.");
         if (tool === "ListIssues") return this.issues(key);
+        if (tool === "ProposeConfigChange" && !reviewer) {
+          const proposal = configProposal(args);
+          const saved = store.addProposal(key, proposal.key, proposal.value, proposal.reason);
+          onChange(key);
+          return { id: saved.id, status: saved.status };
+        }
         if (tool === "StartReviewer" && chat) {
           const { selected, detail } = requestedReviewer(args, available, pr.repo);
           const task = this.startChatReviewer(pr, wave, signal, selected, detail);
@@ -1519,6 +1532,13 @@ export class ReviewService {
         JSON.stringify(available.map(({ name, trigger }) => ({ name, trigger })));
     if (!reviewer && !conversation.reviewerNames)
       prompt +=
+        "\nUse ProposeConfigChange when the reviewer requests a supported setting change or describes a lasting preference, such as owning a directory. Preserve existing paths unless asked to remove them. Only suggest changes grounded in reviewer input. Tell the reviewer the suggestion awaits approval in Proposals. Do not also emit a config proposal block." +
+        "\nCurrent settings: " +
+        JSON.stringify({
+          default_repo: this.config.defaultRepo,
+          poll_interval_seconds: this.config.pollIntervalSeconds,
+          personal_code_paths: this.config.repositories[pr.repo.toLowerCase()]?.personalCodePaths ?? [],
+        }) +
         "\nTriage all specialist feedback. ListIssues first, then CreateIssue for every distinct valid finding, crediting its reporting reviewer via source. Coalesce duplicates, pick one source, rerank priorities and EditIssue as needed. Highlight the most important findings without a fixed limit and point to Issues for the rest. Never retry denied actions.";
     else if (reviewer)
       prompt +=

@@ -131,7 +131,10 @@ export function parseAdditionalReviewers(body: string): string[] | undefined {
  * @returns The directive, or undefined when the key or value type is not allowed.
  */
 export function parseProposal(body: string): ProposalDirective | undefined {
-  const data: unknown = safeJson(body);
+  return validateProposal(safeJson(body));
+}
+
+export function validateProposal(data: unknown): ProposalDirective | undefined {
   if (typeof data !== "object" || data === null) return undefined;
   const record: Record<string, unknown> = data as Record<string, unknown>;
   const reason: string = asString(record.reason);

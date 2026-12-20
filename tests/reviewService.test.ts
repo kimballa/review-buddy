@@ -1242,6 +1242,37 @@ describe("chat review controls", () => {
     store.close();
   });
 
+  it("queues only valid config suggestions and waits for approval even in Auto", async () => {
+    const { store, service } = await setup();
+    const proposal = { key: "personal_code_paths", value: ["src/orders/"], reason: "Reviewer owns orders" };
+    const before = service.snapshot().proposals.length;
+    const errors: string[] = [];
+    agent.runTurn = async ({ tools, threadId }) => {
+      const propose = (args: object) => tools!.call("ProposeConfigChange", args);
+      for (const invalid of [
+        { key: "network_access", value: true },
+        { key: "poll_interval_seconds", value: 1 },
+        { reason: "" },
+        { value: "src/" },
+      ]) {
+        await propose({ ...proposal, ...invalid }).catch((e) => errors.push(e.message));
+      }
+      await propose(proposal);
+      return { threadId, text: "Check Proposals." };
+    };
+    service.sendMessage(key, "I own src/orders/. Remember that.");
+    await service.turns.whenIdle(key);
+    expect(errors).toHaveLength(4);
+    const pending = service.snapshot().proposals;
+    expect(pending).toHaveLength(before + 1);
+    const saved = pending.at(-1)!;
+    expect(saved).toMatchObject({ ...proposal, prKey: key, status: "pending" });
+    expect(service.currentConfig.repositories["o/r"]).toBeUndefined();
+    expect(service.decideProposal(saved.id, true)).toEqual({ ok: true });
+    expect(service.currentConfig.repositories["o/r"].personalCodePaths).toEqual(proposal.value);
+    store.close();
+  });
+
   it("requires approval before changing user content even alongside resolution", async () => {
     const { store, service } = await setup();
     service.saveIssue(key, { body: "Original finding" });

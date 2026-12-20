@@ -39,7 +39,7 @@ Use the `gh` CLI for all GitHub access (no custom client). While running, poll e
 - v1 uses only the **Codex agent**, built on the Codex SDK (`@openai/codex-sdk`), running on the user's account, so their skills/plugins are available. Call the SDK directly with no provider-neutral wrapper. It analyzes PRs and updates, writes summaries/notes, classifies sections, recommends which comment threads to close.
 - Put the agent behind a small internal interface (`runTurn(conversation, prompt)`) so tests can use a fake agent; the app must run and be testable with a fake agent when no Codex credentials exist.
 - JEV classification agent is v2; out of scope.
-- A config-editing tool for the agent (propose edits to config incl. personal code paths, subject to the user's approval) is wanted; whether the SDK supports plugging tools in is unresearched. v1: implement an approval-queue UI and a proposals table; wire it to the agent only if the SDK makes it feasible, else leave the hook documented.
+- ReviewBuddy can propose configuration changes through `ProposeConfigChange`. Only explicit approval in Proposals applies a change.
 
 ## Queue and adding PRs
 

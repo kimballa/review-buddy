@@ -166,6 +166,10 @@ When an agent has questions for the implementer, the card offers **Post as comme
 draft opens in a dialog, and **Post comment** sends it with `gh pr comment` under your account, only
 after you confirm.
 
+Tell ReviewBuddy about a lasting preference, such as “I own src/orders/.” It can use
+`ProposeConfigChange` to suggest personal code paths for that repository, a default repository,
+or a polling interval. Changes wait for your approval in **Proposals**, even in Auto mode.
+
 Agents return structured `reviewbuddy-classification`, `reviewbuddy-questions`, and
 `reviewbuddy-config-proposal` fenced JSON blocks. ReviewBuddy applies them (moves the PR, records a
 reclassification note, queues proposals) and renders them as inline cards.
