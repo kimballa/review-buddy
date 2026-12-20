@@ -93,6 +93,7 @@ async function run() {
   ipcMain.handle("rb:listSkills", () => [
     "first-look",
     "setup-mcp",
+    "tools:audit",
     "follow-up",
     "a".repeat(200),
     ...Array.from({ length: 12 }, (_, i) => "test-" + i),
@@ -253,6 +254,10 @@ async function run() {
   assert.equal(await selected(), "/first-look");
   await render(() => document.querySelector(".skill-picker [aria-selected=true]").click());
   assert.equal(await value(), "Hello /setup-mcp /follow-up / /first-look ");
+  await window.webContents.insertText("/tools:au");
+  assert.equal(await selected(), "/tools:audit");
+  await key("Tab");
+  assert.equal(await value(), "Hello /setup-mcp /follow-up / /first-look /tools:audit ");
   assert.deepEqual(sent, []);
   await window.webContents.insertText("\n```r\n/");
   assert.equal(await selected(), undefined);

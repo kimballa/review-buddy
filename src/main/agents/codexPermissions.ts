@@ -1,8 +1,7 @@
 // Codex enforces the filesystem boundary. ReviewBuddy grants user-approved reads for one turn.
 import { realpath, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
-import type { AgentTurnSettings } from "../config";
+import { isAbsolute } from "node:path";
+import { checkoutPath, requireCanonicalCheckout, type AgentTurnSettings } from "../config";
 import { findOnPath } from "../toolPaths";
 
 const READ_PROFILE = "reviewbuddy";
@@ -33,17 +32,14 @@ export async function reviewPermissions(
   const runtime = await realpath(runtimeDirectory);
   let root: string | undefined;
   if (checkout && settings.sandboxMode !== "danger-full-access") {
-    const path = checkout.startsWith("~/") ? join(homedir(), checkout.slice(2)) : resolve(runtime, checkout);
+    const path = checkoutPath(checkout, runtime);
     try {
       root = await realpath(path);
       if (!(await stat(root)).isDirectory()) throw new Error("Expected a directory.");
     } catch {
       throw new Error(`Repository working directory is unavailable: ${path}`);
     }
-    if (root !== path)
-      throw new Error(
-        `Repository checkout resolves to a different directory. Configure its canonical path before reviewing: ${path}`,
-      );
+    requireCanonicalCheckout(path, root);
   }
   // A CLI installed outside the system paths must be able to launch its own sandbox helper.
   const binaryReads = await executableReads([codexPath, findOnPath("rg")]);

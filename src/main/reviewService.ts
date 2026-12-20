@@ -1842,9 +1842,10 @@ export class ReviewService {
     const feedback = related.flatMap((m) =>
       m.reviewer && m.role === "agent" ? [{ name: m.reviewer, feedback: m.body }] : [],
     );
-    const interrupted = related.flatMap((m) =>
-      m.launch && !feedback.some((r) => r.name === m.launch) ? [m.launch] : [],
-    );
+    // Only the launch and terminal outcome carry the request ID. A failed or stopped
+    // specialist already has a terminal status even though it produced no feedback.
+    const finished = new Set(related.flatMap((m) => (m.reviewer ? [m.reviewer] : [])));
+    const interrupted = related.flatMap((m) => (m.launch && !finished.has(m.launch) ? [m.launch] : []));
     let reply: AgentReply | undefined;
     if (feedback.length) {
       const template = templateFor("combine-reviews", this.deps.promptsDir);
@@ -1862,6 +1863,13 @@ export class ReviewService {
       );
     }
     store.transaction(() => {
+      for (const reviewer of interrupted)
+        store.addMessage(key, "activity", "Review interrupted.", {
+          reviewer,
+          reviewerRequestId: pending.id,
+          reviewHead: pending.head,
+          reviewStatus: "interrupted",
+        });
       if (interrupted.length)
         store.addMessage(
           key,
@@ -2510,7 +2518,7 @@ export class ReviewService {
             if (!wave.stoppedTracking)
               store.addMessage(key, "activity", "Review interrupted.", {
                 reviewer: name,
-                reviewHead: details.headSha,
+                ...metadata,
                 reviewStatus: "interrupted",
               });
             return null;

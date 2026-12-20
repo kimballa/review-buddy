@@ -17,7 +17,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { REPO_PATTERN } from "../shared/prInput";
@@ -360,6 +361,17 @@ ${[...repositories, renderReviewers(config.reviewAgents)].filter(Boolean).join("
 `;
 }
 
+export function checkoutPath(checkout: string, runtime: string): string {
+  return checkout.startsWith("~/") ? join(homedir(), checkout.slice(2)) : resolve(runtime, checkout);
+}
+
+export function requireCanonicalCheckout(path: string, target: string): void {
+  if (path !== target)
+    throw new Error(
+      `Repository checkout ${path} resolves to a different directory. If you trust the target, enter ${target} in Settings → Edit config → Repositories → Working directory and save.`,
+    );
+}
+
 /** A proposal authorizes the exact checkout shown in its approval card. */
 export function canonicalCheckout(path: string): string {
   try {
@@ -569,9 +581,14 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
         throw new Error("Enter one personal code path per line.");
       }
       if (typeof workingDirectory !== "string") throw new Error("Working directory must be text.");
+      const directory = workingDirectory.trim();
+      if (directory) {
+        const path = checkoutPath(directory, process.cwd());
+        requireCanonicalCheckout(path, canonicalCheckout(path));
+      }
       repositories[key] = {
         personalCodePaths: personalCodePaths.map((path: string) => path.trim()).filter(Boolean),
-        workingDirectory: workingDirectory.trim(),
+        workingDirectory: directory,
       };
     }
   }

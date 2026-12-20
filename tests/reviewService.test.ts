@@ -1,4 +1,3 @@
-import { reviewPermissions } from "../src/main/agents/codexPermissions";
 // ReviewService with a stubbed `gh` and the fake agent: adding a PR runs a first look that
 // reclassifies it and records proposals; a new head commit triggers a follow-up over exactly the
 // unreviewed range; merged PRs move to Done and stop being polled; after a restart, an unreviewed
@@ -10,6 +9,10 @@ import { reviewPermissions } from "../src/main/agents/codexPermissions";
 // per episode (background polls keep a dismissed banner hidden, a Sync shows it again), a
 // successful call clears it, and Check again clears it and polls once gh is signed in.
 
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { reviewPermissions } from "../src/main/agents/codexPermissions";
+import { createMcpServer } from "../src/main/mcp/mcpServer";
 import { createHash } from "node:crypto";
 import { seedPrompts } from "../src/main/skills";
 import {
@@ -2037,6 +2040,66 @@ describe("chat review controls", () => {
     store.close();
   });
 
+  it("recovers an unfinished chat specialist after reopen and preserves its older MCP report", async () => {
+    const { store, service } = await setup();
+    store.addMessage(key, "agent", "previous report", {
+      reviewer: "DB",
+      reviewHead: "older",
+      reviewStatus: "completed",
+    });
+    const id = store.beginChatReview(key, pr.head, "original patch");
+    store.addMessage(key, "activity", "Launching DB...", {
+      launch: "DB",
+      reviewerRequestId: id,
+      reviewHead: pr.head,
+    });
+    store.addMessage(key, "activity", "ReviewBuddy requested a review.", {
+      reviewer: "DB",
+      reviewStatus: "running",
+      reviewHead: pr.head,
+    });
+    store.movePr(key, "done", 0);
+    service.close();
+    store.close();
+
+    const file = join(dir, "review.sqlite");
+    const reopened = await Store.open(file);
+    const restarted = makeService(reopened);
+    const server = createMcpServer(file);
+    const client = new Client({ name: "test", version: "1" });
+    try {
+      const [left, right] = InMemoryTransport.createLinkedPair();
+      await server.connect(left);
+      await client.connect(right);
+      const status = async () => {
+        const response = await client.callTool({
+          name: "list_subagents",
+          arguments: { pr: key, includeReports: true },
+        });
+        const content = response.content as { text: string }[];
+        return JSON.parse(content[0].text).result;
+      };
+      expect(await status()).toMatchObject([{ reviewer: "DB", run_status: "running" }]);
+      restarted.startPolling();
+      await restarted.turns.whenIdle(key);
+      expect(reopened.pendingChatReview(key)).toBeUndefined();
+      expect(await status()).toMatchObject([
+        {
+          reviewer: "DB",
+          run_status: "interrupted",
+          run_head_sha: pr.head,
+          report_head_sha: "older",
+          report: "previous report",
+        },
+      ]);
+    } finally {
+      await client.close();
+      await server.close();
+      restarted.close();
+      reopened.close();
+    }
+  });
+
   it("retains chat after failed triage until an explicit retry", async () => {
     const { store, service } = await setup();
     const id = store.beginChatReview(key, pr.head, "original patch");
@@ -2916,6 +2979,42 @@ it("lists effective reviewer scopes and progressively discloses prompts in stand
     if (chat === key) expect(results[3]).toContain("this PR");
   }
   store.close();
+});
+
+it("guides existing symlink checkouts through explicit canonical confirmation in Settings", async () => {
+  const store = await Store.open(":memory:");
+  try {
+    const checkout = join(realpathSync(dir), "checkout");
+    const alias = join(realpathSync(dir), "alias");
+    mkdirSync(checkout);
+    symlinkSync(checkout, alias);
+    const file = new ConfigFile(join(dir, "config.toml"));
+    const repositories = (workingDirectory: string) => ({
+      "o/r": { personalCodePaths: [], workingDirectory },
+    });
+    file.save({ ...file.read(), repositories: repositories(alias) });
+    const service = makeService(store);
+    const permissions = (path: string) =>
+      reviewPermissions(defaultConfig().agent, dir, process.execPath, path);
+    await expect(permissions(alias)).rejects.toThrow(checkout);
+    await expect(permissions(alias)).rejects.toThrow(
+      "Settings → Edit config → Repositories → Working directory",
+    );
+    const draft = service.getSettings();
+    if (!draft.ok) throw Error(draft.error);
+    const save = (path: string) =>
+      service.saveSettings(draft.revision, { repositories: repositories(path) }, async () => true);
+    expect(await save(alias)).toMatchObject({ ok: false, error: expect.stringContaining(checkout) });
+    expect(await save(join(dir, "missing"))).toMatchObject({ ok: false });
+    expect(file.read().repositories).toEqual(repositories(alias));
+    expect(await save(checkout)).toEqual({ ok: true });
+    expect(file.read().repositories).toEqual(repositories(checkout));
+    expect((await permissions(service.currentConfig.repositories["o/r"].workingDirectory)).checkout).toBe(
+      checkout,
+    );
+  } finally {
+    store.close();
+  }
 });
 
 it("pins the displayed checkout and leaves failed replacements pending", async () => {

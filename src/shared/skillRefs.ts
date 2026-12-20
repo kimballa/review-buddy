@@ -13,8 +13,14 @@ export interface SkillRef {
 /** A piece of prompt text: plain, or a reference to a known skill. */
 export type SkillSegment = { text: string; skill?: undefined } | { text: string; skill: string };
 
+const SKILL_NAME = /[\w-]+(?::[\w-]+)*/;
 /** `/name` or `$name` standing alone: not inside a path, word, or longer token. */
-const SKILL_REF: RegExp = /(?<![\w/$.\\-])[/$]([\w-]+(?::[\w-]+)*)(?![\w/-]|:[\w-])/g;
+const SKILL_REF = new RegExp(String.raw`(?<![\w/$.\\-])[/$](${SKILL_NAME.source})(?![\w/-]|:[\w-])`, "g");
+const FULL_NAME = new RegExp(`^${SKILL_NAME.source}$`);
+
+export function isSkillName(name: string): boolean {
+  return FULL_NAME.test(name);
+}
 
 /**
  * Finds invocations of known skills. Only names in `known` count, so paths and other slash words

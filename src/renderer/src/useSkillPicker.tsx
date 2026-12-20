@@ -1,6 +1,7 @@
 import Fuse from "fuse.js";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactElement, RefObject } from "react";
+import { isSkillName } from "../../shared/skillRefs";
 import { skillQuery, type SkillQuery } from "../../shared/skillInvocations";
 
 interface SkillPicker {
@@ -22,10 +23,7 @@ export function useSkillPicker(
   const [token, setToken] = useState<SkillQuery | null>(null);
   const [active, setActive] = useState(0);
   const list = useRef<HTMLDivElement>(null);
-  const names = useMemo(
-    () => [...skills].filter((name) => /^[A-Za-z0-9][\w-]*$/.test(name)).sort(),
-    [skills],
-  );
+  const names = useMemo(() => [...skills].filter(isSkillName).sort(), [skills]);
   const fuse = useMemo(() => new Fuse(names, { threshold: 0.4, ignoreLocation: true }), [names]);
   const matches = useMemo(
     () => (!token ? [] : token.query ? fuse.search(token.query).map((hit) => hit.item) : names),
