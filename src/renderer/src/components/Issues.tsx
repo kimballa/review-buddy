@@ -2,6 +2,7 @@ import { useState, useLayoutEffect, useRef } from "react";
 import type { FormEvent, ReactElement } from "react";
 import type { Issue, ToolPermission } from "../../../shared/types";
 import { resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
+import { CopyButton } from "./CopyButton";
 import { Markdown } from "./Markdown";
 
 function useModal() {
@@ -125,13 +126,24 @@ export function Issues({ prKey, issues, fileIndex, discuss, post }: Props): Reac
   const [showResolved, setShowResolved] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
-  const visible = issues.filter((i) => showResolved || i.status === "open");
+  const visible = issues
+    .filter((issue) => showResolved || issue.status === "open")
+    .map((issue) => {
+      const { file, line, endLine, body } = issue;
+      const location = (file ?? "") + (line ? ":" + line + (endLine ? "-" + endLine : "") : "");
+      const comment = location ? "`" + location + "`\n\n" + body : body;
+      return { issue, location, comment };
+    });
+  const issueList = visible
+    .map(({ comment }) => "- " + comment.replace(/\n(?=[^\r\n])/g, "\n  "))
+    .join("\n\n");
   return (
     <div className="issues">
       <div className="issue-actions">
         <button className="btn primary" onClick={() => setCreating(true)}>
           New issue
         </button>
+        <CopyButton text={issueList} label="Copy all" disabled={!visible.length} />
         <label>
           <input type="checkbox" checked={showResolved} onChange={(e) => setShowResolved(e.target.checked)} />{" "}
           Show resolved
@@ -139,9 +151,8 @@ export function Issues({ prKey, issues, fileIndex, discuss, post }: Props): Reac
       </div>
       {error && <div role="alert">{error}</div>}
       {!visible.length && <p>{issues.length ? "No open issues." : "No local issues yet."}</p>}
-      {visible.map((issue) => {
+      {visible.map(({ issue, location, comment }) => {
         const { file, line, endLine, priority, source, body, id, code, status } = issue;
-        const location = (file ?? "") + (line ? ":" + line + (endLine ? "-" + endLine : "") : "");
         const link =
           fileIndex &&
           file &&
@@ -186,10 +197,11 @@ export function Issues({ prKey, issues, fileIndex, discuss, post }: Props): Reac
                 </svg>
                 Discuss
               </button>
-              <button className="btn" onClick={() => post(location ? "`" + location + "`\n\n" + body : body)}>
+              <button className="btn" onClick={() => post(comment)}>
                 <span className="github-icon" aria-hidden="true" />
                 Post comment
               </button>
+              <CopyButton text={comment} />
             </div>
           </article>
         );

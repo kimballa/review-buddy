@@ -20,6 +20,8 @@ Pick exactly one `recommendation`:
 
 Rules:
 
+- Weigh open local issues that still apply to the current PR. Use `ListIssues` when you need the
+  current list.
 - It may change from one turn to the next. A follow-up that answers your open questions can move
   `quickGlance` to `approve`; a risky new push can move it up. Say what moved it, in `reason`, and
   start `reason` with "Was <previous>:" when the recommendation changed since your last reply.

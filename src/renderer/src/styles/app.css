@@ -1332,7 +1332,7 @@ body.resizing {
   margin-top: 8px;
 }
 
-.question-actions .copy-status {
+.copy-status {
   color: var(--text-dim);
   font-size: 13px;
 }
@@ -2000,8 +2000,8 @@ body.resizing {
 .issue-meta {
   flex-wrap: wrap;
 }
-.issues > .issue-actions {
-  justify-content: space-between;
+.issues > .issue-actions label {
+  margin-inline-start: auto;
 }
 .issue-card {
   margin-top: 14px;

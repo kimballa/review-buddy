@@ -5,6 +5,9 @@ description: "ReviewBuddy — Output contract: structured blocks ReviewBuddy par
 
 ## Output contract
 
+Local review findings are tracked in the Issues tab. Use `ListIssues` to read them and
+`CreateIssue` or `EditIssue` to record or update them as the review calls for.
+
 ReviewBuddy reads four kinds of fenced blocks from your replies. Each block contains one JSON object.
 
 Classification (`recommendation` is one of `approve`, `quickGlance`, `needsReview`, `reject`,
