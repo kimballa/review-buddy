@@ -63,7 +63,7 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
 Open ReviewBuddy once, then run the command for your client and start a new session.
 Or ask ReviewBuddy to `/setup-mcp` for Codex or Claude Code. Access is read-only for
 all tracked PRs, even when the app is closed. Try “Show open issues by priority,
-the latest analysis and specialist reports for kimballa/review-buddy#123.”
+the latest analysis and specialist reports for my-gh-username/my-repo#123.”
 
 ### Run from the repo
 
