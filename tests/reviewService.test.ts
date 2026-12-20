@@ -231,7 +231,8 @@ describe("ReviewService", () => {
     await service.turns.whenIdle("o/r#7");
     writeFileSync(path, "Changed");
     expect(agent.prompts[0]).toContain("Custom https://github.com/o/r/pull/7");
-    expect(service.messages("o/r#7").find((m) => m.template)?.template).toBe(template);
+    const handoff = service.messages("o/r#7").find((m) => m.hasPrompt)!;
+    expect(service.messageDetails("o/r#7", handoff.id)?.prompt).toBe(template);
     store.close();
   });
 
@@ -1037,11 +1038,11 @@ describe("ReviewService", () => {
       const tool = { threadId: "child-thread", tool: "Reading files." };
       context.onNativeReviewer?.({ ...tool, toolCall: call });
       const started = service.messages(context.prKey).find(({ role }) => role === "tool");
-      expect(started?.toolCall).toEqual({ input: call.input, pending: true });
+      expect(started?.toolCall).toBe("pending");
       context.onNativeReviewer?.({ threadId: "child-thread", reasoningSummary: "Checking the patch." });
       context.onNativeReviewer?.({ ...tool, toolCall: { ...call, output: "file contents" } });
       expect(service.messages(context.prKey).filter(({ role }) => role === "tool")).toMatchObject([
-        { id: started?.id, toolCall: { input: call.input, output: "file contents" } },
+        { id: started?.id, toolCall: "complete" },
       ]);
       expect(
         service.messages(context.prKey).some(({ launch }) => launch === "Codex · Subagent · thread"),
@@ -1072,9 +1073,8 @@ describe("ReviewService", () => {
 
     const reopened = await Store.open(path);
     try {
-      expect(reopened.listMessages("o/r#7").find(({ role }) => role === "tool")?.toolCall?.output).toBe(
-        "file contents",
-      );
+      const tool = reopened.listMessages("o/r#7").find(({ role }) => role === "tool")!;
+      expect(reopened.messageDetails("o/r#7", tool.id)?.toolCall?.output).toBe("file contents");
       expect(
         reopened
           .listMessages("o/r#7")

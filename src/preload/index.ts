@@ -20,6 +20,7 @@ const api: ReviewBuddyApi = {
   viewToolPermission: (id) => ipcRenderer.invoke(IPC.viewToolPermission, id),
   decideTool: (id, allow) => ipcRenderer.invoke(IPC.decideTool, id, allow),
   getMessages: (key) => ipcRenderer.invoke(IPC.getMessages, key),
+  getMessageDetails: (key, id) => ipcRenderer.invoke(IPC.getMessageDetails, key, id),
   getPrFiles: (key) => ipcRenderer.invoke(IPC.getPrFiles, key),
   addUserTag: (key, tag) => ipcRenderer.invoke(IPC.addUserTag, key, tag),
   removeUserTag: (key, tag) => ipcRenderer.invoke(IPC.removeUserTag, key, tag),

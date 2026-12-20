@@ -29,7 +29,7 @@ export interface AgentConversation {
   reasoning?: string;
 }
 
-export interface AgentToolCall extends Pick<ToolCallDetails, "input" | "output"> {
+export interface AgentToolCall extends ToolCallDetails {
   id: string;
   disconnected?: boolean;
 }

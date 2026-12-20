@@ -1089,19 +1089,18 @@ body.resizing {
   position: relative;
 }
 
-.msg-slot.enter .typed-line,
-.thinking {
+.msg-slot.enter .typed-line[data-single-line],
+.thinking[data-single-line] {
   animation: type-line var(--unfurl-duration) steps(var(--status-characters)) both;
 }
 
-.msg-slot.enter .typed-text,
-.thinking .typed-text {
-  display: block;
+.msg-slot.enter [data-single-line] .typed-text,
+.thinking[data-single-line] .typed-text {
   clip-path: inset(0 calc(100% - var(--typing-progress)) 0 0);
 }
 
-.msg-slot.enter .typed-line::after,
-.thinking::after {
+.msg-slot.enter .typed-line[data-single-line]::after,
+.thinking[data-single-line]::after {
   content: "▮";
   position: absolute;
   inset-block-start: 0;
@@ -1325,6 +1324,10 @@ body.resizing {
 }
 
 .thread .status {
+  display: grid;
+  flex-shrink: 0;
+  grid-template-rows: 1fr;
+  animation: msg-enter var(--unfurl-duration) ease-in-out both;
   padding-top: 6px;
   font-family: var(--font-mono);
   font-size: 12px;
@@ -1332,8 +1335,14 @@ body.resizing {
   min-height: 14px;
 }
 
+.thread .status .msg-clip {
+  overflow: hidden;
+}
+
 .thinking {
-  display: inline-block;
+  align-self: flex-start;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   color: var(--accent);
 }
 

@@ -121,15 +121,18 @@ export type ReviewerRequestStatus = "pending" | "queued" | "running" | "complete
 export interface ToolCallDetails {
   input: string;
   output?: string;
-  /** The current App Server connection is still tracking this call. */
-  pending?: boolean;
+}
+
+export interface MessageDetails {
+  prompt?: string;
+  toolCall?: ToolCallDetails;
 }
 
 /** One entry in a PR's conversation thread or activity feed. */
 export interface ConversationMessage {
   reviewer?: string;
-  template?: string;
-  toolCall?: ToolCallDetails;
+  hasPrompt?: boolean;
+  toolCall?: "pending" | "complete" | "unavailable";
   launch?: string;
   reviewerRequest?: ReviewerRequestStatus;
   /** Originating approval card or chat review request for a persisted outcome. */

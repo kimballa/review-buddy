@@ -1,7 +1,7 @@
 // Right-pane view of one PR: header with summary, the agent conversation and activity feed, and a composer.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { CSSProperties, KeyboardEvent, ReactElement, RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject } from "react";
 import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
@@ -10,6 +10,7 @@ import type {
   AgentActivity,
   CommentLocation,
   ConversationMessage,
+  MessageDetails,
   ToolPermission,
   TrackedPr,
 } from "../../../shared/types";
@@ -75,6 +76,43 @@ function timeOf(iso: string): string {
   });
 }
 
+function StatusText({
+  text,
+  children,
+  animate,
+  working = false,
+}: {
+  text: string;
+  children: ReactNode;
+  animate: boolean;
+  working?: boolean;
+}): ReactElement {
+  const line = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!animate) return;
+    const wrapper = line.current;
+    const content = wrapper?.firstElementChild;
+    if (!wrapper || !content) return;
+    const measure = (): void => {
+      const lineHeight = parseFloat(getComputedStyle(content).lineHeight);
+      wrapper.toggleAttribute("data-single-line", content.getBoundingClientRect().height <= lineHeight + 1);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [animate]);
+  return (
+    <div
+      ref={line}
+      className={working ? "thinking typed-line" : "activity-text typed-line"}
+      style={{ "--status-characters": Math.max(1, [...text].length) } as CSSProperties}
+    >
+      <div className="typed-text">{children}</div>
+    </div>
+  );
+}
+
 function MessageView({
   message,
   agentName,
@@ -83,6 +121,9 @@ function MessageView({
   select,
   onPostQuestions,
   skills,
+  reducedMotion,
+  followDetails,
+  entering,
 }: {
   message: ConversationMessage;
   agentName: string;
@@ -91,11 +132,28 @@ function MessageView({
   select: (id: string) => void;
   onPostQuestions: (markdown: string) => void;
   skills: ReadonlySet<string>;
+  reducedMotion: boolean;
+  followDetails: () => void;
+  entering: boolean;
 }): ReactElement {
-  const { launch, template, toolCall } = message;
-  const [disclosure, setDisclosure] = useState<"unopened" | "open" | "closed">("unopened");
-  const [hadOutputOnMount] = useState(toolCall?.output !== undefined);
-  const expanded = disclosure === "open";
+  const { launch, hasPrompt, toolCall, prKey, id } = message;
+  const [expanded, setExpanded] = useState(false);
+  const [details, setDetails] = useState<MessageDetails | null>();
+  const [hadOutputOnMount] = useState(toolCall === "complete");
+  useEffect(() => {
+    if (!expanded) return;
+    let current = true;
+    const receive = (value: MessageDetails | null): void => {
+      if (current) setDetails(value);
+    };
+    void window.reviewBuddy.getMessageDetails(prKey, id).then(receive, () => receive(null));
+    return () => {
+      current = false;
+    };
+  }, [expanded, prKey, id, toolCall]);
+  useLayoutEffect(() => {
+    if (expanded && details) followDetails();
+  }, [expanded, details, followDetails]);
   if (message.role === "activity" || message.role === "tool") {
     const detailsLabel = toolCall ? "tool details" : "prompt";
     const detailsId = `activity-details-${message.id}`;
@@ -104,33 +162,28 @@ function MessageView({
         <div className="msg activity">
           <span className="prompt">›</span>
           <span className="time">{timeOf(message.createdAt)}</span>
-          <div
-            className="activity-text typed-line"
-            style={{ "--status-characters": Math.max(1, [...message.body].length) } as CSSProperties}
-          >
-            <div className="typed-text">
-              {message.role === "tool" ? (
-                message.body
-              ) : launch ? (
-                <>
-                  Launching{" "}
-                  <a
-                    href="#conversation"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      select(reviewerConversationId(launch, message.nativeThreadId));
-                    }}
-                  >
-                    {launch}
-                  </a>
-                  ...
-                </>
-              ) : (
-                <Markdown source={displayReclassification(message.body)} fileIndex={fileIndex} />
-              )}
-            </div>
-          </div>
-          {(toolCall || template) && (
+          <StatusText text={message.body} animate={entering}>
+            {message.role === "tool" ? (
+              message.body
+            ) : launch ? (
+              <>
+                Launching{" "}
+                <a
+                  href="#conversation"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    select(reviewerConversationId(launch, message.nativeThreadId));
+                  }}
+                >
+                  {launch}
+                </a>
+                ...
+              </>
+            ) : (
+              <Markdown source={displayReclassification(message.body)} fileIndex={fileIndex} />
+            )}
+          </StatusText>
+          {(toolCall || hasPrompt) && (
             <Tooltip content={`${expanded ? "Hide" : "Show"} ${detailsLabel}`}>
               <button
                 className="prompt-toggle"
@@ -138,46 +191,62 @@ function MessageView({
                 aria-label={`Toggle ${detailsLabel}`}
                 aria-expanded={expanded}
                 aria-controls={detailsId}
-                onClick={() => setDisclosure(expanded ? "closed" : "open")}
+                onClick={() => {
+                  if (expanded && reducedMotion) setDetails(undefined);
+                  setExpanded(!expanded);
+                }}
               >
                 …
               </button>
             </Tooltip>
           )}
         </div>
-        {(toolCall || template) && (
+        {(toolCall || hasPrompt) && (
           <div
             className="activity-details"
             id={detailsId}
             data-expanded={expanded}
             inert={!expanded}
             aria-live={toolCall ? "off" : undefined}
+            onTransitionEnd={(event) => {
+              if (
+                !expanded &&
+                event.target === event.currentTarget &&
+                event.propertyName === "grid-template-rows"
+              )
+                setDetails(undefined);
+            }}
           >
             <div className="activity-details-clip">
-              {disclosure !== "unopened" &&
-                (toolCall ? (
-                  <pre className="prompt-panel tool-panel">
-                    <strong>Input</strong>
-                    {"\n"}
-                    {toolCall.input}
-                    {"\n\n"}
-                    <strong>Output</strong>
-                    {"\n"}
-                    {(toolCall.output ??
-                      (toolCall.pending ? "No output recorded yet." : "Output unavailable.")) ||
-                      "No output returned."}
-                  </pre>
-                ) : (
-                  <pre className="prompt-panel">
-                    <PromptText text={template ?? ""} />
-                  </pre>
-                ))}
+              {details?.toolCall ? (
+                <pre className="prompt-panel tool-panel">
+                  <strong>Input</strong>
+                  {"\n"}
+                  {details.toolCall.input}
+                  {"\n\n"}
+                  <strong>Output</strong>
+                  {"\n"}
+                  {(details.toolCall.output ??
+                    (toolCall === "pending"
+                      ? "No output recorded yet."
+                      : toolCall === "complete"
+                        ? "Loading output…"
+                        : "Output unavailable.")) ||
+                    "No output returned."}
+                </pre>
+              ) : details?.prompt ? (
+                <pre className="prompt-panel">
+                  <PromptText text={details.prompt} />
+                </pre>
+              ) : expanded ? (
+                <pre className="prompt-panel">{details === null ? "Details unavailable." : "Loading…"}</pre>
+              ) : null}
             </div>
           </div>
         )}
         {toolCall && (
           <span className="tool-announcement" role="status">
-            {!hadOutputOnMount && toolCall.output !== undefined ? "Tool call finished." : null}
+            {!hadOutputOnMount && toolCall === "complete" ? "Tool call finished." : null}
           </span>
         )}
       </>
@@ -333,7 +402,10 @@ export function ConversationPane({
   const viewedThread = useRef("");
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const lastId: number = messages?.at(-1)?.id ?? 0;
-  const completedToolCount = messages?.filter(({ toolCall }) => toolCall?.output !== undefined).length ?? 0;
+  const followDetails = useCallback((): void => {
+    const thread = threadRef.current;
+    if (thread && followThread.current) thread.scrollTop = thread.scrollHeight;
+  }, []);
 
   // Newest message already present when this PR's conversation loaded; only later ones animate in,
   // so the first render and switching PRs never animate. Set during render (not in an effect) so
@@ -373,7 +445,7 @@ export function ConversationPane({
     };
     frame = requestAnimationFrame(follow);
     return () => cancelAnimationFrame(frame);
-  }, [lastId, completedToolCount, pr.key, reviewerId, animatingAppend, running, showIssues]);
+  }, [lastId, pr.key, reviewerId, animatingAppend, running, showIssues]);
 
   // Size the composer to its content; CSS caps it at 8 lines.
   useLayoutEffect(() => {
@@ -638,6 +710,9 @@ export function ConversationPane({
                         queued={activity?.queuedMessageIds.includes(message.id) ?? false}
                         onPostQuestions={onPostComment}
                         skills={skills}
+                        reducedMotion={reducedMotion}
+                        followDetails={followDetails}
+                        entering={entering}
                       />
                     )}
                   </div>
@@ -646,13 +721,11 @@ export function ConversationPane({
             })}
             {running && (
               <div className="status">
-                <span
-                  key={reviewerId}
-                  className="thinking typed-line"
-                  style={{ "--status-characters": [...workingText].length } as CSSProperties}
-                >
-                  <span className="typed-text">{workingText}</span>
-                </span>
+                <div className="msg-clip">
+                  <StatusText key={reviewerId} text={workingText} animate={!reducedMotion} working>
+                    {workingText}
+                  </StatusText>
+                </div>
               </div>
             )}
           </div>

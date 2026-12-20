@@ -9,6 +9,7 @@ import type {
   AppSnapshot,
   CommentLocation,
   ConversationMessage,
+  MessageDetails,
   PostCommentResult,
   SaveResult,
   SectionId,
@@ -32,6 +33,7 @@ export const IPC = {
   viewToolPermission: "rb:viewToolPermission",
   decideTool: "rb:decideTool",
   getMessages: "rb:getMessages",
+  getMessageDetails: "rb:getMessageDetails",
   getPrFiles: "rb:getPrFiles",
   addUserTag: "rb:addUserTag",
   removeUserTag: "rb:removeUserTag",
@@ -84,6 +86,7 @@ export interface ReviewBuddyApi {
   viewToolPermission(id: number): Promise<void>;
   decideTool(id: number, allow: boolean): Promise<void>;
   getMessages(key: string): Promise<ConversationMessage[]>;
+  getMessageDetails(key: string, id: number): Promise<MessageDetails | null>;
   /** Returns the PR's changed files for linking code references, or null when unavailable. */
   getPrFiles(key: string): Promise<PrFileIndex | null>;
   /** Adds a tag to a PR; rejects empty, over-long, and duplicate tags. */

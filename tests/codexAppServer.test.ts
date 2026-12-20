@@ -80,21 +80,23 @@ it("updates tool rows after their turn and reconciles disconnected calls when Co
   try {
     const { threadId } = await agent.runTurn(conversation, "Review");
     const [late, replay] = messages();
-    expect(late.toolCall?.pending).toBe(true);
-    expect(replay.toolCall?.pending).toBe(true);
+    expect(late.toolCall).toBe("pending");
+    expect(replay.toolCall).toBe("pending");
     writeFileSync(join(cwd, "turn-returned"), "");
     await vi.waitFor(() => {
       const [finished, disconnected] = messages();
-      expect(finished.toolCall?.output).toContain("late output");
-      expect(disconnected.toolCall?.pending).toBeUndefined();
+      expect(finished.toolCall).toBe("complete");
+      expect(store.messageDetails(prKey, finished.id)?.toolCall?.output).toContain("late output");
+      expect(disconnected.toolCall).toBe("unavailable");
     });
 
     store.close();
     store = await Store.open(path);
-    expect(messages()[1].toolCall).toEqual(replay.toolCall && { input: replay.toolCall.input });
+    expect(messages()[1].toolCall).toBe("unavailable");
+    expect(store.messageDetails(prKey, replay.id)?.toolCall?.input).toContain("cat notes.md");
     await agent.runTurn({ ...conversation, threadId }, "Continue");
     expect(messages().map(({ id }) => id)).toEqual([late.id, replay.id]);
-    expect(messages()[1].toolCall?.output).toContain("replayed output");
+    expect(store.messageDetails(prKey, replay.id)?.toolCall?.output).toContain("replayed output");
   } finally {
     agent.close();
     store.close();

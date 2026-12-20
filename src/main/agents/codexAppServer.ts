@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { errorText, log } from "../log";
+import { limitToolPayload } from "../toolPayload";
 import { ReviewThreadResumeError } from "./agent";
 import type { AgentConversation, AgentReply, AgentToolCall, NativeReviewerEvent } from "./agent";
 import { requestedReads } from "./codexPermissions";
@@ -111,10 +112,10 @@ function toolCallDetails(id: string, item: RecordValue, completed: boolean): Age
   const output = fields.filter(([key]) => TOOL_OUTPUT_FIELDS.has(key));
   return {
     id,
-    input: JSON.stringify(Object.fromEntries(input), null, 2),
+    input: limitToolPayload(JSON.stringify(Object.fromEntries(input), null, 2)),
     output: completed
       ? output.length
-        ? JSON.stringify(Object.fromEntries(output), null, 2)
+        ? limitToolPayload(JSON.stringify(Object.fromEntries(output), null, 2))
         : ""
       : undefined,
   };

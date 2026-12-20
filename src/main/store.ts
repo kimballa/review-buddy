@@ -1,13 +1,13 @@
 // SQLite-backed persistence for tracked PRs, their conversations, and agent config proposals.
 
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
 import { migrate } from "./migrations";
 import type { AgentToolCall } from "./agents/agent";
 import type { ReviewSnapshot } from "./reviewWave";
 import type { PromptContext } from "./skills";
+import { protectDatabaseFiles, protectDatabaseSidecars } from "./statePermissions";
+import { limitToolPayload } from "./toolPayload";
 import { emptyOrder, moveInOrder } from "../shared/sections";
 import type { SectionOrder } from "../shared/sections";
 import { SECTION_IDS } from "../shared/types";
@@ -18,6 +18,7 @@ import type {
   CiStatus,
   ConfigProposal,
   ConversationMessage,
+  MessageDetails,
   MessageRole,
   PrState,
   ProposableConfigKey,
@@ -121,6 +122,12 @@ function rowToPr(row: Row, userTags: string[]): TrackedPr {
   };
 }
 
+const MESSAGE_COLUMNS = `
+  id, pr_key, role, body, created_at, reviewer, launch, reviewer_request, reviewer_request_id,
+  reviewer_diff, native_thread_id, octet_length(template) > 0 AS has_prompt, tool_call_id,
+  octet_length(tool_output) IS NOT NULL AS has_output
+`;
+
 function rowToMessage(row: Row, pendingToolCalls?: ReadonlySet<string>): ConversationMessage {
   return {
     id: Number(row.id),
@@ -132,13 +139,13 @@ function rowToMessage(row: Row, pendingToolCalls?: ReadonlySet<string>): Convers
     ...(row.reviewer_diff && { reviewerDiff: String(row.reviewer_diff) }),
     ...(row.native_thread_id && { nativeThreadId: String(row.native_thread_id) }),
     reviewer: row.reviewer ? String(row.reviewer) : undefined,
-    template: row.template ? String(row.template) : undefined,
-    ...(typeof row.tool_input === "string" && {
-      toolCall: {
-        input: row.tool_input,
-        output: typeof row.tool_output === "string" ? row.tool_output : undefined,
-        ...(row.tool_output == null && pendingToolCalls?.has(String(row.tool_call_id)) && { pending: true }),
-      },
+    ...(row.has_prompt && { hasPrompt: true }),
+    ...(typeof row.tool_call_id === "string" && {
+      toolCall: row.has_output
+        ? "complete"
+        : pendingToolCalls?.has(row.tool_call_id)
+          ? "pending"
+          : "unavailable",
     }),
     body: String(row.body),
     createdAt: String(row.created_at),
@@ -195,11 +202,12 @@ export class Store {
    * @param now Clock used for timestamps; injectable for tests.
    */
   static async open(file: string, now: () => Date = () => new Date()): Promise<Store> {
-    if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
+    if (file !== ":memory:") protectDatabaseFiles(file);
     const db = new DatabaseSync(file);
     try {
       db.exec("PRAGMA journal_mode = WAL;");
       await migrate(db);
+      if (file !== ":memory:") protectDatabaseSidecars(file);
       return new Store(db, now);
     } catch (error) {
       db.close();
@@ -455,18 +463,12 @@ export class Store {
       nativeThreadId,
     }: Pick<
       ConversationMessage,
-      | "template"
-      | "reviewer"
-      | "launch"
-      | "reviewerRequest"
-      | "reviewerRequestId"
-      | "reviewerDiff"
-      | "nativeThreadId"
-    > = {},
+      "reviewer" | "launch" | "reviewerRequest" | "reviewerRequestId" | "reviewerDiff" | "nativeThreadId"
+    > & { template?: string } = {},
   ): ConversationMessage {
     const row = this.db
       .prepare(
-        "INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request, reviewer_request_id, reviewer_diff, native_thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        `INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request, reviewer_request_id, reviewer_diff, native_thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${MESSAGE_COLUMNS}`,
       )
       .get(
         prKey,
@@ -516,8 +518,8 @@ export class Store {
         reviewer ?? null,
         nativeThreadId ?? null,
         call.id,
-        call.input,
-        call.output ?? null,
+        limitToolPayload(call.input),
+        call.output === undefined ? null : limitToolPayload(call.output),
       );
     if (call.output !== undefined) {
       this.pendingToolCalls.get(prKey)?.delete(call.id);
@@ -536,9 +538,25 @@ export class Store {
    */
   listMessages(prKey: string): ConversationMessage[] {
     const pending = this.pendingToolCalls.get(prKey);
-    return (this.db.prepare("SELECT * FROM messages WHERE pr_key = ? ORDER BY id").all(prKey) as Row[]).map(
-      (row) => rowToMessage(row, pending),
-    );
+    return this.db
+      .prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages WHERE pr_key = ? ORDER BY id`)
+      .all(prKey)
+      .map((row) => rowToMessage(row, pending));
+  }
+
+  /** Loads one disclosure panel within its owning conversation. */
+  messageDetails(prKey: string, id: number): MessageDetails | null {
+    const row = this.db
+      .prepare("SELECT template, tool_input, tool_output FROM messages WHERE pr_key = ? AND id = ?")
+      .get(prKey, id);
+    if (typeof row?.tool_input === "string")
+      return {
+        toolCall: {
+          input: row.tool_input,
+          output: typeof row.tool_output === "string" ? row.tool_output : undefined,
+        },
+      };
+    return typeof row?.template === "string" && row.template ? { prompt: row.template } : null;
   }
 
   /** Updates a native reviewer's label across its existing activity and replies. */

@@ -27,6 +27,7 @@ import type {
   ConfigProposal,
   ConversationMessage,
   IssueLocation,
+  MessageDetails,
   PostCommentResult,
   PrRef,
   Reviewer,
@@ -695,6 +696,10 @@ export class ReviewService {
    */
   messages(key: string): ConversationMessage[] {
     return this.deps.store.listMessages(key);
+  }
+
+  messageDetails(key: string, id: number): MessageDetails | null {
+    return this.deps.store.messageDetails(key, id);
   }
 
   /**
