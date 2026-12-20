@@ -7,16 +7,20 @@ interface Props {
 }
 
 export function CopyButton({ text, label = "Copy", disabled }: Props): ReactElement {
-  const [status, setStatus] = useState("");
+  const [feedback, setFeedback] = useState({ text, status: "" });
+  if (feedback.text !== text) setFeedback({ text, status: "" });
 
   async function copy(): Promise<void> {
-    setStatus("");
+    const attempt = { text, status: "" };
+    setFeedback(attempt);
+    let status: string;
     try {
       await navigator.clipboard.writeText(text);
-      setStatus("Copied");
+      status = "Copied";
     } catch {
-      setStatus("Could not copy");
+      status = "Could not copy";
     }
+    setFeedback((current) => (current === attempt ? { text, status } : current));
   }
 
   return (
@@ -37,7 +41,7 @@ export function CopyButton({ text, label = "Copy", disabled }: Props): ReactElem
         {label}
       </button>
       <span className="copy-status" role="status">
-        {status}
+        {disabled || feedback.text !== text ? "" : feedback.status}
       </span>
     </>
   );

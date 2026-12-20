@@ -11,9 +11,10 @@ last reviewed commit to the current head, even when several commits landed.
 1. Summarize what changed, in proportion to its size.
 2. Apply the feedback-addressed skill to the reviewer's comment threads.
 3. Re-apply the triage-depth rules to the new patch only.
-4. Use `ListIssues` to check existing local issues against the new activity. Use `EditIssue` to
-   mark an issue resolved when the evidence confirms it has been addressed, or amend it when the
-   finding still applies but its details have changed. Use `CreateIssue` for distinct new findings.
+4. When acting as ReviewBuddy, use `ListIssues` to check existing local issues against the new
+   activity. Use `EditIssue` to mark an issue resolved when the evidence confirms it has been
+   addressed, or amend it when the finding still applies but its details have changed. Use
+   `CreateIssue` for distinct new findings.
 5. End with one `reviewbuddy-classification` block whose `recommendation` is about the whole PR,
    not just the new patch or comments, and revise it if this turn changes the picture. A few
    corrections, or several simple one-liners that all implement the reviewer's feedback, belong in

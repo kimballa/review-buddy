@@ -1,7 +1,10 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { describe, expect, it } from "vitest";
 import { Markdown } from "../../src/renderer/src/components/Markdown";
+import { issuesMarkdown } from "../../src/renderer/src/issueMarkdown";
 
 function renderClassification(directive: {
   section: string;
@@ -34,5 +37,33 @@ describe("classification cards", () => {
 
     expect(html).toContain("Classified → Quick glance");
     expect(html).toContain("Was Waiting on author: The author replied.");
+  });
+});
+
+describe("bulk issue Markdown", () => {
+  it("retains each issue's own reference links and images", () => {
+    const source = issuesMarkdown([
+      "[Details] and ![Screenshot][picture]\n\n[details]: https://example.com/first\n[picture]: https://example.com/1.png",
+      "[Details][] and ![Screenshot][picture]\n\n[details]: https://example.com/second\n[picture]: https://example.com/2.png",
+      "[Details] without a definition",
+    ]);
+    const html = renderToStaticMarkup(
+      createElement(ReactMarkdown, { children: source, remarkPlugins: [remarkGfm] }),
+    );
+    expect(html).toContain('<a href="https://example.com/first">Details</a>');
+    expect(html).toContain('<a href="https://example.com/second">Details</a>');
+    expect(html).toContain('src="https://example.com/1.png" alt="Screenshot"');
+    expect(html).toContain('src="https://example.com/2.png" alt="Screenshot"');
+    expect(html).toContain("[Details] without a definition");
+  });
+
+  it("keeps thematic breaks and tab-indented code inside their respective bullets", () => {
+    const source = issuesMarkdown(["---\n\nAfter the break.", "\tconst value = 1;\n\nAfter the code."]);
+    const html = renderToStaticMarkup(
+      createElement(ReactMarkdown, { children: source, remarkPlugins: [remarkGfm] }),
+    );
+    expect(html).toMatch(/<ul>\s*<li>\s*<hr\/>/);
+    expect(html).toMatch(/<li>\s*<pre><code>const value = 1;\n<\/code><\/pre>/);
+    expect(html.match(/<li>/g)).toHaveLength(2);
   });
 });

@@ -255,7 +255,7 @@ export function App(): ReactElement {
           show done
         </label>
         <span className="spacer" />
-        <Tooltip content="Allow issue changes and reviewer launches up to the soft limit. Editing user findings beyond status still requires approval.">
+        <Tooltip content="Allow ReviewBuddy issue changes and reviewer launches up to the soft limit. Specialist issue writes and edits to user findings beyond status still require approval.">
           <label className="auto-mode">
             <input
               type="checkbox"

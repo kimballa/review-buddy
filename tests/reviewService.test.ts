@@ -1051,6 +1051,10 @@ it("can run a one-off review without a pending card or saved reviewer", async ()
     return run(context, prompt);
   };
   service.sendMessage(key, "Start the security reviewer");
+  await vi.waitFor(() =>
+    expect(service.snapshot().permission).toMatchObject({ agent: "Security", tool: "CreateIssue" }),
+  );
+  service.decideTool(service.snapshot().permission!.id, true);
   await service.turns.whenIdle(key);
   expect(agent.prompts.some((prompt) => prompt.includes("Check session expiry."))).toBe(true);
   expect(service.issues(key)).toMatchObject([
@@ -1484,6 +1488,42 @@ describe("chat review controls", () => {
     await expect(child!.tools!.call("CreateIssue", { body: "late" })).rejects.toThrow();
     expect(service.issues(key)).toEqual([]);
     expect(service.messages(key).some((m) => m.body === "late")).toBe(false);
+    store.close();
+  });
+
+  it("requires approval for specialist issue writes in Auto mode", async () => {
+    const { store, service } = await setup();
+    const run = agent.runTurn.bind(agent);
+    agent.runTurn = async (conversation, prompt) => {
+      const call = conversation.tools!.call;
+      if (prompt.startsWith("[skill:specialist]")) {
+        await call("CreateIssue", { body: "Finding to report" }).catch((error) =>
+          expect(error.message).toContain("denied"),
+        );
+        const [{ id }] = (await call("ListIssues", {})) as { id: number }[];
+        await call("EditIssue", { id, status: "resolved" });
+        return { threadId: "", text: "Finding to report" };
+      }
+      if (prompt.startsWith("[skill:chat]")) {
+        await call("StartReviewer", { name: "Docs", focus: "Check wording" });
+      }
+      return run(conversation, prompt);
+    };
+    service.saveIssue(key, { body: "Original issue" });
+    service.sendMessage(key, "Review the docs");
+    await vi.waitFor(() =>
+      expect(service.snapshot().permission).toMatchObject({ agent: "Docs", tool: "CreateIssue" }),
+    );
+    service.decideTool(service.snapshot().permission!.id, false);
+    await vi.waitFor(() =>
+      expect(service.snapshot().permission).toMatchObject({ agent: "Docs", tool: "EditIssue" }),
+    );
+    service.decideTool(service.snapshot().permission!.id, true);
+    await service.turns.whenIdle(key);
+    expect(service.issues(key)).toMatchObject([{ body: "Original issue", status: "resolved" }]);
+    expect(service.messages(key)).toContainEqual(
+      expect.objectContaining({ reviewer: "Docs", body: "Finding to report" }),
+    );
     store.close();
   });
 });

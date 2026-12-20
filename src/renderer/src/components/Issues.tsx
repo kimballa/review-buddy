@@ -1,7 +1,8 @@
-import { useState, useLayoutEffect, useRef } from "react";
+import { useState, useLayoutEffect, useMemo, useRef } from "react";
 import type { FormEvent, ReactElement } from "react";
 import type { Issue, ToolPermission } from "../../../shared/types";
 import { resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
+import { issuesMarkdown } from "../issueMarkdown";
 import { CopyButton } from "./CopyButton";
 import { Markdown } from "./Markdown";
 
@@ -126,17 +127,17 @@ export function Issues({ prKey, issues, fileIndex, discuss, post }: Props): Reac
   const [showResolved, setShowResolved] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
-  const visible = issues
-    .filter((issue) => showResolved || issue.status === "open")
-    .map((issue) => {
-      const { file, line, endLine, body } = issue;
-      const location = (file ?? "") + (line ? ":" + line + (endLine ? "-" + endLine : "") : "");
-      const comment = location ? "`" + location + "`\n\n" + body : body;
-      return { issue, location, comment };
-    });
-  const issueList = visible
-    .map(({ comment }) => "- " + comment.replace(/\n(?=[^\r\n])/g, "\n  "))
-    .join("\n\n");
+  const { visible, issueList } = useMemo(() => {
+    const visible = issues
+      .filter((issue) => showResolved || issue.status === "open")
+      .map((issue) => {
+        const { file, line, endLine, body } = issue;
+        const location = (file ?? "") + (line ? ":" + line + (endLine ? "-" + endLine : "") : "");
+        const comment = location ? "`" + location + "`\n\n" + body : body;
+        return { issue, location, comment };
+      });
+    return { visible, issueList: issuesMarkdown(visible.map(({ comment }) => comment)) };
+  }, [issues, showResolved]);
   return (
     <div className="issues">
       <div className="issue-actions">
