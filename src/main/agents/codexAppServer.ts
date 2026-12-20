@@ -177,6 +177,8 @@ export class CodexAppServer {
     { threadId: string; description: string; call: AgentToolCall }
   >();
   private readonly unconfirmedTurns = new Map<string, string | undefined>();
+  // A main conversation can have an active first thread before it has a reply to save.
+  private readonly unconfirmedMainThreads = new Map<string, string>();
   private models?: Promise<RecordValue[]>;
   private nextId = 0;
   closed = false;
@@ -255,6 +257,7 @@ export class CodexAppServer {
     for (const { reject } of this.turns.values()) reject(error);
     for (const { controller } of this.approvals.values()) controller.abort();
     this.unconfirmedTurns.clear();
+    this.unconfirmedMainThreads.clear();
     this.approvals.clear();
     this.pending.clear();
     this.turns.clear();
@@ -280,6 +283,9 @@ export class CodexAppServer {
     conversation: AgentConversation,
   ): Promise<AgentReply> {
     const { onNativeReviewer, onReasoning, onTool, onReadApproval, tools, signal } = conversation;
+    const mainKey = conversation.mainConversation ? conversation.prKey : undefined;
+    const retainedThread = mainKey ? this.unconfirmedMainThreads.get(mainKey) : undefined;
+    threadId ||= retainedThread ?? "";
     await this.ready;
     signal?.throwIfAborted();
     if (this.turns.has(threadId)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
@@ -291,9 +297,22 @@ export class CodexAppServer {
     // Start directly in the existing runtime directory, including for read-only turns.
     const params = { ...options, cwd: this.cwd };
     const result = fields(
-      await (threadId
-        ? this.resumeThread(threadId, params)
-        : this.startThread({ ...params, dynamicTools: tools?.specs })),
+      await (
+        threadId
+          ? this.resumeThread(threadId, params)
+          : this.startThread({ ...params, dynamicTools: tools?.specs })
+      ).catch((error: unknown) => {
+        if (
+          mainKey &&
+          threadId === retainedThread &&
+          error instanceof ReviewThreadResumeError &&
+          error.reason === "missing"
+        ) {
+          this.unconfirmedMainThreads.delete(mainKey);
+          this.unconfirmedTurns.delete(threadId);
+        }
+        throw error;
+      }),
     );
     signal?.throwIfAborted();
     const thread = fields(result.thread);
@@ -345,6 +364,10 @@ export class CodexAppServer {
     });
     let confirmation: ReturnType<typeof setTimeout> | undefined;
     let stopDeadline: ReturnType<typeof setTimeout> | undefined;
+    const rememberUnconfirmedTurn = (): void => {
+      this.unconfirmedTurns.set(id, active.id);
+      if (mainKey && !threadId) this.unconfirmedMainThreads.set(mainKey, id);
+    };
     const confirmStoppedTurn = async (turnId: string): Promise<void> => {
       const result = await this.request("thread/read", { threadId: id }, INTERRUPTED_THREAD_POLL_MS).catch(
         () => undefined,
@@ -365,7 +388,7 @@ export class CodexAppServer {
       if (signal?.reason === USER_STOPPED_TURN && !stopDeadline) {
         stopDeadline = setTimeout(() => {
           // The thread can still be active even if its start response never arrived.
-          this.unconfirmedTurns.set(id, turn.id);
+          rememberUnconfirmedTurn();
           turn.reject(new ReviewStopTimeoutError());
         }, USER_STOP_DEADLINE_MS);
       }
@@ -382,6 +405,7 @@ export class CodexAppServer {
         if (signal?.reason === USER_STOPPED_TURN) {
           void confirmStoppedTurn(turnId);
         } else {
+          rememberUnconfirmedTurn();
           turn.reject(new Error("Review turn cancelled before Codex confirmed it ended."));
         }
       }, INTERRUPT_CONFIRMATION_MS);
@@ -418,13 +442,16 @@ export class CodexAppServer {
             if (error instanceof AppServerError) {
               conversation.onChatDelivery?.("pending");
             } else {
-              this.unconfirmedTurns.set(id, active.id);
+              rememberUnconfirmedTurn();
             }
           }
           throw error;
         });
       const [, text] = await Promise.all([start, final]);
       if (signal?.aborted) throw new Error("Review turn cancelled.");
+      if (mainKey && this.unconfirmedMainThreads.get(mainKey) === id) {
+        this.unconfirmedMainThreads.delete(mainKey);
+      }
       return { text, threadId: id };
     } finally {
       clearTimeout(confirmation);

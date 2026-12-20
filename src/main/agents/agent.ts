@@ -21,6 +21,8 @@ export interface AgentConversation {
   prKey: string;
   /** Agent-side thread id from a previous turn, or empty to start a new thread. */
   threadId: string;
+  /** Associates an unconfirmed first thread with this PR's main conversation. */
+  mainConversation?: boolean;
   /** Full stored backscroll, oldest first, for agents that do not keep their own history. */
   history: ConversationMessage[];
   signal?: AbortSignal;

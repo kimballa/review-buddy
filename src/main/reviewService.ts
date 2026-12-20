@@ -1568,8 +1568,12 @@ export class ReviewService {
     } catch (error: unknown) {
       if (wave.stoppedTracking || !this.deps.store.getPr(key)) return;
       if (job.kind === "reviewerSelection" && wave.parent.signal.aborted) return;
+      const threadBusy = error instanceof ReviewThreadBusyError;
       if (job.kind === "reviewers") {
-        if (!store.changeReviewerRequest(key, job.requestId, "queued", "retry")) {
+        if (threadBusy) {
+          store.changeReviewerRequest(key, job.requestId, "running", "queued");
+          this.queue.requestReviewers(key, job.requestId);
+        } else if (!store.changeReviewerRequest(key, job.requestId, "queued", "retry")) {
           store.changeReviewerRequest(key, job.requestId, "running", "retry");
         }
       }
@@ -1584,7 +1588,7 @@ export class ReviewService {
         job.kind === "followUp" &&
         job.newRevision &&
         (store.deferredFollowUp(key)?.newRevision || this.queue.activity(key).queuedMessageIds.length > 0);
-      if (error instanceof ReviewThreadBusyError || failedRevisionPrerequisite) {
+      if (threadBusy || failedRevisionPrerequisite) {
         if (wave.chatDelivery === "pending") this.queue.restoreChat(key);
         this.pauseTurns(key, failure + " Queued work is paused. Select Resume to try again.");
         this.deps.onChange(key);
@@ -1999,6 +2003,7 @@ export class ReviewService {
       const reply = await this.deps.agent.runTurn(
         {
           ...conversation,
+          mainConversation: !reviewer,
           signal,
           tools,
           settings: {

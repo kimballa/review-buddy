@@ -1075,6 +1075,7 @@ it.each([
   "failed status checks",
   "unanswered start",
   "Stop before the start response",
+  "Stop before the first start response",
 ] as const)("bounds interruption recovery and protects the thread after %s", async (scenario) => {
   const cwd = mkdtempSync(join(tmpdir(), "rb-stop-deadline-"));
   writeFileSync(
@@ -1084,11 +1085,20 @@ it.each([
       const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
       const scenario = ${JSON.stringify(scenario)};
       let starts = 0;
+      let threads = 0;
       require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
         const {id, method, params} = JSON.parse(line);
         const idle = fs.existsSync("release");
         if (method === "initialize") send({id, result: {}});
         ${nativeAgentPolicyReplies()}
+        if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
+        if (method === "thread/start") {
+          fs.writeFileSync("threads", String(++threads));
+          send({id, result: {
+            thread: {id: threads === 1 ? "parent" : "replacement", status: {type: "idle"}},
+            activePermissionProfile: {id: params.permissions}, approvalsReviewer: "user",
+          }});
+        }
         if (method === "thread/read") {
           fs.writeFileSync("checked", "");
           if (scenario === "failed status checks") {
@@ -1103,7 +1113,7 @@ it.each([
         if (method === "turn/start") {
           const turnId = "turn-" + ++starts;
           fs.writeFileSync("starts", String(starts));
-          if (starts === 1 && ["unanswered start", "Stop before the start response"].includes(scenario)) return;
+          if (starts === 1 && ["unanswered start", "Stop before the start response", "Stop before the first start response"].includes(scenario)) return;
           if (fs.existsSync("deny")) {
             send({id, error: {code: -1, message: "prompt rejected"}});
             return;
@@ -1121,9 +1131,11 @@ it.each([
   const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
   const stop = new AbortController();
   const delivery = vi.fn();
+  const firstTurn = scenario === "Stop before the first start response";
   const conversation = {
     prKey: "o/r#7",
-    threadId: "parent",
+    threadId: firstTurn ? "" : "parent",
+    mainConversation: true,
     history: [],
     model: "fixture",
     reasoning: "low",
@@ -1140,7 +1152,7 @@ it.each([
         message: "Codex App Server did not answer turn/start.",
       });
       expect(delivery.mock.calls).toEqual([["dispatching"]]);
-    } else if (scenario === "Stop before the start response") {
+    } else if (scenario === "Stop before the start response" || firstTurn) {
       stop.abort(USER_STOPPED_TURN);
       await vi.advanceTimersByTimeAsync(10_000);
       await expect(outcome).resolves.toBeInstanceOf(ReviewStopTimeoutError);
@@ -1169,6 +1181,7 @@ it.each([
       threadId: "parent",
     });
     expect(delivery.mock.calls).toEqual([["dispatching"], ["accepted"]]);
+    if (firstTurn) expect(readFileSync(join(cwd, "threads"), "utf8")).toBe("1");
   } finally {
     agent.close();
     vi.useRealTimers();

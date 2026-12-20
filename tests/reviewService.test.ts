@@ -2457,6 +2457,46 @@ describe("chat review controls", () => {
     store.close();
   });
 
+  it("resumes approved specialist synthesis once Codex is idle without rerunning the specialist", async () => {
+    const { store, service } = await setup();
+    service.saveReviewers([{ repo: "", name: "Docs", trigger: "docs", instruction: "Check docs." }]);
+    const request = store.addMessage(
+      key,
+      "agent",
+      '```reviewbuddy-additional-reviewers\n{"reviewers":["Docs"]}\n```',
+      { reviewerRequest: "pending" },
+    );
+    const run = agent.runTurn.bind(agent);
+    let combinations = 0;
+    agent.runTurn = async (conversation, prompt) => {
+      if (prompt.startsWith("Fold the specialist feedback")) {
+        expect(conversation.mainConversation).toBe(true);
+        expect(prompt).toContain("The backfill may block writes.");
+        if (++combinations === 1)
+          throw new ReviewThreadBusyError("Codex is still finishing the previous turn.");
+        return { threadId: conversation.threadId, text: "Combined specialist report." };
+      }
+      expect(conversation.mainConversation).toBe(false);
+      return run(conversation, prompt);
+    };
+    const status = () => service.messages(key).find(({ id }) => id === request.id)?.reviewerRequest;
+
+    expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
+    await service.turns.whenIdle(key);
+    expect(status()).toBe("queued");
+    expect(store.unfinishedReviewerRequests()).toContainEqual({ prKey: key, id: request.id });
+    expect(store.pausedTurns()).toEqual([key]);
+    expect(service.messages(key).at(-1)?.body).toContain("Select Resume");
+
+    service.resumeTurns(key);
+    await service.turns.whenIdle(key);
+    expect(status()).toBe("completed");
+    expect(combinations).toBe(2);
+    expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(["Docs"]);
+    expect(service.messages(key).at(-1)?.body).toBe("Combined specialist report.");
+    store.close();
+  });
+
   it.each(["new revision", "same head"] as const)(
     "retains a stopped %s follow-up and later activity",
     async (kind) => {
