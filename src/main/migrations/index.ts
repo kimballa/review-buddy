@@ -9,6 +9,7 @@ import { reviewerDetails } from "./reviewerDetails";
 import { reviewerRequestProgress } from "./reviewerRequestProgress";
 import { reviewerRequests } from "./reviewerRequests";
 import { reviewerSelectionRetry } from "./reviewerSelectionRetry";
+import { specialistRecovery } from "./specialistRecovery";
 import { tracking } from "./tracking";
 
 // Explicit imports keep migrations in the Electron main bundle.
@@ -23,6 +24,7 @@ const migrations = [
   chatReviews,
   configProposalTool,
   reviewerSelectionRetry,
+  specialistRecovery,
 ];
 
 /** Hold the SQLite write lock from reading the ledger through committing all pending changes. */

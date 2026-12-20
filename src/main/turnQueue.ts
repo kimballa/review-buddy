@@ -7,7 +7,7 @@ import { log } from "./log";
 export type TurnJob =
   | { kind: "firstLook" }
   | { kind: "chat"; messages: string[] }
-  | { kind: "followUp"; activity: string[] }
+  | { kind: "followUp"; activity: string[]; newRevision: boolean }
   | { kind: "reviewerSelection" }
   | { kind: "reviewers"; requestId: number };
 
@@ -102,20 +102,22 @@ export class TurnQueue {
    * Repeated requests before the follow-up starts collapse into one turn whose job lists every note.
    *
    * @param prKey PR key.
-   * @param note Short description of the activity, e.g. "2 new commits".
+   * @param note Short description of the activity, e.g. "2 new commits". Omit to resume saved activity.
    * @param newRevision Run before queued chat so it sees the latest patch.
    */
-  requestFollowUp(prKey: string, note: string, newRevision = false): void {
+  requestFollowUp(prKey: string, note?: string, newRevision = false): void {
     const state: PrQueueState = this.state(prKey);
     const collapsed: boolean = state.followUpPending;
     state.followUpPending = true;
     state.newRevision ||= newRevision;
-    state.activity.push(note);
+    if (note) state.activity.push(note);
     log.info(
       "agent",
-      collapsed
-        ? `${prKey} follow-up already pending; merged new activity (${state.activity.length} notes): ${note}`
-        : `${prKey} follow-up requested: ${note}`,
+      note
+        ? collapsed
+          ? `${prKey} follow-up already pending; merged new activity (${state.activity.length} notes): ${note}`
+          : `${prKey} follow-up requested: ${note}`
+        : `${prKey} deferred follow-up requested`,
     );
     this.pump(prKey);
   }
@@ -245,9 +247,10 @@ export class TurnQueue {
       return { kind: "chat", messages: state.activeChat.map((message) => message.body) };
     }
     if (state.followUpPending) {
+      const newRevision = state.newRevision;
       state.followUpPending = false;
       state.newRevision = false;
-      return { kind: "followUp", activity: state.activity.splice(0) };
+      return { kind: "followUp", activity: state.activity.splice(0), newRevision };
     }
     if (state.reviewerSelectionPending) {
       // Keep this request pending until the running selection settles so retries coalesce.

@@ -49,7 +49,7 @@ describe("TurnQueue", () => {
     expect(runner.jobs).toEqual([
       { kind: "firstLook" },
       { kind: "chat", messages: ["question A", "question B"] },
-      { kind: "followUp", activity: ["commit 1", "commit 2"] },
+      { kind: "followUp", activity: ["commit 1", "commit 2"], newRevision: false },
     ]);
     expect(queue.activity("pr")).toEqual({ running: false, pendingFollowUp: false, queuedMessageIds: [] });
   });
@@ -60,7 +60,7 @@ describe("TurnQueue", () => {
     queue.requestFollowUp("a", "new comment");
     queue.submitMessage("b", { id: 1, body: "hi" });
     expect(runner.jobs).toEqual([
-      { kind: "followUp", activity: ["new comment"] },
+      { kind: "followUp", activity: ["new comment"], newRevision: false },
       { kind: "chat", messages: ["hi"] },
     ]);
     runner.release();
@@ -76,7 +76,7 @@ describe("TurnQueue", () => {
     queue.requestFollowUp("pr", "new head");
     runner.release();
     await flush();
-    expect(runner.jobs.at(-1)).toEqual({ kind: "followUp", activity: ["new head"] });
+    expect(runner.jobs.at(-1)).toEqual({ kind: "followUp", activity: ["new head"], newRevision: false });
     runner.release();
     await flush();
     expect(runner.jobs.at(-1)).toEqual({ kind: "reviewers", requestId: 2 });

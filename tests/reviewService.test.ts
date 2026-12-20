@@ -11,7 +11,7 @@
 
 import { createHash } from "node:crypto";
 import { seedPrompts } from "../src/main/skills";
-import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -511,6 +511,88 @@ describe("ReviewService", () => {
     expect(recovery).toContain("backfill");
     expect(store.pendingChatReview(key)).toBeUndefined();
     store.close();
+  });
+
+  it("launches the saved automatic selection after a prompt error before the first launch", async () => {
+    const file = join(dir, "reviews.sqlite");
+    const store = await Store.open(file);
+    const service = makeService(store);
+    const key = "o/r#7";
+    const selected = ["Docs", "API"];
+    service.saveReviewers(
+      selected.map((name) => ({ repo: "", name, trigger: "as needed", instruction: `Review ${name}` })),
+    );
+    const promptFile = join(dir, "specialist-review.md");
+    rmSync(promptFile);
+    mkdirSync(promptFile);
+    const reviewedPatch = patchText.trim();
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual([]);
+    expect(service.messages(key).at(-1)?.body).toContain("Retry specialist triage");
+    expect(store.canRetryReviewerSelection(key)).toBe(false);
+    expect(store.pendingChatReview(key)?.automaticPlan?.reviewers.map(({ name }) => name)).toEqual(selected);
+    service.close();
+    store.close();
+
+    rmSync(promptFile, { recursive: true });
+    patchText = "A different live patch";
+    agent = new RecordingAgent();
+    const reopened = await Store.open(file);
+    const restarted = makeService(reopened);
+    restarted.sendMessage(key, "Retry specialist triage");
+    await restarted.turns.whenIdle(key);
+    expect(restarted.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(selected);
+    expect(agent.contexts.some(({ reviewerNames }) => reviewerNames)).toBe(false);
+    const specialistPrompts = agent.prompts.filter((prompt) => prompt.startsWith("[skill:specialist]"));
+    expect(specialistPrompts).toHaveLength(selected.length);
+    for (const prompt of specialistPrompts) expect(prompt).toContain(reviewedPatch);
+    expect(reopened.pendingChatReview(key)).toBeUndefined();
+    reopened.close();
+  });
+
+  it("preserves a same-head comment follow-up while specialist triage recovery fails", async () => {
+    const file = join(dir, "reviews.sqlite");
+    const store = await Store.open(file);
+    const service = makeService(store);
+    const key = "o/r#7";
+    service.saveReviewers([{ repo: "", name: "Docs", trigger: "as needed", instruction: "Review docs" }]);
+    const run = agent.runTurn.bind(agent);
+    agent.runTurn = async (conversation, prompt) => {
+      if (
+        prompt.startsWith("Fold the specialist feedback") ||
+        prompt.startsWith("Recover interrupted triage")
+      )
+        throw new Error("Synthesis unavailable");
+      return run(conversation, prompt);
+    };
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+
+    const oldCommentCount = store.getCommentCount(key);
+    pr.comments = 1;
+    await service.pollPr(key);
+    await service.turns.whenIdle(key);
+    expect(store.getCommentCount(key)).toBe(oldCommentCount + 1);
+    expect(service.messages(key).at(-1)?.body).toContain("Specialist triage recovery failed");
+    expect(agent.prompts.some((prompt) => prompt.startsWith("[skill:follow-up]"))).toBe(false);
+    expect(store.deferredFollowUp(key)?.activity).toEqual(["1 new comment"]);
+    service.close();
+    store.close();
+
+    agent = new RecordingAgent();
+    const reopened = await Store.open(file);
+    const restarted = makeService(reopened);
+    restarted.sendMessage(key, "Retry specialist triage");
+    await restarted.turns.whenIdle(key);
+    expect(agent.prompts).toEqual([
+      expect.stringContaining("Recover interrupted triage"),
+      expect.stringContaining("[skill:follow-up]"),
+    ]);
+    expect(agent.prompts[1]).toContain("1 new comment");
+    expect(restarted.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(["Docs"]);
+    expect(reopened.deferredFollowUp(key)).toBeUndefined();
+    reopened.close();
   });
 
   it.each(["card", "chat", "named"])("starts extra reviewers after %s approval", async (approval) => {

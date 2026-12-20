@@ -47,7 +47,7 @@ import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./gi
 import { elapsed, log } from "./log";
 import { wholePrContext, templateFor, expand, chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
 import type { PrDetails, PromptContext } from "./skills";
-import type { Store } from "./store";
+import type { PendingChatReview, Store } from "./store";
 import {
   configProposal,
   proposeConfigChangeTool,
@@ -933,6 +933,7 @@ export class ReviewService {
       for (const { prKey, id } of this.deps.store.unfinishedReviewerRequests()) {
         this.queue.requestReviewers(prKey, id);
       }
+      for (const { key } of this.deps.store.listPrs()) this.resumeDeferredFollowUp(key);
     }
     void this.reviewerLogin().then(() => this.deps.onChange());
     this.pollTimer = setInterval(() => void this.pollAll(), this.config.pollIntervalSeconds * 1000);
@@ -1179,20 +1180,26 @@ export class ReviewService {
 
   private async executeTurn(pr: TrackedPr, job: TurnJob, wave: ReviewWave): Promise<void> {
     const { key } = pr;
+    const { store } = this.deps;
     const reviewerCatchUpAttempted = job.kind === "reviewers" && this.reviewerCatchUps.delete(job.requestId);
+    let followUpActivity = job.kind === "followUp" ? job.activity : [];
     let recovering = false;
     try {
-      const pending = this.deps.store.pendingChatReview(key);
+      const pending = store.pendingChatReview(key);
       if (pending) {
         recovering = true;
-        await this.recoverChatReview(key, pending);
+        if (job.kind === "followUp" && followUpActivity.length) {
+          store.deferFollowUp(key, followUpActivity, job.newRevision);
+          followUpActivity = [];
+        }
+        await this.recoverChatReview(pr, pending);
         recovering = false;
+        if (job.kind !== "followUp") this.resumeDeferredFollowUp(key);
         if (job.kind === "reviewers" && job.requestId === pending.id) return;
       }
       const context: PromptContext = await this.promptContext(pr);
       wave.parent.signal.throwIfAborted();
       if (job.kind === "reviewerSelection") {
-        const { store } = this.deps;
         if (!store.canRetryReviewerSelection(key)) return;
         const details = await this.prDetails(pr);
         wave.parent.signal.throwIfAborted();
@@ -1214,7 +1221,6 @@ export class ReviewService {
         const messages = this.messages(key);
         const request = messages.find(({ id }) => id === job.requestId);
         if (request?.reviewerRequest !== "queued" && request?.reviewerRequest !== "running") return;
-        const { store } = this.deps;
         const reviewers = this.reviewersForRequest(pr, request);
         if (reviewers && reviewers.length > this.config.reviewerHardLimit)
           throw new Error("Reviewer hard limit exceeded.");
@@ -1260,7 +1266,8 @@ export class ReviewService {
         );
         return;
       }
-      const threadId: string = this.deps.store.getAgentThreadId(key);
+      const deferredFollowUp = job.kind === "followUp" ? store.deferredFollowUp(key) : undefined;
+      const threadId: string = store.getAgentThreadId(key);
       let prompt: string;
       const template = templateFor(
         job.kind === "firstLook" ? "on-first-look" : job.kind === "followUp" ? "on-new-patch" : "on-message",
@@ -1308,7 +1315,7 @@ export class ReviewService {
             toSha: to,
             patch,
             patchNote,
-            activity: job.activity,
+            activity: [...(deferredFollowUp?.activity ?? []), ...followUpActivity],
             details,
           },
           !threadId && !template.includes("[PATCH]") ? template + "\n\n[PATCH]" : template,
@@ -1341,19 +1348,18 @@ export class ReviewService {
         "agent",
         `${key} ${this.deps.agent.name} replied in ${elapsed(started)} (${reply.text.length} chars)`,
       );
-      const { store } = this.deps;
       store.transaction(() => {
         if (reply.threadId && reply.threadId !== threadId) store.setAgentThreadId(key, reply.threadId);
         store.addMessage(key, "agent", reply.text, { reviewerRequestId: wave.requestId });
         if (reviewedSha) store.updatePr(key, { lastReviewedSha: reviewedSha });
         this.applyDirectives(key, parseDirectives(reply.text));
         if (wave.requestId) store.finishChatReview(key, wave.requestId);
+        if (deferredFollowUp) store.finishDeferredFollowUp(key, deferredFollowUp);
       });
       if (firstLook) await this.specialistReviews(pr, context, firstLook.details, firstLook.patch);
     } catch (error: unknown) {
       if (wave.stoppedTracking || !this.deps.store.getPr(key)) return;
       if (job.kind === "reviewers") {
-        const { store } = this.deps;
         if (!store.changeReviewerRequest(key, job.requestId, "queued", "retry")) {
           store.changeReviewerRequest(key, job.requestId, "running", "retry");
         }
@@ -1376,12 +1382,37 @@ export class ReviewService {
     this.deps.onChange(key);
   }
 
-  private async recoverChatReview(
-    key: string,
-    pending: { id: number; head: string; context: string },
-  ): Promise<void> {
+  private resumeDeferredFollowUp(key: string): void {
     const { store } = this.deps;
-    const related = this.messages(key).filter((m) => m.reviewerRequestId === pending.id);
+    const deferred = store.deferredFollowUp(key);
+    if (deferred && !store.pendingChatReview(key)) {
+      this.queue.requestFollowUp(key, undefined, deferred.newRevision);
+    }
+  }
+
+  private async recoverChatReview(pr: TrackedPr, pending: PendingChatReview): Promise<void> {
+    const { key } = pr;
+    const { store } = this.deps;
+    let related = this.messages(key).filter((m) => m.reviewerRequestId === pending.id);
+    if (pending.automaticPlan) {
+      const { reviewers, context, snapshot } = pending.automaticPlan;
+      const remaining = reviewers.filter(({ name }) => !related.some((m) => m.launch === name));
+      if (remaining.length) {
+        const wave = this.waves.get(key)!;
+        wave.head = pending.head;
+        await this.collectReviews(
+          pr,
+          context,
+          snapshot.details,
+          snapshot.patch,
+          remaining,
+          templateFor("specialist-review", this.deps.promptsDir),
+          { id: pending.id, diff: pending.head, outcomes: [], mode: "automatic" },
+        );
+        wave.parent.signal.throwIfAborted();
+        related = this.messages(key).filter((m) => m.reviewerRequestId === pending.id);
+      }
+    }
     const feedback = related.flatMap((m) =>
       m.reviewer && m.role === "agent" ? [{ name: m.reviewer, feedback: m.body }] : [],
     );
@@ -1775,16 +1806,21 @@ export class ReviewService {
     const automatic = selected.slice(0, this.config.reviewerSoftLimit);
     const additional = selected.slice(this.config.reviewerSoftLimit);
     const id = store.transaction(() => {
-      store.setReviewerSelectionRetry(key, "");
       if (!selected.length) store.addMessage(key, "activity", "ReviewBuddy selected no specialists.");
       if (additional.length) {
         store.addMessage(key, "agent", reviewerRequestBody(additional.map(({ name }) => name)), {
           reviewerRequest: "pending",
         });
       }
-      if (automatic.length) {
-        return store.beginChatReview(key, details.headSha, wholePrContext(context, details, patch));
-      }
+      const requestId = automatic.length
+        ? store.beginChatReview(key, details.headSha, wholePrContext(context, details, patch), {
+            reviewers: automatic,
+            context,
+            snapshot: { details, patch },
+          })
+        : undefined;
+      store.setReviewerSelectionRetry(key, "");
+      return requestId;
     });
     onChange(key);
     if (id === undefined) return;
@@ -1801,7 +1837,7 @@ export class ReviewService {
       store.addMessage(
         key,
         "system",
-        "Specialist triage failed. Send “Retry specialist triage” to combine the saved findings.",
+        "Specialist triage failed. Send “Retry specialist triage” to resume the saved review.",
       );
     }
   }

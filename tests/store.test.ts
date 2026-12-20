@@ -91,6 +91,7 @@ describe("SQLite migrations", () => {
       "008-chat-reviews",
       "009-config-proposal-tool",
       "010-reviewer-selection-retry",
+      "011-specialist-recovery",
     ]);
     expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_context'").get()).toBeUndefined();
     check.close();
