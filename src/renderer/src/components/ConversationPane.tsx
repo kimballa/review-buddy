@@ -481,8 +481,9 @@ export function ConversationPane({
   }, [lastId, pr.key, reviewerId, animatingAppend, running, showIssues]);
 
   useLayoutEffect(() => {
+    const thread = threadRef.current;
     const reply = reviewUpdateRef.current;
-    if (!revealReviewUpdate || !reviewUpdate || !reply) return;
+    if (!revealReviewUpdate || !reviewUpdate || !thread || !reply) return;
     const doc = reply.ownerDocument;
     let active = true;
     let acknowledging = false;
@@ -493,7 +494,7 @@ export function ConversationPane({
       window.clearTimeout(retry);
       if (!revealed) {
         followThread.current = false;
-        reply.scrollIntoView({ block: "start", behavior: "instant" });
+        thread.scrollTop += reply.getBoundingClientRect().top - thread.getBoundingClientRect().top;
         reply.focus({ preventScroll: true });
         revealed = doc.activeElement === reply;
       }
