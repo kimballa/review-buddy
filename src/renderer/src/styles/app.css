@@ -1290,6 +1290,16 @@ body.resizing {
   border-radius: var(--radius);
 }
 
+.composer-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.composer-actions .btn {
+  justify-content: center;
+}
+
 .composer textarea:focus {
   border-color: var(--border-strong);
   box-shadow: var(--glow);

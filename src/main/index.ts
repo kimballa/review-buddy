@@ -343,6 +343,19 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.sendMessage, (_event, key: unknown, text: unknown) => {
     service.sendMessage(String(key), String(text ?? ""));
   });
+  ipcMain.handle(IPC.stopTurn, (_event, key: unknown, conversationId: unknown, turnId: unknown) => {
+    if (
+      typeof key === "string" &&
+      typeof conversationId === "string" &&
+      typeof turnId === "number" &&
+      Number.isSafeInteger(turnId) &&
+      turnId > 0
+    )
+      service.stopTurn(key, conversationId, turnId);
+  });
+  ipcMain.handle(IPC.resumeTurns, (_event, key: unknown) => {
+    if (typeof key === "string") service.resumeTurns(key);
+  });
   ipcMain.handle(IPC.startReviewers, (_event, key: unknown, id: unknown) =>
     typeof key === "string" && typeof id === "number" && Number.isSafeInteger(id) && id > 0
       ? service.startReviewers(key, id)

@@ -38,6 +38,8 @@ export const IPC = {
   addUserTag: "rb:addUserTag",
   removeUserTag: "rb:removeUserTag",
   sendMessage: "rb:sendMessage",
+  stopTurn: "rb:stopTurn",
+  resumeTurns: "rb:resumeTurns",
   startReviewers: "rb:startReviewers",
   postComment: "rb:postComment",
   setTheme: "rb:setTheme",
@@ -95,6 +97,8 @@ export interface ReviewBuddyApi {
   removeUserTag(key: string, tag: string): Promise<void>;
   /** Posts a user message; it is queued if the agent is mid-turn. */
   sendMessage(key: string, text: string): Promise<void>;
+  stopTurn(key: string, conversationId: string, turnId: number): Promise<void>;
+  resumeTurns(key: string): Promise<void>;
   /** Approves an additional reviewer request in this PR conversation. */
   startReviewers(key: string, requestId: number): Promise<SaveResult>;
   /** Posts a comment on the PR as the signed-in `gh` user. */

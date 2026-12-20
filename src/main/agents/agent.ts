@@ -3,17 +3,33 @@
 import type { ConversationMessage, ToolCallDetails } from "../../shared/types";
 import type { AgentTurnSettings } from "../config";
 
+export const USER_STOPPED_TURN = new Error("Stopped by user.");
+
+export type ChatDelivery = "pending" | "dispatching" | "accepted";
+
+export class ReviewThreadBusyError extends Error {}
+
+export class ReviewStopTimeoutError extends Error {
+  constructor() {
+    super("Codex did not confirm that the stopped turn ended.");
+  }
+}
+
 /** Conversation context handed to an agent for one turn. */
 export interface AgentConversation {
   /** PR key the conversation is about. */
   prKey: string;
   /** Agent-side thread id from a previous turn, or empty to start a new thread. */
   threadId: string;
+  /** Associates an unconfirmed first thread with this PR's main conversation. */
+  mainConversation?: boolean;
   /** Full stored backscroll, oldest first, for agents that do not keep their own history. */
   history: ConversationMessage[];
   signal?: AbortSignal;
   workingDirectory?: string;
   settings?: AgentTurnSettings;
+  /** Dispatch can be uncertain until the agent accepts or explicitly rejects the prompt. */
+  onChatDelivery?: (delivery: ChatDelivery) => void;
   onTool?: (description: string, call?: AgentToolCall) => void;
   onReadApproval?: (
     signal: AbortSignal,

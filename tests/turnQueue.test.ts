@@ -84,6 +84,25 @@ describe("TurnQueue", () => {
     await queue.whenIdle("pr");
   });
 
+  it("keeps a reviewer selection retry requested while the stopped selection settles", async () => {
+    const runner = controlledRunner();
+    const queue = new TurnQueue(runner.run);
+    queue.requestReviewerSelection("pr", 2);
+    queue.requestReviewerSelection("pr", 2);
+    queue.pause("pr");
+    queue.requestReviewerSelection("pr", 2);
+    queue.resume("pr");
+    expect(runner.jobs).toHaveLength(1);
+    runner.release();
+    await flush();
+    expect(runner.jobs).toEqual([
+      { kind: "reviewerSelection", requestId: 2 },
+      { kind: "reviewerSelection", requestId: 2 },
+    ]);
+    runner.release();
+    await queue.whenIdle("pr");
+  });
+
   it("keeps draining after a failed turn", async () => {
     const jobs: TurnJob[] = [];
     const queue: TurnQueue = new TurnQueue(async (_key, job) => {

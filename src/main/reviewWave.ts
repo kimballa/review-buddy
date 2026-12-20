@@ -1,4 +1,5 @@
 import type { PrDetails } from "./skills";
+import type { ChatDelivery } from "./agents/agent";
 
 export interface ReviewSnapshot {
   details: PrDetails & { headSha: string };
@@ -11,13 +12,25 @@ export class ReviewWave {
   readonly specialists = new AbortController();
   readonly names = new Set<string>();
   readonly pending = new Set<Promise<unknown>>();
+  readonly reviewers = new Map<string, { id: number; controller: AbortController }>();
+  parentRunning = false;
+  recovering = false;
+  chatDelivery?: ChatDelivery;
+  stopTimedOut = false;
   snapshot?: Promise<ReviewSnapshot>;
   requestId?: number;
   stoppedTracking = false;
   private grace?: ReturnType<typeof setTimeout>;
   private deadline?: ReturnType<typeof setTimeout>;
 
-  constructor(public head: string) {}
+  constructor(
+    public head: string,
+    readonly id: number,
+  ) {}
+
+  get canStop(): boolean {
+    return !this.parent.signal.aborted && (this.parentRunning || this.reviewers.size > 0);
+  }
 
   /** A cancelled tool must not wait on GitHub or launch when a late response arrives. */
   async pinnedSnapshot(signal: AbortSignal, load: () => Promise<ReviewSnapshot>): Promise<ReviewSnapshot> {

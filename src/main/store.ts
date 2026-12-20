@@ -3,7 +3,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
 import { migrate } from "./migrations";
-import type { AgentToolCall } from "./agents/agent";
+import type { AgentToolCall, ChatDelivery } from "./agents/agent";
 import type { ReviewSnapshot } from "./reviewWave";
 import type { PromptContext } from "./skills";
 import { protectDatabaseFiles, protectDatabaseSidecars } from "./statePermissions";
@@ -75,6 +75,9 @@ const COLUMN_FOR_FIELD: Readonly<Record<keyof PrUpdate, string>> = {
 };
 
 type Row = Record<string, SQLInputValue>;
+
+// A dispatch without a result may have reached Codex. Restore only pending messages at startup.
+const CHAT_DELIVERY: Record<ChatDelivery, number> = { accepted: 0, pending: 1, dispatching: 2 };
 
 interface AutomaticReviewPlan {
   reviewers: Reviewer[];
@@ -264,7 +267,7 @@ export class Store {
     this.transaction(() => {
       const row = this.db
         .prepare(
-          `UPDATE prs SET tracked=0, deferred_follow_up=NULL, reviewer_selection_retry_sha='',
+          `UPDATE prs SET tracked=0, turns_paused=0, deferred_follow_up=NULL, reviewer_selection_retry_sha='',
              reviewer_selection_retry_patch='', reviewer_selection_retry_request_id=NULL
            WHERE key=? AND tracked=1 RETURNING section,position`,
         )
@@ -279,6 +282,7 @@ export class Store {
         )
         .run(key);
       this.db.prepare("DELETE FROM pending_chat_reviews WHERE pr_key=?").run(key);
+      this.db.prepare("UPDATE messages SET chat_pending=0 WHERE pr_key=? AND chat_pending<>0").run(key);
     });
     this.pendingToolCalls.delete(key);
   }
@@ -439,6 +443,43 @@ export class Store {
    */
   setAgentThreadId(key: string, threadId: string): void {
     this.db.prepare("UPDATE prs SET agent_thread_id = ? WHERE key = ?").run(threadId, key);
+  }
+
+  pausedTurns(): string[] {
+    return this.db
+      .prepare("SELECT key FROM prs WHERE tracked=1 AND turns_paused=1")
+      .all()
+      .map(({ key }) => String(key));
+  }
+
+  setTurnsPaused(key: string, paused: boolean): void {
+    this.db.prepare("UPDATE prs SET turns_paused=? WHERE key=? AND tracked=1").run(Number(paused), key);
+  }
+
+  submitChat(key: string, body: string): ConversationMessage {
+    return this.transaction(() => {
+      const message = this.addMessage(key, "user", body);
+      this.db.prepare("UPDATE messages SET chat_pending=1 WHERE id=?").run(message.id);
+      this.setTurnsPaused(key, false);
+      return message;
+    });
+  }
+
+  pendingChatMessages(): Array<Pick<ConversationMessage, "prKey" | "id" | "body">> {
+    return this.db
+      .prepare(
+        `SELECT m.pr_key, m.id, m.body FROM messages m JOIN prs p ON p.key=m.pr_key
+          WHERE m.chat_pending=1 AND p.tracked=1 ORDER BY m.id`,
+      )
+      .all()
+      .map(({ pr_key, id, body }) => ({ prKey: String(pr_key), id: Number(id), body: String(body) }));
+  }
+
+  setChatDelivery(key: string, ids: number[], delivery: ChatDelivery): void {
+    this.transaction(() => {
+      const update = this.db.prepare("UPDATE messages SET chat_pending=? WHERE pr_key=? AND id=?");
+      for (const id of ids) update.run(CHAT_DELIVERY[delivery], key, id);
+    });
   }
 
   /**
