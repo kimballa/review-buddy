@@ -1,18 +1,22 @@
 // Loads, validates, and writes the hand-editable ReviewBuddy TOML preferences file.
 
+import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  constants,
-  existsSync,
   fchmodSync,
   fstatSync,
-  ftruncateSync,
+  fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { REPO_PATTERN } from "../shared/prInput";
@@ -65,6 +69,7 @@ export interface ToolsConfig {
 /** Parsed preferences with defaults applied. */
 export interface AppConfig {
   reviewAgents: Reviewer[];
+  autoApprove: boolean;
   reviewerSoftLimit: number;
   reviewerHardLimit: number;
   /** `owner/name` used when a bare PR number is added; empty when unset. */
@@ -124,6 +129,7 @@ function reviewerLimits(
 export function defaultConfig(): AppConfig {
   return {
     reviewAgents: [],
+    autoApprove: false,
     reviewerSoftLimit: 3,
     reviewerHardLimit: 8,
     defaultRepo: "",
@@ -205,6 +211,7 @@ export function parseConfig(text: string): AppConfig {
   const listWidth: number | undefined = wholeNumber(window.list_width);
   return {
     reviewAgents: parseReviewers(data),
+    autoApprove: agent.auto_approve === true,
     ...reviewerLimits(
       agent.reviewer_soft_limit ??
         Math.min(
@@ -317,6 +324,8 @@ ${windowBoundsToml(config.window)}maximized = ${config.window.maximized}
 [agent]
 # "codex" (Codex SDK, uses your ~/.codex login) or "fake" (canned replies, no credentials).
 kind = ${tomlValue(config.agent.kind)}
+# Approve eligible issue changes and reviewer launches automatically.
+auto_approve = ${config.autoApprove}
 # Per turn. Auto asks beyond the soft limit. Nothing above the hard limit starts.
 reviewer_soft_limit = ${config.reviewerSoftLimit}
 reviewer_hard_limit = ${config.reviewerHardLimit}
@@ -388,6 +397,7 @@ export function settingsView(config: AppConfig, trackedRepos: string[]): Setting
     prefersReducedMotion: config.prefersReducedMotion ?? null,
     defaultRepo: config.defaultRepo,
     pollIntervalSeconds: config.pollIntervalSeconds,
+    autoApprove: config.autoApprove,
     reviewerSoftLimit: config.reviewerSoftLimit,
     reviewerHardLimit: config.reviewerHardLimit,
     reviewerLogin: config.reviewerLogin,
@@ -415,6 +425,7 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
     "prefersReducedMotion",
     "defaultRepo",
     "pollIntervalSeconds",
+    "autoApprove",
     "reviewerSoftLimit",
     "reviewerHardLimit",
     "reviewerLogin",
@@ -453,6 +464,8 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
   if (pollIntervalSeconds !== undefined && !isPollInterval(pollIntervalSeconds)) {
     throw new Error("Enter a whole poll interval between 15 and 86,400 seconds (24 hours).");
   }
+  if (fields.autoApprove !== undefined && typeof fields.autoApprove !== "boolean")
+    throw new Error("Choose a valid Auto mode setting.");
   if (
     sandboxMode !== undefined &&
     sandboxMode !== "read-only" &&
@@ -506,6 +519,7 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
       prefersReducedMotion === undefined ? config.prefersReducedMotion : (prefersReducedMotion ?? undefined),
     defaultRepo,
     pollIntervalSeconds: pollIntervalSeconds ?? config.pollIntervalSeconds,
+    autoApprove: fields.autoApprove ?? config.autoApprove,
     ...reviewerLimits(
       fields.reviewerSoftLimit === undefined ? config.reviewerSoftLimit : fields.reviewerSoftLimit,
       fields.reviewerHardLimit === undefined ? config.reviewerHardLimit : fields.reviewerHardLimit,
@@ -541,11 +555,29 @@ function restrictConfigPermissions(fd: number): void {
   if (fstatSync(fd).mode & 0o077) fchmodSync(fd, 0o600);
 }
 
+/** Finds the file behind the links, including a target that has yet to be created. */
+function resolveConfigPath(path: string): { path: string; exists: boolean } {
+  const visited = new Set<string>();
+  for (let candidate = path; ;) {
+    if (candidate.endsWith("/") || candidate.endsWith(sep)) {
+      throw new Error("Config file path ends with a directory separator.");
+    }
+    const entry = lstatSync(candidate, { throwIfNoEntry: false });
+    if (!entry?.isSymbolicLink()) return { path: candidate, exists: entry !== undefined };
+    const directory = realpathSync.native(dirname(candidate));
+    const destination = join(directory, basename(candidate));
+    if (visited.has(destination)) throw new Error("Config path contains a symbolic link loop.");
+    visited.add(destination);
+    const target = readlinkSync(destination);
+    candidate = isAbsolute(target) ? target : `${directory}${sep}${target}`;
+  }
+}
+
 /** Reads and writes the config file at a fixed path. */
 export class ConfigFile {
   /** Absolute path of the TOML file. */
   readonly path: string;
-  /** Why the file could not be parsed at the last read, or empty when it was valid or absent. */
+  /** Why the config could not be loaded, or empty when it was valid or absent. */
   loadError: string = "";
 
   /**
@@ -560,31 +592,37 @@ export class ConfigFile {
   /**
    * Loads the configuration, writing a commented default file when none exists.
    *
-   * @returns The configuration; defaults (with `loadError` set) when the file is invalid TOML.
+   * @returns The configuration; defaults (with `loadError` set) when loading fails.
    */
   load(): AppConfig {
-    if (!existsSync(this.path)) {
-      const config: AppConfig = defaultConfig();
-      this.save(config);
-      log.info("config", `created default config ${this.path}`);
-      return config;
-    }
     try {
-      const config: AppConfig = this.read();
-      log.info("config", `loaded ${this.path}`);
-      return config;
+      const config = this.readExisting();
+      if (config) {
+        log.info("config", `loaded ${this.path}`);
+        return config;
+      }
+      const defaults = defaultConfig();
+      this.save(defaults);
+      log.info("config", `created default config ${this.path}`);
+      return defaults;
     } catch (error: unknown) {
+      this.loadError ||= `Could not create the config file at ${this.path}.`;
       log.error("config", `ignoring invalid config ${this.path}; using defaults and refusing to save`, error);
       return defaultConfig();
     }
   }
 
   read(): AppConfig {
+    return this.readExisting() ?? defaultConfig();
+  }
+
+  private readExisting(): AppConfig | undefined {
     this.loadError = "";
     let contents: string;
     try {
-      if (!existsSync(this.path)) return defaultConfig();
-      const fd = openSync(this.path, "r");
+      const resolved = resolveConfigPath(this.path);
+      if (!resolved.exists) return undefined;
+      const fd = openSync(resolved.path, "r");
       try {
         restrictConfigPermissions(fd);
         contents = readFileSync(fd, "utf8");
@@ -626,14 +664,26 @@ export class ConfigFile {
    */
   save(config: AppConfig): void {
     mkdirSync(dirname(this.path), { recursive: true });
+    const { path: destination } = resolveConfigPath(this.path);
     const contents = renderConfig(config);
-    const fd = openSync(this.path, constants.O_WRONLY | constants.O_CREAT, 0o600);
+    const directory = realpathSync.native(dirname(destination));
+    const replacement = join(directory, `.reviewbuddy-config-${randomUUID()}.tmp`);
+    const fd = openSync(replacement, "wx", 0o600);
     try {
-      restrictConfigPermissions(fd);
-      ftruncateSync(fd);
-      writeFileSync(fd, contents, "utf8");
-    } finally {
-      closeSync(fd);
+      try {
+        writeFileSync(fd, contents, "utf8");
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(replacement, destination);
+    } catch (error: unknown) {
+      try {
+        rmSync(replacement, { force: true });
+      } catch (cleanupError: unknown) {
+        log.error("config", "could not remove the temporary config file", cleanupError);
+      }
+      throw error;
     }
   }
 }

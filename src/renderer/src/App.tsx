@@ -1,6 +1,6 @@
 // Root React component: top bar with filters and settings, the queue list, and the conversation pane.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useOptimistic, useRef, useState } from "react";
 import type { CSSProperties, ReactElement } from "react";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth } from "../../shared/layout";
 import { SECTION_IDS } from "../../shared/types";
@@ -93,6 +93,7 @@ function EmptyState({
  */
 export function App(): ReactElement {
   const [snapshot, setSnapshot] = useState<AppSnapshot | undefined>(undefined);
+  const [autoApprove, setOptimisticAutoApprove] = useOptimistic(snapshot?.autoApprove ?? false);
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
   const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [], issues: [] });
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
@@ -107,6 +108,7 @@ export function App(): ReactElement {
   const [showProposals, setShowProposals] = useState<boolean>(false);
   const [themeOverride, setThemeOverride] = useState<ThemePreference | undefined>(undefined);
   const [saveError, setSaveError] = useState<string>("");
+  const [autoSaveError, setAutoSaveError] = useState<string>("");
   // Width shown while dragging or saving; the saved config value applies when undefined.
   const [pendingListWidth, setPendingListWidth] = useState<number | undefined>(undefined);
   const [windowWidth, setWindowWidth] = useState<number>(window.innerWidth);
@@ -203,6 +205,20 @@ export function App(): ReactElement {
     });
   }
 
+  function changeAutoApprove(enabled: boolean): void {
+    startTransition(async () => {
+      if (!enabled) setOptimisticAutoApprove(false);
+      try {
+        const saved = await window.reviewBuddy.setAutoApprove(enabled);
+        setAutoSaveError(saved.ok ? "" : saved.error);
+        const next = await window.reviewBuddy.getSnapshot();
+        startTransition(() => setSnapshot(next));
+      } catch {
+        setAutoSaveError("Could not change Auto mode.");
+      }
+    });
+  }
+
   return (
     <div className="app" data-cursor={snapshot.config.cursor}>
       <header className="topbar">
@@ -260,8 +276,8 @@ export function App(): ReactElement {
             <input
               type="checkbox"
               role="switch"
-              checked={snapshot.autoApprove}
-              onChange={(e) => void window.reviewBuddy.setAutoApprove(e.target.checked)}
+              checked={autoApprove}
+              onChange={(event) => changeAutoApprove(event.target.checked)}
             />
             Auto
           </label>
@@ -323,11 +339,15 @@ export function App(): ReactElement {
           />
         )}
       </div>
-      {(saveError || snapshot.config.configError) && (
+      {(autoSaveError || saveError || snapshot.config.configError) && (
         <div className="banner" role="alert">
-          <span>⚠ {saveError || snapshot.config.configError}</span>
-          {saveError && (
-            <button className="btn icon" aria-label="Dismiss" onClick={() => setSaveError("")}>
+          <span>⚠ {autoSaveError || saveError || snapshot.config.configError}</span>
+          {(autoSaveError || saveError) && (
+            <button
+              className="btn icon"
+              aria-label="Dismiss"
+              onClick={() => (autoSaveError ? setAutoSaveError("") : setSaveError(""))}
+            >
               ×
             </button>
           )}
@@ -395,8 +415,10 @@ export function App(): ReactElement {
       ))}
       {showConfig && (
         <ConfigDialog
+          autoApprove={snapshot.autoApprove}
           onClose={() => setShowConfig(false)}
-          onSaved={() => {
+          onSaved={(changes) => {
+            if (changes.autoApprove !== undefined) setAutoSaveError("");
             setThemeOverride(undefined);
             setShowConfig(false);
           }}

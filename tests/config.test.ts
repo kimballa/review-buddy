@@ -4,10 +4,22 @@
 // value means "follow the OS"), and saving re-reads the file (keeping hand edits) but refuses to overwrite a file
 // that is not valid TOML.
 
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  fsyncSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import {
   ConfigFile,
   applyConfigChange,
@@ -19,6 +31,11 @@ import {
 } from "../src/main/config";
 import type { AppConfig } from "../src/main/config";
 import { resolveAppPaths } from "../src/main/paths";
+
+vi.mock(import("node:fs"), async (importOriginal) => {
+  const fs = await importOriginal();
+  return { ...fs, fsyncSync: vi.fn(fs.fsyncSync) };
+});
 
 describe("resolveAppPaths", () => {
   it("uses ~/.config and ~/.local/share by default", () => {
@@ -53,6 +70,7 @@ describe("config TOML", () => {
     expect(config.theme).toBe("system");
     expect(config.cursor).toBe("bar");
     expect(config.showDone).toBe(true);
+    expect(config.autoApprove).toBe(false);
     expect(parseConfig('cursor = "invalid"').cursor).toBe("bar");
     expect(config.pollIntervalSeconds).toBe(15);
     expect(config.repositories).toEqual({ "o/r": { personalCodePaths: ["a/"], workingDirectory: "" } });
@@ -163,6 +181,62 @@ describe("ConfigFile.update", () => {
       expect(readFileSync(path, "utf8")).toBe('default_repo = "o/r"\npersonal_code_paths = [\n');
     });
   });
+
+  it("keeps the original config if syncing the replacement fails", () => {
+    withFile((path) => {
+      const file = new ConfigFile(path);
+      const original = file.load();
+      const contents = readFileSync(path, "utf8");
+      vi.mocked(fsyncSync).mockImplementationOnce(() => {
+        throw new Error("Simulated write failure");
+      });
+      expect(() => file.save({ ...original, autoApprove: true })).toThrow("Simulated write failure");
+      expect(readFileSync(path, "utf8")).toBe(contents);
+      expect(readdirSync(dirname(path))).toEqual(["config.toml"]);
+    });
+  });
+
+  it.each(["existing", "missing"])("writes through relative and absolute links to a %s target", (state) => {
+    withFile((path) => {
+      const managed = join(dirname(path), "managed");
+      const link = join(managed, "current.toml");
+      const target = join(managed, "settings.toml");
+      mkdirSync(managed);
+      if (state === "existing") new ConfigFile(target).save({ ...defaultConfig(), autoApprove: true });
+      symlinkSync(target, link);
+      symlinkSync("managed/current.toml", path);
+
+      const file = new ConfigFile(path);
+      expect(file.load().autoApprove).toBe(state === "existing");
+      file.update((fresh) => ({ ...fresh, window: { ...fresh.window, x: 20 } }));
+      expect(readlinkSync(path)).toBe("managed/current.toml");
+      expect(readlinkSync(link)).toBe(target);
+      expect(new ConfigFile(target).read().window.x).toBe(20);
+      expect(statSync(target).mode & 0o777).toBe(0o600);
+
+      new ConfigFile(target).update((fresh) => ({ ...fresh, autoApprove: false }));
+      expect(file.read().autoApprove).toBe(false);
+    });
+  });
+
+  it.each(["managed.toml/", "missing.toml/"])("refuses to write through a link to %s", (target) => {
+    withFile((path) => {
+      const directory = dirname(path);
+      const managed = join(directory, "managed.toml");
+      const original = "[agent]\nauto_approve = true\n";
+      writeFileSync(managed, original);
+      symlinkSync(target, path);
+
+      const file = new ConfigFile(path);
+      expect(file.load()).toEqual(defaultConfig());
+      expect(file.loadError).toContain("Could not read");
+      expect(() => file.update((fresh) => ({ ...fresh, autoApprove: false }))).toThrow("Could not read");
+      expect(() => file.save(defaultConfig())).toThrow("ends with a directory separator");
+      expect(readFileSync(managed, "utf8")).toBe(original);
+      expect(readlinkSync(path)).toBe(target);
+      expect(readdirSync(directory).sort()).toEqual(["config.toml", "managed.toml"]);
+    });
+  });
 });
 
 it("merges edited settings without exposing the stored token or losing other config", () => {
@@ -204,6 +278,7 @@ instruction = "Review the docs."
   expect(saved.repositories).not.toHaveProperty(["o/r"]);
   expect(applySettings(saved, { githubToken: "" }).agent.githubToken).toBe("");
   expect(() => applySettings(saved, { pollIntervalSeconds: 3 })).toThrow("poll interval");
+  expect(() => applySettings(saved, { autoApprove: "true" })).toThrow("Auto mode");
   expect(() => applySettings(saved, { repositories: { invalid: [] } })).toThrow("owner/repo");
   expect(() =>
     applySettings(saved, { repositories: { "o/r": { personalCodePaths: [], workingDirectory: 1 } } }),

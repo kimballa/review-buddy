@@ -51,6 +51,7 @@ let graphqlDelayMs: number;
 let patchText: string;
 let compareResult: { status: string; merges: number };
 let agent: RecordingAgent;
+const confirmAutoApprove = async (): Promise<boolean> => true;
 /** Checks GitHub reports for the previous head when the poll asks for it; null means unknown commit. */
 let previousHeadChecks: FakePrState["checks"] | null;
 /** When true, gh behaves as if signed out. */
@@ -132,13 +133,14 @@ async function stubGh(args: string[]): Promise<string> {
 
 function makeService(store: Store): ReviewService {
   seedPrompts(dir);
+  const configFile = new ConfigFile(join(dir, "config.toml"));
   return new ReviewService({
     promptsDir: dir,
     store,
     github: new GhCliClient(stubGh),
     agent,
-    configFile: new ConfigFile(join(dir, "config.toml")),
-    config: { ...defaultConfig(), defaultRepo: "o/r" },
+    configFile,
+    config: configFile.load(),
     databasePath: ":memory:",
     demo: false,
     onChange: () => undefined,
@@ -147,6 +149,7 @@ function makeService(store: Store): ReviewService {
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "rb-service-"));
+  new ConfigFile(join(dir, "config.toml")).save({ ...defaultConfig(), defaultRepo: "o/r" });
   previousHeadChecks = null;
   signedOut = false;
   pr = {
@@ -195,19 +198,142 @@ describe("ReviewService", () => {
       const draft = service.getSettings();
       if (!draft.ok) throw new Error(draft.error);
       const confirm = vi.fn(async () => false);
-      expect((await service.saveSettings(draft.revision, { ghPath: "/tmp/gh" }, confirm)).ok).toBe(false);
+      expect(
+        (await service.saveSettings(draft.revision, { ghPath: "/tmp/gh" }, confirm, confirmAutoApprove)).ok,
+      ).toBe(false);
       expect(confirm).toHaveBeenCalledOnce();
       expect(file.read().tools.ghPath).toBe("");
       file.update((config) => ({ ...config, theme: "dark", reviewerLogin: "other" }));
-      expect(await service.saveSettings(draft.revision, { theme: "light" }, confirm)).toMatchObject({
+      expect(
+        await service.saveSettings(draft.revision, { theme: "light" }, confirm, confirmAutoApprove),
+      ).toMatchObject({
         ok: false,
         error: expect.stringContaining("changed on disk"),
       });
       expect(file.read().theme).toBe("dark");
-      expect(await service.saveSettings(draft.revision, { cursor: "block" }, confirm)).toEqual({ ok: true });
+      expect(
+        await service.saveSettings(draft.revision, { cursor: "block" }, confirm, confirmAutoApprove),
+      ).toEqual({ ok: true });
       expect(file.read()).toMatchObject({ theme: "dark", reviewerLogin: "other", cursor: "block" });
       expect(confirm).toHaveBeenCalledOnce();
     } finally {
+      store.close();
+    }
+  });
+
+  it("persists Auto mode across restarts and shares it with Edit config", async () => {
+    const store = await Store.open(":memory:");
+    try {
+      const service = makeService(store);
+      const draft = service.getSettings();
+      if (!draft.ok) throw new Error(draft.error);
+      expect(draft.settings.autoApprove).toBe(false);
+      const confirm = vi.fn(async () => false);
+      const allowAuto = vi.fn(confirmAutoApprove);
+      expect(await service.setAutoApprove(true, async () => false)).toMatchObject({ ok: false });
+      expect(makeService(store).snapshot().autoApprove).toBe(false);
+      expect(await service.setAutoApprove(true, allowAuto)).toEqual({ ok: true });
+      expect(service.snapshot().autoApprove).toBe(true);
+      expect(await service.saveSettings(draft.revision, { cursor: "block" }, confirm, allowAuto)).toEqual({
+        ok: true,
+      });
+
+      const restarted = makeService(store);
+      expect(restarted.snapshot().autoApprove).toBe(true);
+      const settings = restarted.getSettings();
+      if (!settings.ok) throw new Error(settings.error);
+      expect(settings.settings.autoApprove).toBe(true);
+      expect(
+        await restarted.saveSettings(settings.revision, { autoApprove: false }, confirm, allowAuto),
+      ).toEqual({
+        ok: true,
+      });
+      expect(restarted.snapshot().autoApprove).toBe(false);
+      expect(makeService(store).snapshot().autoApprove).toBe(false);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(allowAuto).toHaveBeenCalledOnce();
+
+      const turnedOff = restarted.getSettings();
+      if (!turnedOff.ok) throw new Error(turnedOff.error);
+      expect(
+        await restarted.saveSettings(turnedOff.revision, { autoApprove: true }, confirm, async () => false),
+      ).toMatchObject({ ok: false });
+      expect(restarted.snapshot().autoApprove).toBe(false);
+      expect(makeService(store).snapshot().autoApprove).toBe(false);
+      expect(
+        await restarted.saveSettings(turnedOff.revision, { autoApprove: true }, confirm, allowAuto),
+      ).toEqual({ ok: true });
+      expect(restarted.snapshot().autoApprove).toBe(true);
+      expect(makeService(store).snapshot().autoApprove).toBe(true);
+      expect(allowAuto).toHaveBeenCalledTimes(2);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("keeps the session Auto policy when saving window bounds after an on-disk edit", async () => {
+    const store = await Store.open(":memory:");
+    try {
+      const service = makeService(store);
+      const configFile = new ConfigFile(join(dir, "config.toml"));
+      configFile.update((config) => ({ ...config, autoApprove: true }));
+      service.saveWindowState({ x: 20, y: 40, width: 1200, height: 800 }, false);
+      expect(service.snapshot().autoApprove).toBe(false);
+      expect(configFile.read()).toMatchObject({ autoApprove: true, window: { x: 20, y: 40 } });
+    } finally {
+      store.close();
+    }
+  });
+
+  it("keeps Auto off when an older enable confirmation completes after a disable", async () => {
+    const store = await Store.open(":memory:");
+    try {
+      const service = makeService(store);
+      let confirm!: (approved: boolean) => void;
+      const confirmation = new Promise<boolean>((resolve) => (confirm = resolve));
+      const enable = service.setAutoApprove(true, () => confirmation);
+      expect(await service.setAutoApprove(false, confirmAutoApprove)).toEqual({ ok: true });
+      confirm(true);
+      expect(await enable).toMatchObject({ ok: false });
+      expect(service.snapshot().autoApprove).toBe(false);
+      expect(makeService(store).snapshot().autoApprove).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("asks for approval after turning Auto off even when the disable cannot be saved", async () => {
+    const store = await Store.open(":memory:");
+    const path = join(dir, "config.toml");
+    new ConfigFile(path).update((config) => ({ ...config, autoApprove: true }));
+    const service = makeService(store);
+    const key = "o/r#7";
+    try {
+      await service.addPr(key);
+      await service.turns.whenIdle(key);
+      expect(service.snapshot().autoApprove).toBe(true);
+      writeFileSync(path, "[agent");
+      const authorize = vi.fn(confirmAutoApprove);
+      expect(await service.setAutoApprove(false, authorize)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("Auto mode is off for this session"),
+      });
+      expect(authorize).not.toHaveBeenCalled();
+      expect(service.snapshot().autoApprove).toBe(false);
+
+      agent.runTurn = async (context) => {
+        await context.tools!.call("CreateIssue", { body: "Needs approval" }).catch(() => undefined);
+        return { text: "Reviewed", threadId: context.threadId };
+      };
+      service.sendMessage(key, "Record an issue");
+      await vi.waitFor(() =>
+        expect(service.snapshot().permission).toMatchObject({ key, tool: "CreateIssue" }),
+      );
+      service.decideTool(service.snapshot().permission!.id, false);
+      await service.turns.whenIdle(key);
+      expect(service.issues(key)).toEqual([]);
+    } finally {
+      service.close();
       store.close();
     }
   });
@@ -992,7 +1118,7 @@ it("authorizes a chat reviewer and triages its feedback within the same turn", a
     results.push(await call("StartReviewer", { name: "Unknown" }).catch((e) => e.message));
     results.push(await call("StartReviewer", { name: "Security" }));
     results.push(await call("CreateIssue", { body: "denied" }).catch((e) => e.message));
-    service.setAutoApprove(true);
+    await service.setAutoApprove(true, confirmAutoApprove);
     const issue = (await call("CreateIssue", {
       body: "Lock",
       source: "Security",
@@ -1041,7 +1167,7 @@ it("can run a one-off review without a pending card or saved reviewer", async ()
   const key = "o/r#7";
   await service.addPr("7");
   await service.turns.whenIdle(key);
-  service.setAutoApprove(true);
+  await service.setAutoApprove(true, confirmAutoApprove);
   const run = agent.runTurn.bind(agent);
   agent.runTurn = async (context, prompt) => {
     if (prompt.startsWith("[skill:chat]"))
@@ -1139,7 +1265,7 @@ describe("chat review controls", () => {
     const service = makeService(store);
     await service.addPr(key);
     await service.turns.whenIdle(key);
-    service.setAutoApprove(true);
+    await service.setAutoApprove(true, confirmAutoApprove);
     return { store, service };
   }
 
@@ -1457,7 +1583,7 @@ describe("chat review controls", () => {
 
   it("cancels a child and its outstanding permission on parent failure, rejecting late writes", async () => {
     const { store, service } = await setup();
-    service.setAutoApprove(false);
+    await service.setAutoApprove(false, confirmAutoApprove);
     let child: AgentConversation | undefined;
     let childError = "";
     let ready!: () => void;

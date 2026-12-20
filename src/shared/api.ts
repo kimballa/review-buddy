@@ -70,7 +70,7 @@ export interface ReviewBuddyApi {
   /** Returns a PR's conversation in chronological order. */
   getIssues(key: string): Promise<Issue[]>;
   saveIssue(key: string, fields: IssueFields | Pick<Issue, "status">, id?: number): Promise<SaveResult>;
-  setAutoApprove(enabled: boolean): Promise<void>;
+  setAutoApprove(enabled: boolean): Promise<SaveResult>;
   decideTool(id: number, allow: boolean): Promise<void>;
   getMessages(key: string): Promise<ConversationMessage[]>;
   /** Returns the PR's changed files for linking code references, or null when unavailable. */

@@ -99,10 +99,21 @@ function reviewerRequestBody(reviewers: string[]): string {
   return ["```" + ADDITIONAL_REVIEWERS_LANG, body, "```"].join("\n");
 }
 
+function settingsSaveError(error: unknown, autoDisabled: boolean): SaveResult {
+  const detail = error instanceof Error ? error.message : String(error);
+  return {
+    ok: false,
+    error: autoDisabled ? `Auto mode is off for this session. The change was not saved. ${detail}` : detail,
+  };
+}
+
 /** Owns ReviewBuddy's behavior independent of Electron, so it can be driven by tests or a future CLI. */
 export class ReviewService {
   private readonly deps: ReviewServiceDeps;
   private config: AppConfig;
+  /** Approval policy for the running session. Unrelated config saves can pick up hand edits. */
+  private autoApprove: boolean;
+  private autoApproveRequest = 0;
   private settingsDraft?: { revision: string; config: AppConfig };
   private savingSettings = false;
   private readonly queue: TurnQueue;
@@ -136,6 +147,7 @@ export class ReviewService {
   constructor(deps: ReviewServiceDeps) {
     this.deps = deps;
     this.config = deps.config;
+    this.autoApprove = deps.config.autoApprove;
     this.now = deps.now ?? (() => new Date());
     this.queue = new TurnQueue(
       (key: string, job: TurnJob) => this.runTurn(key, job),
@@ -163,6 +175,7 @@ export class ReviewService {
     revision: unknown,
     value: unknown,
     authorizeExecutionChanges: (settings: AppConfig) => Promise<boolean>,
+    authorizeAutoApprove: () => Promise<boolean>,
   ): Promise<SaveResult> {
     if (this.savingSettings) return { ok: false, error: "Another settings save is in progress." };
     const draft = this.settingsDraft;
@@ -170,42 +183,46 @@ export class ReviewService {
       return { ok: false, error: "Reopen Edit config before saving your changes." };
     }
     this.savingSettings = true;
+    const requested =
+      value && typeof value === "object" && "autoApprove" in value ? value.autoApprove : undefined;
+    const autoApprove = typeof requested === "boolean" ? requested : undefined;
+    const autoRequest = autoApprove === undefined ? undefined : this.beginAutoApproveChange(autoApprove);
     try {
       const preview = this.deps.configFile.read();
       const proposed = applySettings(preview, value, draft.config);
       const approvedExecution = executionSettings(proposed);
       const needsApproval = approvedExecution !== executionSettings(preview);
       if (needsApproval && !(await authorizeExecutionChanges(proposed))) {
-        return { ok: false, error: "Executable and agent permissions changes were canceled." };
+        throw new Error("Executable and agent permissions changes were canceled.");
       }
-      const result = this.persistSettings((fresh) => {
+      if (autoApprove === true && !(await authorizeAutoApprove())) {
+        throw new Error("Enabling Auto mode was canceled.");
+      }
+      if (autoRequest !== undefined) this.checkAutoApproveRequest(autoRequest);
+      const before = this.config;
+      const result = this.updateConfig((fresh) => {
         const next = applySettings(fresh, value, draft.config);
         if (needsApproval && executionSettings(next) !== approvedExecution) {
           throw new Error("Execution settings changed on disk. Reopen Edit config before saving.");
         }
         return next;
-      });
-      if (result.ok && this.settingsDraft === draft) this.settingsDraft = undefined;
+      }, "settings");
+      if (!result.ok) throw new Error(result.error);
+      if (autoApprove !== undefined) this.autoApprove = autoApprove;
+      if (
+        this.pollTimer &&
+        (this.config.pollIntervalSeconds !== before.pollIntervalSeconds ||
+          this.config.reviewerLogin !== before.reviewerLogin)
+      )
+        this.startPolling();
+      if (this.settingsDraft === draft) this.settingsDraft = undefined;
       return result;
     } catch (error: unknown) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      return settingsSaveError(error, autoApprove === false && !this.autoApprove);
     } finally {
       this.savingSettings = false;
+      this.deps.onChange();
     }
-  }
-
-  private persistSettings(change: (fresh: AppConfig) => AppConfig): SaveResult {
-    const before = this.config;
-    const result = this.updateConfig(change, "settings");
-    if (
-      result.ok &&
-      this.pollTimer &&
-      (this.config.pollIntervalSeconds !== before.pollIntervalSeconds ||
-        this.config.reviewerLogin !== before.reviewerLogin)
-    )
-      this.startPolling();
-    this.deps.onChange();
-    return result;
   }
 
   saveReviewers(value: unknown): SaveResult {
@@ -227,16 +244,44 @@ export class ReviewService {
     return this.queue;
   }
 
-  private autoApprove = false;
   private nextPermission = 0;
   private readonly permissions = new Map<
     number,
     { request: ToolPermission; decide: (allow: boolean) => void }
   >();
 
-  setAutoApprove(enabled: boolean): void {
-    this.autoApprove = enabled;
-    this.deps.onChange();
+  private beginAutoApproveChange(enabled: boolean): number {
+    // A newer request supersedes any enable confirmation that is still open.
+    const request = ++this.autoApproveRequest;
+    if (!enabled && this.autoApprove) {
+      this.autoApprove = false;
+      this.deps.onChange();
+    }
+    return request;
+  }
+
+  private checkAutoApproveRequest(request: number): void {
+    if (request !== this.autoApproveRequest)
+      throw new Error("A newer Auto mode change superseded this request.");
+  }
+
+  async setAutoApprove(enabled: boolean, authorize: () => Promise<boolean>): Promise<SaveResult> {
+    const request = this.beginAutoApproveChange(enabled);
+    try {
+      if (enabled && !(await authorize())) throw new Error("Enabling Auto mode was canceled.");
+      this.checkAutoApproveRequest(request);
+      const result = this.updateConfig(
+        (fresh) => ({ ...fresh, autoApprove: enabled }),
+        `auto_approve = ${enabled}`,
+      );
+      if (!result.ok) throw new Error(result.error);
+      this.autoApprove = enabled;
+      return result;
+    } catch (error: unknown) {
+      return settingsSaveError(error, !enabled);
+    } finally {
+      this.deps.onChange();
+    }
   }
 
   decideTool(id: number, allow: boolean): void {
