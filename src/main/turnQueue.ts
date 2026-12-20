@@ -3,11 +3,16 @@
 import type { AgentActivity, ConversationMessage } from "../shared/types";
 import { log } from "./log";
 
+interface FollowUpWork {
+  activity: string[];
+  newRevision: boolean;
+}
+
 /** Work for one agent turn. */
 export type TurnJob =
   | { kind: "firstLook" }
   | { kind: "chat"; messages: string[] }
-  | { kind: "followUp"; activity: string[]; newRevision: boolean }
+  | ({ kind: "followUp" } & FollowUpWork)
   | { kind: "reviewerSelection"; requestId: number }
   | { kind: "reviewers"; requestId: number };
 
@@ -108,7 +113,7 @@ export class TurnQueue {
    */
   requestFollowUp(prKey: string, note?: string, newRevision = false): void {
     const state: PrQueueState = this.state(prKey);
-    if (!note && state.running?.kind === "followUp") return;
+    if (!note && state.running?.kind === "followUp" && !state.stopping) return;
     const collapsed: boolean = state.followUpPending;
     state.followUpPending = true;
     state.newRevision ||= newRevision;
@@ -139,6 +144,24 @@ export class TurnQueue {
       log.info("agent", `${prKey} message queued behind the running turn (${state.messages.length} queued)`);
     }
     this.pump(prKey);
+  }
+
+  restorePendingChat(prKey: string, message: QueuedMessage): void {
+    this.state(prKey).messages.push(message);
+  }
+
+  restorePendingFollowUp(prKey: string, newRevision: boolean): void {
+    const state = this.state(prKey);
+    state.followUpPending = true;
+    state.newRevision ||= newRevision;
+  }
+
+  startPending(): void {
+    for (const key of this.activeKeys()) this.pump(key);
+  }
+
+  activeChatIds(prKey: string): number[] {
+    return this.state(prKey).activeChat.map(({ id }) => id);
   }
 
   /** Leave the running turn in place until it settles, even if tracking resumes immediately. */
@@ -177,8 +200,23 @@ export class TurnQueue {
     return true;
   }
 
-  pause(prKey: string): void {
+  /** Transfer stopped follow-up notes to the store while retaining the job's queue priority. */
+  pause(prKey: string, save?: (followUp?: FollowUpWork) => void): void {
     const state = this.state(prKey);
+    const active = state.running?.kind === "followUp" ? state.running : undefined;
+    const followUp =
+      active || state.followUpPending
+        ? {
+            activity: [...(active?.activity ?? []), ...state.activity],
+            newRevision: !!active?.newRevision || state.newRevision,
+          }
+        : undefined;
+    save?.(followUp);
+    if (followUp) {
+      state.followUpPending = true;
+      state.newRevision = followUp.newRevision;
+      state.activity = save ? [] : followUp.activity;
+    }
     state.paused = true;
     state.stopping = !!state.running;
   }

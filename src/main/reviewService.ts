@@ -163,6 +163,14 @@ export class ReviewService {
       (key: string, job: TurnJob) => this.runTurn(key, job),
       () => deps.onChange(),
     );
+    for (const key of deps.store.pausedTurns()) {
+      this.queue.pause(key);
+      const followUp = deps.store.deferredFollowUp(key);
+      if (followUp) this.queue.restorePendingFollowUp(key, followUp.newRevision);
+    }
+    for (const { prKey, id, body } of deps.store.pendingChatMessages()) {
+      this.queue.restorePendingChat(prKey, { id, body });
+    }
   }
 
   get promptsDir(): string {
@@ -722,7 +730,10 @@ export class ReviewService {
     const body: string = text.trim();
     const pr = this.deps.store.getPr(key);
     if (!body || !pr) return;
-    if (/^retry chat$/i.test(body) && this.queue.retryChat(key)) return;
+    if (/^retry chat$/i.test(body) && this.queue.retryChat(key)) {
+      this.deps.store.setTurnsPaused(key, false);
+      return;
+    }
     if (/^retry reviewer selection$/i.test(body)) {
       const { store, onChange } = this.deps;
       const retry = store.reviewerSelectionRetry(key);
@@ -730,7 +741,7 @@ export class ReviewService {
         const id = retry.requestId ?? store.queueReviewerSelectionRetry(key, body);
         if (id !== undefined) {
           this.queue.requestReviewerSelection(key, id);
-          this.queue.resume(key);
+          this.resumeTurns(key);
         }
         return;
       }
@@ -750,7 +761,7 @@ export class ReviewService {
       if (pending) {
         store.addMessage(key, "user", body);
         this.queue.requestReviewers(key, pending.id);
-        this.queue.resume(key);
+        this.resumeTurns(key);
       } else {
         store.addMessage(key, "system", "Specialist triage has no saved work to retry.");
         onChange(key);
@@ -762,7 +773,7 @@ export class ReviewService {
       const result = this.startNamedReviewer(pr, named, body);
       if (result) {
         if (result.ok) {
-          this.queue.resume(key);
+          this.resumeTurns(key);
         } else {
           this.deps.store.addMessage(key, "system", result.error);
           this.deps.onChange(key);
@@ -784,7 +795,7 @@ export class ReviewService {
                 : "There are no additional reviewers to start.",
             };
       if (result.ok) {
-        this.queue.resume(key);
+        this.resumeTurns(key);
       } else {
         this.deps.store.addMessage(key, "system", result.error);
         this.deps.onChange(key);
@@ -792,7 +803,7 @@ export class ReviewService {
       return;
     }
     log.info("agent", `${key} you sent a message (${body.length} chars)`);
-    const message: ConversationMessage = this.deps.store.addMessage(key, "user", body);
+    const message = this.deps.store.submitChat(key, body);
     this.queue.submitMessage(key, message);
   }
 
@@ -808,16 +819,24 @@ export class ReviewService {
       });
     } else {
       if (wave.id !== turnId) return;
-      this.queue.pause(key);
+      const { store } = this.deps;
+      this.queue.pause(key, (followUp) =>
+        store.transaction(() => {
+          store.setTurnsPaused(key, true);
+          if (followUp) store.deferFollowUp(key, followUp.activity, followUp.newRevision);
+          store.addMessage(key, "activity", "Stop requested. Queued work is paused.");
+        }),
+      );
       if (wave.recovering) this.queue.restoreChat(key);
       wave.parent.abort(USER_STOPPED_TURN);
       wave.specialists.abort(USER_STOPPED_TURN);
-      this.deps.store.addMessage(key, "activity", "Stop requested. Queued work is paused.");
     }
     this.deps.onChange(key);
   }
 
   resumeTurns(key: string): void {
+    if (!this.queue.activity(key).paused) return;
+    this.deps.store.setTurnsPaused(key, false);
     this.queue.resume(key);
   }
 
@@ -1065,13 +1084,21 @@ export class ReviewService {
     this.stopPolling();
     if (!this.resumedReviewerRequests) {
       this.resumedReviewerRequests = true;
-      for (const { prKey, id } of this.deps.store.unfinishedReviewerRequests()) {
+      const { store } = this.deps;
+      for (const { key } of store.listPrs()) {
+        const deferred = store.deferredFollowUp(key);
+        const { paused, queuedMessageIds } = this.queue.activity(key);
+        if (deferred && (paused || queuedMessageIds.length || !store.pendingChatReview(key))) {
+          this.queue.restorePendingFollowUp(key, deferred.newRevision);
+        }
+      }
+      for (const { prKey, id } of store.unfinishedReviewerRequests()) {
         this.queue.requestReviewers(prKey, id);
       }
-      for (const { key, id } of this.deps.store.unfinishedReviewerSelections()) {
+      for (const { key, id } of store.unfinishedReviewerSelections()) {
         this.queue.requestReviewerSelection(key, id);
       }
-      for (const { key } of this.deps.store.listPrs()) this.resumeDeferredFollowUp(key);
+      this.queue.startPending();
     }
     void this.reviewerLogin().then(() => this.deps.onChange());
     this.pollTimer = setInterval(() => void this.pollAll(), this.config.pollIntervalSeconds * 1000);
@@ -1195,11 +1222,26 @@ export class ReviewService {
     }
     const wave = this.waves.get(key);
     if (wave?.head && !wave.parent.signal.aborted && wave.head !== snap.headSha) wave.superseded();
-    this.applySnapshot(key, snap);
+    const target: SectionId = sectionForState(pr.section, snap.state);
+    const followUp =
+      target === pr.section &&
+      isPolledSection(target) &&
+      notes.length > 0 &&
+      (source === "poll" || !!pr.lastReviewedSha);
+    const newRevision = pr.headSha !== snap.headSha;
+    const { paused, stopping } = this.queue.activity(key);
+    const saveFollowUp = followUp && (paused || stopping);
+    if (saveFollowUp) {
+      this.deps.store.transaction(() => {
+        this.applySnapshot(key, snap);
+        this.deps.store.deferFollowUp(key, [notes.join("; ")], newRevision);
+      });
+    } else {
+      this.applySnapshot(key, snap);
+    }
     if (ciChanged && snap.ci.status !== "pending") {
       this.deps.store.addMessage(key, "activity", `CI ${snap.ci.status}: ${snap.ci.detail}`);
     }
-    const target: SectionId = sectionForState(pr.section, snap.state);
     if (target !== pr.section) {
       this.deps.store.movePr(key, target, 0);
       log.info("poll", `${key} ${snap.state}; moved to ${SECTION_TITLES[target]} and no longer polled`);
@@ -1219,8 +1261,8 @@ export class ReviewService {
     if (!isPolledSection(target)) return;
     // A restored PR with no completed first look still needs specialist selection.
     // During a normal poll the first look may be in flight and need a follow-up.
-    if (notes.length > 0 && (source === "poll" || pr.lastReviewedSha)) {
-      this.queue.requestFollowUp(key, notes.join("; "), pr.headSha !== snap.headSha);
+    if (followUp) {
+      this.queue.requestFollowUp(key, saveFollowUp ? undefined : notes.join("; "), newRevision);
     } else {
       this.requestCatchUp(key, snap.headSha);
     }
@@ -1236,7 +1278,13 @@ export class ReviewService {
     if (!lastReviewed) {
       this.queue.requestFirstLook(key);
     } else {
-      this.queue.requestFollowUp(key, `Unreviewed commits since ${short(lastReviewed)}`);
+      const note = `Unreviewed commits since ${short(lastReviewed)}`;
+      if (this.queue.activity(key).paused) {
+        this.deps.store.deferFollowUp(key, [note], true);
+        this.queue.requestFollowUp(key, undefined, true);
+      } else {
+        this.queue.requestFollowUp(key, note, true);
+      }
     }
   }
 
@@ -1323,14 +1371,15 @@ export class ReviewService {
     const { key } = pr;
     const { store } = this.deps;
     const reviewerCatchUpAttempted = job.kind === "reviewers" && this.reviewerCatchUps.delete(job.requestId);
-    let followUpActivity = job.kind === "followUp" ? job.activity : [];
+    const followUpActivity = job.kind === "followUp" ? job.activity : [];
+    let chatPending = job.kind === "chat";
     try {
       const pending = store.pendingChatReview(key);
       if (pending) {
         wave.recovering = true;
         if (job.kind === "followUp" && followUpActivity.length) {
           store.deferFollowUp(key, followUpActivity, job.newRevision);
-          followUpActivity = [];
+          followUpActivity.length = 0;
         }
         await this.recoverChatReview(pr, pending);
         wave.recovering = false;
@@ -1363,7 +1412,7 @@ export class ReviewService {
             throw new Error("The main review has not caught up to the current PR revision.");
           }
           this.reviewerCatchUps.add(request.id);
-          this.queue.requestFollowUp(key, `Unreviewed commits since ${short(pr.lastReviewedSha)}`);
+          this.queue.requestFollowUp(key, `Unreviewed commits since ${short(pr.lastReviewedSha)}`, true);
           this.queue.requestReviewers(key, request.id);
           return;
         }
@@ -1420,6 +1469,7 @@ export class ReviewService {
         const details = await this.prDetails(pr);
         const to = details.headSha;
         wave.head = to;
+        job.newRevision ||= to !== pr.lastReviewedSha;
         let patch: string = "";
         let patchNote: string = "";
         let handOffText: string = "follow-up on new activity";
@@ -1464,6 +1514,8 @@ export class ReviewService {
           prompt += "\n\n" + wholePrContext(context, details, patch);
         }
         this.handOff(key, "your message", template);
+        store.markChatHandedOff(key, this.queue.activeChatIds(key));
+        chatPending = false;
       }
       const started: number = Date.now();
       log.info(
@@ -1512,6 +1564,9 @@ export class ReviewService {
           "Specialist triage recovery failed. Your messages are queued. Send “Retry chat” to try again.";
       } else if (wave.recovering) {
         failure = "Specialist triage recovery failed. Send “Retry specialist triage” to try again.";
+      } else if (chatPending) {
+        this.queue.pauseChat(key);
+        failure += " Your messages are queued. Send “Retry chat” to try again.";
       } else if (job.kind === "reviewerSelection") {
         store.finishReviewerSelectionAttempt(key, job.requestId);
         failure = "Reviewer selection retry failed. Send “Retry reviewer selection” to try again.";
