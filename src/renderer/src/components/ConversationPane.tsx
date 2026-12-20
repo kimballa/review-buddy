@@ -9,7 +9,7 @@ import { SECTION_TITLES, reviewerConversationId } from "../../../shared/types";
 import type { AgentActivity, ConversationMessage, TrackedPr } from "../../../shared/types";
 import { ciIndicator } from "../../../shared/ciStatus";
 import type { PrFileIndex } from "../../../shared/codeRefs";
-import { issueDiscussion } from "../../../shared/issueDiscussion";
+import { issueDiscussion, parseIssueDiscussion, type DiscussedIssue } from "../../../shared/issueDiscussion";
 import { composerKeyAction } from "../../../shared/composerKeys";
 import type { ComposerKeyAction } from "../../../shared/composerKeys";
 import { Issues } from "./Issues";
@@ -125,6 +125,7 @@ function MessageView({
   if (message.role === "system") {
     return <div className="msg system">⚠ {message.body}</div>;
   }
+  const discussion = message.role === "user" ? parseIssueDiscussion(message.body) : null;
   return (
     <div className={`msg ${message.role}`}>
       <div className="msg-head">
@@ -133,7 +134,7 @@ function MessageView({
         {queued && <span className="msg-queued">Queued</span>}
       </div>
       <Markdown
-        source={message.body}
+        source={discussion?.feedback ?? message.body}
         fileIndex={fileIndex}
         onPostQuestions={message.role === "agent" ? onPostQuestions : undefined}
         reviewerRequest={
@@ -144,7 +145,28 @@ function MessageView({
         }
         skills={message.role === "user" ? skills : undefined}
       />
+      {discussion && <DiscussedIssueCard issue={discussion.issue} fileIndex={fileIndex} />}
     </div>
+  );
+}
+
+function DiscussedIssueCard({
+  issue,
+  fileIndex,
+}: {
+  issue: DiscussedIssue;
+  fileIndex: PrFileIndex | null;
+}): ReactElement {
+  const { id, code, file, line, endLine, body } = issue;
+  const location = (file ?? "") + (line ? ":" + line + (endLine ? "-" + endLine : "") : "");
+  return (
+    <details className="issue-card issue-discussion">
+      <summary>
+        <strong>Issue {code || "#" + id}</strong>
+        {file && <span className="issue-location">{location}</span>}
+      </summary>
+      <Markdown source={body} fileIndex={fileIndex} />
+    </details>
   );
 }
 
