@@ -769,7 +769,7 @@ body.resizing {
   }
 }
 
-.actions .github-icon {
+.github-icon {
   width: 14px;
   height: 14px;
   background: currentColor;
@@ -851,13 +851,19 @@ body.resizing {
   font-size: 18px;
 }
 
-.pr-header {
-  margin: 14px 18px 0;
-  padding: 14px 18px;
+/* Both panels stay above the independently scrolling conversation or issue list. */
+.pr-header,
+.review-tabs {
+  z-index: 1;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--panel-shadow);
+}
+
+.pr-header {
+  margin: 14px 18px 0;
+  padding: 14px 18px;
 }
 
 .pr-header h1 {
@@ -1933,8 +1939,8 @@ body.resizing {
 }
 .review-tabs {
   overflow-x: auto;
-  margin: 6px 18px 0;
-  border-bottom: 1px solid var(--border);
+  margin: 8px 18px 0;
+  padding-inline: 6px;
   gap: 4px;
 }
 .review-tabs span {

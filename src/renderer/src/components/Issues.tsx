@@ -3,7 +3,6 @@ import type { FormEvent, ReactElement } from "react";
 import type { Issue, ToolPermission } from "../../../shared/types";
 import { resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
 import { Markdown } from "./Markdown";
-import { Tooltip } from "./Tooltip";
 
 function useModal() {
   const ref = useRef<HTMLDialogElement>(null);
@@ -170,19 +169,17 @@ export function Issues({ prKey, issues, fileIndex, discuss, post }: Props): Reac
             </div>
             <Markdown source={body} fileIndex={fileIndex} />
             <div className="issue-actions">
-              <Tooltip content={label}>
-                <button
-                  className="btn icon"
-                  aria-label={label}
-                  onClick={() =>
-                    void window.reviewBuddy
-                      .saveIssue(prKey, { status: resolved ? "open" : "resolved" }, id)
-                      .then((result) => setError(result.ok ? "" : result.error))
-                  }
-                >
-                  {resolved ? "!" : "✓"}
-                </button>
-              </Tooltip>
+              <button
+                className="btn"
+                onClick={() =>
+                  void window.reviewBuddy
+                    .saveIssue(prKey, { status: resolved ? "open" : "resolved" }, id)
+                    .then((result) => setError(result.ok ? "" : result.error))
+                }
+              >
+                <span aria-hidden="true">{resolved ? "!" : "✓"}</span>
+                {label}
+              </button>
               <button className="btn" onClick={() => discuss(issue)}>
                 <svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true">
                   <path d="M2 3h16v11H9l-5 4v-4H2Z" fill="none" stroke="currentColor" strokeWidth="1.6" />
@@ -190,6 +187,7 @@ export function Issues({ prKey, issues, fileIndex, discuss, post }: Props): Reac
                 Discuss
               </button>
               <button className="btn" onClick={() => post(location ? "`" + location + "`\n\n" + body : body)}>
+                <span className="github-icon" aria-hidden="true" />
                 Post comment
               </button>
             </div>
