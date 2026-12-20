@@ -150,6 +150,8 @@ export class CodexAgent implements ReviewAgent {
         model: model || undefined,
         config: {
           ...permissions.config,
+          // The review runtime is self-contained, even when nested in a source checkout.
+          project_root_markers: [],
           ...(effort && { model_reasoning_effort: effort }),
         },
       };
