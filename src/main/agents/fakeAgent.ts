@@ -1,5 +1,6 @@
 // Deterministic canned agent used for demo mode, tests, and machines without Codex credentials.
 
+import { setTimeout } from "node:timers/promises";
 import type { AgentConversation, AgentReply, ReviewAgent } from "./agent";
 
 /** Fake agent that answers after a short delay with canned, directive-bearing markdown. */
@@ -19,7 +20,7 @@ export class FakeAgent implements ReviewAgent {
 
   /** @inheritdoc */
   async runTurn(conversation: AgentConversation, prompt: string): Promise<AgentReply> {
-    await new Promise((resolve) => setTimeout(resolve, this.delayMs));
+    await setTimeout(this.delayMs, undefined, { signal: conversation.signal });
     if (conversation.reviewerNames) {
       return {
         text: JSON.stringify({ reviewers: conversation.reviewerNames }),

@@ -3,7 +3,7 @@ import { ReviewWave } from "../src/main/reviewWave";
 
 it("bounds stragglers without extending the deadline for each new push", async () => {
   vi.useFakeTimers();
-  const wave = new ReviewWave("old");
+  const wave = new ReviewWave("old", 1);
   try {
     wave.superseded();
     vi.advanceTimersByTime(59_000);
@@ -21,7 +21,7 @@ it("bounds stragglers without extending the deadline for each new push", async (
 });
 
 it("releases a cancelled reviewer without waiting for the shared patch fetch", async () => {
-  const wave = new ReviewWave("old");
+  const wave = new ReviewWave("old", 1);
   const load = vi.fn(() => new Promise<never>(() => {}));
   const snapshot = wave.pinnedSnapshot(wave.specialists.signal, load);
   wave.specialists.abort();

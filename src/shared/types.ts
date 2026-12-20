@@ -191,6 +191,9 @@ export interface AgentActivity {
   /** IDs of user messages queued behind the running turn. */
   queuedMessageIds: number[];
   runningReviewers?: string[];
+  paused?: boolean;
+  /** IDs of active turns, keyed by conversation ID (empty for the main conversation). */
+  stoppableTurns?: Record<string, number>;
 }
 
 /** User-facing subset of the configuration shown in the renderer. */

@@ -34,6 +34,7 @@ interface PrQueueState {
   messages: QueuedMessage[];
   activeChat: QueuedMessage[];
   chatPaused: boolean;
+  paused: boolean;
   reviewerSelectionRequest?: number;
   reviewerRequests: Set<number>;
   idleWaiters: Array<() => void>;
@@ -75,6 +76,7 @@ export class TurnQueue {
         messages: [],
         activeChat: [],
         chatPaused: false,
+        paused: false,
         reviewerRequests: new Set(),
         idleWaiters: [],
       };
@@ -130,6 +132,7 @@ export class TurnQueue {
   submitMessage(prKey: string, message: QueuedMessage): void {
     const state: PrQueueState = this.state(prKey);
     state.chatPaused = false;
+    state.paused = false;
     state.messages.push(message);
     if (state.running) {
       log.info("agent", `${prKey} message queued behind the running turn (${state.messages.length} queued)`);
@@ -144,6 +147,7 @@ export class TurnQueue {
     state.messages = [];
     state.activeChat = [];
     state.chatPaused = false;
+    state.paused = false;
     state.activity = [];
     state.reviewerSelectionRequest = undefined;
     const requests = state.reviewerRequests;
@@ -162,8 +166,20 @@ export class TurnQueue {
     const state = this.state(prKey);
     if (!state.chatPaused) return false;
     state.chatPaused = false;
+    state.paused = false;
     this.pump(prKey);
     return true;
+  }
+
+  pause(prKey: string): void {
+    this.state(prKey).paused = true;
+  }
+
+  resume(prKey: string): void {
+    const state = this.states.get(prKey);
+    if (!state?.paused) return;
+    state.paused = false;
+    this.pump(prKey);
   }
 
   requestReviewerSelection(prKey: string, requestId: number): void {
@@ -189,6 +205,7 @@ export class TurnQueue {
       running: !!state?.running,
       pendingFollowUp: state?.followUpPending ?? false,
       queuedMessageIds: state?.messages.map((message) => message.id) ?? [],
+      ...(state?.paused && { paused: true }),
     };
   }
 
@@ -210,7 +227,7 @@ export class TurnQueue {
    */
   activeKeys(): string[] {
     return [...this.states.keys()].filter(
-      (key: string) => this.hasWork(key) || this.states.get(key)?.chatPaused,
+      (key: string) => this.hasWork(key) || this.states.get(key)?.chatPaused || this.states.get(key)?.paused,
     );
   }
 
@@ -222,7 +239,7 @@ export class TurnQueue {
    */
   whenIdle(prKey: string): Promise<void> {
     const state: PrQueueState = this.state(prKey);
-    if (!state.running && !this.hasWorkPending(state)) return Promise.resolve();
+    if (!state.running && (state.paused || !this.hasWorkPending(state))) return Promise.resolve();
     return new Promise((resolve) => state.idleWaiters.push(resolve));
   }
 
@@ -269,7 +286,7 @@ export class TurnQueue {
       this.onChange(prKey);
       return;
     }
-    const job: TurnJob | undefined = this.takeJob(state);
+    const job: TurnJob | undefined = state.paused ? undefined : this.takeJob(state);
     if (!job) {
       for (const resolve of state.idleWaiters.splice(0)) resolve();
       this.onChange(prKey);

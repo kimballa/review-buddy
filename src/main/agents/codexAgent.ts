@@ -187,7 +187,7 @@ export class CodexAgent implements ReviewAgent {
     const thread = conversation.threadId
       ? codex.resumeThread(conversation.threadId, this.threadOptions(conversation))
       : codex.startThread(this.threadOptions(conversation));
-    const { events } = await thread.runStreamed(input, { outputSchema });
+    const { events } = await thread.runStreamed(input, { outputSchema, signal: conversation.signal });
     let text = "";
     for await (const event of events) {
       if (event.type === "turn.started") text = "";

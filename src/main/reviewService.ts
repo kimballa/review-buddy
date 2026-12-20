@@ -90,6 +90,7 @@ export interface ReviewServiceDeps {
 
 /** GitHub's limit on the length of a comment. */
 const MAX_COMMENT_CHARS: number = 65536;
+const TURN_STOPPED = new Error("Stopped by user.");
 
 function short(sha: string): string {
   return sha.slice(0, 7);
@@ -127,6 +128,7 @@ export class ReviewService {
   private savingSettings = false;
   private readonly queue: TurnQueue;
   private readonly waves = new Map<string, ReviewWave>();
+  private nextTurnId = 0;
   private readonly runningReviewers = new Map<string, Set<string>>();
   private readonly reviewerCatchUps = new Set<number>();
   private readonly now: () => Date;
@@ -389,9 +391,18 @@ export class ReviewService {
   snapshot(): AppSnapshot {
     const login = (this.config.reviewerLogin || this.loginCache).toLowerCase();
     const activity: Record<string, AgentActivity> = {};
-    for (const key of this.queue.activeKeys()) activity[key] = this.queue.activity(key);
-    for (const [key, reviewers] of this.runningReviewers) {
-      activity[key] = { ...this.queue.activity(key), runningReviewers: [...reviewers] };
+    for (const key of new Set([...this.queue.activeKeys(), ...this.runningReviewers.keys()])) {
+      const wave = this.waves.get(key);
+      const reviewers = [...(this.runningReviewers.get(key) ?? []), ...(wave?.reviewers.keys() ?? [])];
+      const state = this.queue.activity(key);
+      if (reviewers.length) state.runningReviewers = reviewers;
+      if (wave?.canStop) {
+        state.stoppableTurns = { "": wave.id };
+        for (const [id, { id: turnId, controller }] of wave.reviewers) {
+          if (!controller.signal.aborted) state.stoppableTurns[id] = turnId;
+        }
+      }
+      activity[key] = state;
     }
     return {
       permissions: Array.from(this.permissions.values(), ({ request }) => request),
@@ -776,6 +787,30 @@ export class ReviewService {
     log.info("agent", `${key} you sent a message (${body.length} chars)`);
     const message: ConversationMessage = this.deps.store.addMessage(key, "user", body);
     this.queue.submitMessage(key, message);
+  }
+
+  stopTurn(key: string, conversationId: string, turnId: number): void {
+    const wave = this.waves.get(key);
+    if (!wave?.canStop) return;
+    if (conversationId) {
+      const reviewer = wave.reviewers.get(conversationId);
+      if (reviewer?.id !== turnId || reviewer.controller.signal.aborted) return;
+      reviewer.controller.abort(TURN_STOPPED);
+      this.deps.store.addMessage(key, "activity", "Stopped by you.", {
+        reviewer: conversationId.slice("reviewer:".length),
+      });
+    } else {
+      if (wave.id !== turnId) return;
+      this.queue.pause(key);
+      wave.parent.abort(TURN_STOPPED);
+      wave.specialists.abort(TURN_STOPPED);
+      this.deps.store.addMessage(key, "activity", "ReviewBuddy stopped. Queued work is paused.");
+    }
+    this.deps.onChange(key);
+  }
+
+  resumeTurns(key: string): void {
+    this.queue.resume(key);
   }
 
   private startNamedReviewer(pr: TrackedPr, name: string, approval: string): SaveResult | undefined {
@@ -1266,7 +1301,7 @@ export class ReviewService {
   private async runTurn(key: string, job: TurnJob): Promise<void> {
     const tracked = this.deps.store.getPr(key);
     if (!tracked) return;
-    const wave = new ReviewWave(tracked.headSha);
+    const wave = new ReviewWave(tracked.headSha, ++this.nextTurnId);
     this.waves.set(key, wave);
     try {
       await this.executeTurn(tracked, job, wave);
@@ -1460,6 +1495,7 @@ export class ReviewService {
           store.changeReviewerRequest(key, job.requestId, "running", "retry");
         }
       }
+      if (wave.parent.signal.reason === TURN_STOPPED) return;
       const message: string = error instanceof Error ? error.message : String(error);
       log.error("agent", `${key} ${this.deps.agent.name} turn failed`, error);
       let failure = `${this.deps.agent.name} could not run: ${message}`;
@@ -1858,6 +1894,10 @@ export class ReviewService {
       this.trackingLifetimes.set(key, tracking);
     }
     const trackingSignal = tracking.signal;
+    if (!reviewer) {
+      wave.parentRunning = true;
+      this.deps.onChange(key);
+    }
     try {
       const reply = await this.deps.agent.runTurn(
         {
@@ -1920,6 +1960,10 @@ export class ReviewService {
       return reply;
     } finally {
       controller.abort();
+      if (!reviewer) {
+        wave.parentRunning = false;
+        this.deps.onChange(key);
+      }
     }
   }
 
@@ -2109,26 +2153,28 @@ export class ReviewService {
         });
         store.addMessage(key, "activity", "ReviewBuddy requested a review.", { template, reviewer: name });
         const id = reviewerConversationId(name);
-        this.setReviewerRunning(key, id, true);
+        const controller = new AbortController();
+        const turnSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+        wave.reviewers.set(id, { id: ++this.nextTurnId, controller });
         onChange(key);
         try {
           const reply = await this.runAgent(
-            { prKey: key, threadId: "", history: [], model, reasoning, signal },
+            { prKey: key, threadId: "", history: [], model, reasoning, signal: turnSignal },
             firstLookPrompt(context, patch, details, template, instruction),
             name,
             false,
             details.headSha,
           );
-          signal?.throwIfAborted();
+          turnSignal.throwIfAborted();
           store.addMessage(key, "agent", reply.text, { reviewer: name, ...metadata });
           return { name, feedback: reply.text };
         } catch {
-          if (signal?.aborted || wave.parent.signal.aborted) return null;
+          if (turnSignal.aborted || wave.parent.signal.aborted) return null;
           store.addMessage(key, "system", name + " could not run.", { reviewer: name, ...metadata });
           store.addMessage(key, "system", name + " could not run.");
           return null;
         } finally {
-          this.setReviewerRunning(key, id, false);
+          wave.reviewers.delete(id);
           onChange(key);
         }
       }),

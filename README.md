@@ -70,6 +70,8 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
   activity feed. The agent revisits its recommendation when new commits arrive.
 - Agents tag PRs and give you a short read on what changed and where to look.
 - Ask ReviewBuddy in chat to launch a specialist reviewer for a focused review.
+- **Stop** interrupts an active turn. In the main conversation it also stops active specialists and
+  pauses queued work until you click **Resume** or send a new message.
 - Use **Issues** to track findings from you, ReviewBuddy, and its specialist reviewers within each PR.
 - Agents can inspect a local checkout for a deeper review when one is configured for the repository.
 - The agent can query GitHub on its own (for example with `gh`) only if you opt in to `[agent]

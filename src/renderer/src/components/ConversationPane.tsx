@@ -387,6 +387,8 @@ export function ConversationPane({
     }
   }
   const running = reviewerId ? activity?.runningReviewers?.includes(reviewerId) : activity?.running;
+  const stoppableTurn = activity?.stoppableTurns?.[reviewerId];
+  const paused = !reviewerId && activity?.paused;
   function select(id: string): void {
     if (reviewers.has(id)) setTabs((current) => (current.includes(id) ? current : [...current, id]));
     setChoice(id);
@@ -524,7 +526,7 @@ export function ConversationPane({
     !reviewerId && activity
       ? `${queuedCount > 0 ? ` · ${queuedCount} message(s) queued` : ""}${activity.pendingFollowUp ? " · follow-up pending" : ""}`
       : "";
-  const workingText = `${reviewer || agentName} is working${queueStatus}`;
+  const workingText = `${reviewer || agentName} is ${paused ? "stopping" : "working"}${queueStatus}`;
 
   return (
     <section className="content" aria-label={`Conversation for ${pr.key}`} onKeyDown={typeInComposer}>
@@ -786,9 +788,27 @@ export function ConversationPane({
                   setDraft(textarea.value);
                 }}
               />
-              <button className="btn primary magenta" onClick={send} disabled={!!reviewer || !draft.trim()}>
-                Send
-              </button>
+              <div className="composer-actions">
+                {paused && !running ? (
+                  <button className="btn" onClick={() => void window.reviewBuddy.resumeTurns(pr.key)}>
+                    Resume
+                  </button>
+                ) : (
+                  <button
+                    className="btn"
+                    disabled={stoppableTurn === undefined}
+                    onClick={() => {
+                      if (stoppableTurn !== undefined)
+                        void window.reviewBuddy.stopTurn(pr.key, reviewerId, stoppableTurn);
+                    }}
+                  >
+                    Stop
+                  </button>
+                )}
+                <button className="btn primary magenta" onClick={send} disabled={!!reviewer || !draft.trim()}>
+                  Send
+                </button>
+              </div>
             </div>
           </div>
         </>
