@@ -24,23 +24,39 @@ export function PermissionCard({
     const element = headingRef.current;
     if (!needsAttention || !element) return;
     // The heading can come fully into view even when the card is taller than the approval list.
+    const modalIsOpen = (): boolean =>
+      document.querySelector("dialog:modal, .overlay:not([hidden])") !== null;
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry?.intersectionRatio !== 1 || document.visibilityState !== "visible") return;
         observer.disconnect();
+        if (modalIsOpen()) {
+          modalObserver.observe(document.body, {
+            subtree: true,
+            childList: true,
+            attributeFilter: ["open", "hidden"],
+          });
+          return;
+        }
         void window.reviewBuddy.viewToolPermission(id);
       },
       { threshold: 1 },
     );
     const observe = (): void => {
       observer.disconnect();
+      modalObserver.disconnect();
       if (document.visibilityState === "visible") observer.observe(element);
     };
+    // Closing a modal can reveal the heading without changing its intersection.
+    const modalObserver = new MutationObserver(() => {
+      if (!modalIsOpen()) observe();
+    });
     observe();
     document.addEventListener("visibilitychange", observe);
     return () => {
       document.removeEventListener("visibilitychange", observe);
       observer.disconnect();
+      modalObserver.disconnect();
     };
   }, [id, needsAttention]);
 

@@ -96,7 +96,9 @@ export function App(): ReactElement {
   const [snapshot, setSnapshot] = useState<AppSnapshot | undefined>(undefined);
   const [autoApprove, setOptimisticAutoApprove] = useOptimistic(snapshot?.autoApprove ?? false);
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
-  const [approvalChat, setApprovalChat] = useState<Pick<ToolPermission, "key" | "conversationId" | "id">>();
+  const [approvalChat, setApprovalChat] = useState<
+    Pick<ToolPermission, "key" | "conversationId" | "id"> & { fromApprovalsMenu: boolean }
+  >();
   const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [], issues: [] });
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
   const [repoFilter, setRepoFilter] = useState<string>("all");
@@ -136,7 +138,9 @@ export function App(): ReactElement {
   );
   const selected =
     visible.find((pr) => pr.key === selectedKey) ??
-    (approvalChat?.key === selectedKey ? snapshot?.prs.find((pr) => pr.key === selectedKey) : undefined);
+    (approvalChat?.fromApprovalsMenu && approvalChat.key === selectedKey
+      ? snapshot?.prs.find((pr) => pr.key === selectedKey)
+      : undefined);
   const effectiveKey = selected?.key;
   const selectedRef = useRef<string | undefined>(undefined);
 
@@ -219,11 +223,14 @@ export function App(): ReactElement {
   const agentName: string = "ReviewBuddy";
   const listWidth: number = clampListWidth(pendingListWidth ?? snapshot.config.listWidth, windowWidth);
 
-  function selectPr(key: string, includeViewed = false): void {
+  function selectPr(key: string, fromApprovalsMenu = false): void {
     const requests = approvalPrs.get(key);
     const request =
-      requests?.find(({ needsAttention }) => needsAttention) ?? (includeViewed ? requests?.[0] : undefined);
-    setApprovalChat(request && { key, id: request.id, conversationId: request.conversationId });
+      requests?.find(({ needsAttention }) => needsAttention) ??
+      (fromApprovalsMenu ? requests?.[0] : undefined);
+    setApprovalChat(
+      request && { key, id: request.id, conversationId: request.conversationId, fromApprovalsMenu },
+    );
     setSelectedKey(key);
   }
 
