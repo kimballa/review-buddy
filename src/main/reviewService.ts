@@ -119,7 +119,7 @@ function latestRecommendation(history: ConversationMessage[]): Recommendation | 
   return undefined;
 }
 
-type IssueSaved = (issue: Issue, previous?: Issue) => void;
+type SaveFollowUpIssue = (save: () => Issue, previous?: Issue) => Issue;
 
 function settingsSaveError(error: unknown, autoDisabled: boolean): SaveResult {
   const detail = error instanceof Error ? error.message : String(error);
@@ -1497,7 +1497,7 @@ export class ReviewService {
         );
         return;
       }
-      const deferredFollowUp = job.kind === "followUp" ? store.deferredFollowUp(key) : undefined;
+      let deferredFollowUp = job.kind === "followUp" ? store.deferredFollowUp(key) : undefined;
       const threadId: string = store.getAgentThreadId(key);
       let prompt: string;
       const template = templateFor(
@@ -1553,6 +1553,12 @@ export class ReviewService {
           },
           !threadId && !template.includes("[PATCH]") ? template + "\n\n[PATCH]" : template,
         );
+        if (deferredFollowUp?.issueBaselines) {
+          prompt +=
+            "\n\nAn earlier attempt saved changes to issues " +
+            Object.keys(deferredFollowUp.issueBaselines).join(", ") +
+            ". Check ListIssues and account for those changes in your reply.";
+        }
         reviewedSha = to;
         this.handOff(key, handOffText, template);
       } else {
@@ -1573,12 +1579,22 @@ export class ReviewService {
         `${key} sending ${prompt.length} chars to ${this.deps.agent.name}${threadId ? " (resuming thread)" : " (new thread)"}`,
       );
       const history = this.mainHistory(key);
-      const issueChanges = new Map<number, { before?: Issue; after: Issue }>();
-      const recordIssueChange: IssueSaved | undefined =
+      const saveFollowUpIssue: SaveFollowUpIssue | undefined =
         job.kind === "followUp"
-          ? (issue, previous) => {
-              const earlier = issueChanges.get(issue.id);
-              issueChanges.set(issue.id, { before: earlier ? earlier.before : previous, after: issue });
+          ? (save, before) => {
+              const { issue, deferred } = store.transaction(() => {
+                const issue = save();
+                const deferred = store.deferFollowUp(key, followUpActivity, job.newRevision, {
+                  before,
+                  after: issue,
+                });
+                return { issue, deferred };
+              });
+              if (deferred) {
+                deferredFollowUp = deferred;
+                followUpActivity.length = 0;
+              }
+              return issue;
             }
           : undefined;
       const reply = await this.runAgent(
@@ -1587,7 +1603,7 @@ export class ReviewService {
         undefined,
         job.kind === "chat",
         reviewedSha ?? chatHeadSha,
-        recordIssueChange,
+        saveFollowUpIssue,
       );
       onChatDelivery?.("accepted");
       log.info(
@@ -1597,16 +1613,11 @@ export class ReviewService {
       const directives = parseDirectives(reply.text);
       const recommendation = directives.classification?.recommendation;
       const previous = job.kind === "followUp" && recommendation ? latestRecommendation(history) : undefined;
-      const changedIssues = [...issueChanges.values()].some(({ before, after }) => {
-        if (!before) return true;
-        const fields = Object.keys({ ...before, ...after }) as Array<keyof Issue>;
-        return fields.some((field) => before[field] !== after[field]);
-      });
       store.transaction(() => {
         if (reply.threadId && reply.threadId !== threadId) store.setAgentThreadId(key, reply.threadId);
         const message = store.addMessage(key, "agent", reply.text, { reviewerRequestId: wave.requestId });
         if (reviewedSha) store.updatePr(key, { lastReviewedSha: reviewedSha });
-        if (changedIssues || (previous && previous !== recommendation)) {
+        if (deferredFollowUp?.issueBaselines || (previous && previous !== recommendation)) {
           store.updatePr(key, { reviewUpdateMessageId: message.id });
         }
         this.applyDirectives(key, directives);
@@ -1637,11 +1648,12 @@ export class ReviewService {
       const message: string = error instanceof Error ? error.message : String(error);
       log.error("agent", `${key} ${this.deps.agent.name} turn failed`, error);
       let failure = `${this.deps.agent.name} could not run: ${message}`;
+      const savedFollowUp = job.kind === "followUp" ? store.deferredFollowUp(key) : undefined;
       const failedRevisionPrerequisite =
         job.kind === "followUp" &&
         job.newRevision &&
-        (store.deferredFollowUp(key)?.newRevision || this.queue.activity(key).queuedMessageIds.length > 0);
-      if (threadBusy || failedRevisionPrerequisite) {
+        (savedFollowUp?.newRevision || this.queue.activity(key).queuedMessageIds.length > 0);
+      if (threadBusy || failedRevisionPrerequisite || savedFollowUp?.issueBaselines) {
         if (wave.chatDelivery === "pending") this.queue.restoreChat(key);
         this.pauseTurns(key, failure + " Queued work is paused. Select Resume to try again.");
         this.deps.onChange(key);
@@ -1918,7 +1930,7 @@ export class ReviewService {
     chat: boolean,
     selection: boolean,
     reviewedHeadSha?: string,
-    onIssueSaved?: IssueSaved,
+    saveFollowUpIssue?: SaveFollowUpIssue,
   ): NonNullable<AgentConversation["tools"]> {
     const { key } = pr;
     const { store, onChange } = this.deps;
@@ -1982,8 +1994,9 @@ export class ReviewService {
           !!reviewer || changesUserContent,
         );
         signal.throwIfAborted();
-        const issue = previous ? store.editIssue(key, previous, data) : store.createIssue(key, author, data);
-        onIssueSaved?.(issue, previous);
+        const save = (): Issue =>
+          previous ? store.editIssue(key, previous, data) : store.createIssue(key, author, data);
+        const issue = saveFollowUpIssue ? saveFollowUpIssue(save, previous) : save();
         onChange(key);
         return issue;
       },
@@ -1996,7 +2009,7 @@ export class ReviewService {
     reviewer?: string,
     chat = false,
     reviewedHeadSha?: string,
-    onIssueSaved?: IssueSaved,
+    saveFollowUpIssue?: SaveFollowUpIssue,
   ): Promise<AgentReply> {
     const { prKey: key } = conversation;
     const pr = this.deps.store.getPr(key);
@@ -2019,7 +2032,7 @@ export class ReviewService {
       chat,
       !!conversation.reviewerNames,
       reviewedHeadSha,
-      onIssueSaved,
+      saveFollowUpIssue,
     );
     if (!conversation.threadId && !reviewer && pr.lastReviewedSha) {
       const reports = this.messages(key).flatMap((m) =>

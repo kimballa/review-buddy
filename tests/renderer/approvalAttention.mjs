@@ -84,8 +84,13 @@ async function run() {
     await delay(40);
     return key === pr.key ? messages : [];
   });
-  handle("viewReviewUpdate", (key, id) => {
-    viewedUpdates.push({ key, id });
+  handle("viewReviewUpdate", async (key, id) => {
+    const replyFocused = await render(
+      () =>
+        document.activeElement?.matches(".thread [role=article]") &&
+        document.activeElement.textContent.includes("The recommendation changed here."),
+    );
+    viewedUpdates.push({ key, id, replyFocused });
     if (key === pr.key && id === pr.reviewUpdateMessageId) delete pr.reviewUpdateMessageId;
     window.webContents.send("rb:changed", {});
   });
@@ -220,7 +225,7 @@ async function run() {
     () => viewedUpdates.length === 1,
     "activating the row should reveal and acknowledge the review reply",
   );
-  assert.deepEqual(viewedUpdates, [{ key: pr.key, id: reviewReplyId }]);
+  assert.deepEqual(viewedUpdates, [{ key: pr.key, id: reviewReplyId, replyFocused: true }]);
   assert.equal(await render(activeTab), "Agent");
   const targetInView = () => {
     const thread = document.querySelector(".thread");
@@ -232,16 +237,44 @@ async function run() {
   assert.ok(await render(targetInView), "the review reply should be at the top of the thread");
   await waitFor(async () => !(await render(reviewUpdated)), "the steady border should clear after reveal");
 
+  pr.reviewUpdateMessageId = reviewReplyId;
+  window.webContents.send("rb:changed", {});
+  await waitFor(() => render(reviewUpdated), "the already loaded reply should have an update to open");
+  await render(() => {
+    const reply = [...document.querySelectorAll(".thread [role=article]")].find((slot) =>
+      slot.textContent.includes("The recommendation changed here."),
+    );
+    reply.focus = () => {
+      reply.dataset.focusAttempted = "true";
+    };
+  });
+  await activatePr();
+  await waitFor(
+    () => render(() => !!document.querySelector("[data-focus-attempted]")),
+    "keyboard activation should attempt to focus the already loaded reply",
+  );
+  assert.equal(viewedUpdates.length, 1, "the reply should stay unread if focusing fails");
+  assert.ok(await render(reviewUpdated));
+
+  await render(() => {
+    delete document.querySelector("[data-focus-attempted]").focus;
+  });
+  await activatePr();
+  await waitFor(() => viewedUpdates.length === 2, "keyboard activation should retry the focus transfer");
+  assert.equal(viewedUpdates[1].replyFocused, true);
+  await waitFor(async () => !(await render(reviewUpdated)), "the focused reply should clear the border");
+
   await render(() => document.querySelectorAll(".row")[1].click());
   pr.reviewUpdateMessageId = reviewReplyId;
   window.webContents.send("rb:changed", {});
   await waitFor(() => render(reviewUpdated), "the next update should light the unselected row");
   await render(() => document.querySelector(".row.review-updated").click());
   await waitFor(
-    () => viewedUpdates.length === 2,
+    () => viewedUpdates.length === 3,
     "opening another PR should wait for its review reply to load",
   );
   assert.ok(await render(targetInView), "the review reply should be visible after switching PRs");
+  assert.equal(viewedUpdates[2].replyFocused, true);
 }
 
 async function waitFor(check, description) {

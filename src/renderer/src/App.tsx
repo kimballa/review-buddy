@@ -492,7 +492,7 @@ export function App(): ReactElement {
             onClose={() => selectPr("")}
             approvalChat={approvalChat}
             revealedApprovalRef={revealedApprovalRef}
-            reviewUpdateMessageId={reviewUpdate?.key === selected.key ? reviewUpdate.messageId : undefined}
+            reviewUpdate={reviewUpdate?.key === selected.key ? reviewUpdate : undefined}
             onViewReviewUpdate={viewReviewUpdate}
             messages={messages}
             activity={snapshot.activity[selected.key]}

@@ -53,7 +53,7 @@ export interface ConversationPaneProps {
   permissions: ToolPermission[];
   approvalChat?: ApprovalChat;
   revealedApprovalRef: RefObject<ApprovalChat | undefined>;
-  reviewUpdateMessageId?: number;
+  reviewUpdate?: { messageId: number };
   onViewReviewUpdate: (key: string, messageId: number) => void;
   /** Agent display name. */
   agentName: string;
@@ -340,7 +340,7 @@ export function ConversationPane({
   permissions,
   approvalChat,
   revealedApprovalRef,
-  reviewUpdateMessageId,
+  reviewUpdate,
   onViewReviewUpdate,
   agentName,
   reducedMotion,
@@ -360,11 +360,12 @@ export function ConversationPane({
       if (requestedChat && !tabs.includes(requestedChat)) setTabs([...tabs, requestedChat]);
     }
   }
-  const [lastReviewUpdate, setLastReviewUpdate] = useState(reviewUpdateMessageId);
-  if (lastReviewUpdate !== reviewUpdateMessageId) {
-    setLastReviewUpdate(reviewUpdateMessageId);
-    if (reviewUpdateMessageId !== undefined) setChoice("");
+  const [lastReviewUpdate, setLastReviewUpdate] = useState(reviewUpdate);
+  if (lastReviewUpdate !== reviewUpdate) {
+    setLastReviewUpdate(reviewUpdate);
+    if (reviewUpdate) setChoice("");
   }
+  const reviewUpdateMessageId = reviewUpdate?.messageId;
   const showIssues = choice === "issues";
   const open = issues.filter((i) => i.status === "open").length;
   const reviewers = new Map<string, string>();
@@ -467,11 +468,13 @@ export function ConversationPane({
   }, [lastId, pr.key, reviewerId, animatingAppend, running, showIssues]);
 
   useLayoutEffect(() => {
-    if (!revealReviewUpdate || reviewUpdateMessageId === undefined || !reviewUpdateRef.current) return;
+    const reply = reviewUpdateRef.current;
+    if (!revealReviewUpdate || !reviewUpdate || !reply) return;
     followThread.current = false;
-    reviewUpdateRef.current.scrollIntoView({ block: "start", behavior: "instant" });
-    onViewReviewUpdate(pr.key, reviewUpdateMessageId);
-  }, [onViewReviewUpdate, pr.key, revealReviewUpdate, reviewUpdateMessageId]);
+    reply.scrollIntoView({ block: "start", behavior: "instant" });
+    reply.focus({ preventScroll: true });
+    if (reply.ownerDocument.activeElement === reply) onViewReviewUpdate(pr.key, reviewUpdate.messageId);
+  }, [onViewReviewUpdate, pr.key, revealReviewUpdate, reviewUpdate]);
 
   // Size the composer to its content; CSS caps it at 8 lines.
   useLayoutEffect(() => {
@@ -706,6 +709,8 @@ export function ConversationPane({
                 <div
                   key={message.id}
                   ref={message.id === reviewUpdateMessageId ? reviewUpdateRef : undefined}
+                  role={message.role === "agent" ? "article" : undefined}
+                  tabIndex={message.role === "agent" ? -1 : undefined}
                   className={`msg-slot${entering ? " enter" : ""}`}
                   onAnimationEnd={(event) => {
                     if (event.target === event.currentTarget) {

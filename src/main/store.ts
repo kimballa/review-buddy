@@ -96,6 +96,14 @@ export interface PendingChatReview {
 interface DeferredFollowUp {
   activity: string[];
   newRevision: boolean;
+  /** Issue state before the first outstanding change, or null for a new finding. */
+  issueBaselines?: Record<number, Issue | null>;
+}
+
+function sameIssue(before: Issue | null | undefined, after: Issue): boolean {
+  if (!before) return false;
+  const fields = Object.keys({ ...before, ...after }) as Array<keyof Issue>;
+  return fields.every((field) => before[field] === after[field]);
 }
 
 function rowToPr(row: Row, userTags: string[]): TrackedPr {
@@ -799,14 +807,31 @@ export class Store {
       : undefined;
   }
 
-  deferFollowUp(key: string, activity: string[], newRevision: boolean): void {
-    this.transaction(() => {
+  deferFollowUp(
+    key: string,
+    activity: string[],
+    newRevision: boolean,
+    issueChange?: { before?: Issue; after: Issue },
+  ): DeferredFollowUp | undefined {
+    if (issueChange && sameIssue(issueChange.before, issueChange.after)) return undefined;
+    return this.transaction(() => {
       const previous = this.deferredFollowUp(key);
       const next: DeferredFollowUp = {
+        ...previous,
         activity: [...(previous?.activity ?? []), ...activity],
         newRevision: !!previous?.newRevision || newRevision,
       };
+      if (issueChange) {
+        const { before, after } = issueChange;
+        const baselines = next.issueBaselines ?? {};
+        const baseline = Object.hasOwn(baselines, after.id) ? baselines[after.id] : (before ?? null);
+        if (sameIssue(baseline, after)) delete baselines[after.id];
+        else baselines[after.id] = baseline;
+        if (Object.keys(baselines).length) next.issueBaselines = baselines;
+        else delete next.issueBaselines;
+      }
       this.db.prepare("UPDATE prs SET deferred_follow_up=? WHERE key=?").run(JSON.stringify(next), key);
+      return next;
     });
   }
 
