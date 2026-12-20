@@ -10,6 +10,8 @@ directories:
 # launcher and its ~370 MB platform binary package are left out: the app runs the user's own
 # installed `codex` (found on PATH or set as [tools] codex_path) via `codexPathOverride`.
 extraResources:
+  - from: LICENSE.txt
+    to: LICENSE.txt
   - from: runtime
     to: runtime
     filter: ["**/*", ".agents/**/*"]
