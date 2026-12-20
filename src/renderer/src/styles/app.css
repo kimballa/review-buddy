@@ -564,8 +564,12 @@ body.resizing {
   box-shadow: var(--glow-2);
 }
 
-.row.needs-approval {
+.row.needs-approval,
+.row.review-updated {
   border-color: var(--approval-border);
+}
+
+.row.needs-approval {
   animation: approval-breathe 2.4s ease-in-out infinite;
 }
 @keyframes approval-breathe {
@@ -583,12 +587,9 @@ body.resizing {
 }
 
 .row.review-updated {
-  border-color: var(--accent);
-  box-shadow: var(--card-shadow), var(--glow);
-}
-:root[data-theme="dark"] .row.review-updated {
-  border-color: var(--accent-2);
-  box-shadow: var(--card-shadow), var(--glow-2);
+  box-shadow:
+    var(--card-shadow),
+    0 0 8px color-mix(in srgb, var(--approval-border) 35%, transparent);
 }
 
 .row.dragging {

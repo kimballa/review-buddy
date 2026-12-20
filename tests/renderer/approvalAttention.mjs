@@ -245,6 +245,14 @@ async function run() {
     "none",
   );
 
+  const topbarPosition = await render(() => {
+    // Give the outer document a scroll range without changing the chat layout.
+    const overflow = document.createElement("div");
+    overflow.id = "viewport-overflow";
+    overflow.style.height = "100vh";
+    document.body.append(overflow);
+    return document.querySelector(".topbar").getBoundingClientRect().top;
+  });
   await activatePr();
   await waitFor(
     () => viewedUpdates.length === 1,
@@ -252,6 +260,12 @@ async function run() {
   );
   assert.deepEqual(viewedUpdates, [{ key: pr.key, id: reviewReplyId, replyFocused: true }]);
   assert.equal(await render(activeTab), "Agent");
+  assert.equal(
+    await render(() => document.querySelector(".topbar").getBoundingClientRect().top),
+    topbarPosition,
+    "revealing the review reply should keep the window header in place",
+  );
+  await render(() => document.querySelector("#viewport-overflow").remove());
   const targetInView = () => {
     const thread = document.querySelector(".thread");
     const reply = [...thread.querySelectorAll(".msg-slot")].find((slot) =>
