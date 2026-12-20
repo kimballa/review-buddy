@@ -290,10 +290,11 @@ export class ReviewService {
   private async authorize(
     signal: AbortSignal,
     key: string,
-    agent: string,
+    conversationId: string,
     tool: string,
     detail: string,
     requireApproval = false,
+    scope?: ToolPermission["scope"],
   ): Promise<void> {
     signal.throwIfAborted();
     if (this.autoApprove && !requireApproval) return;
@@ -301,7 +302,7 @@ export class ReviewService {
     const allowed = await new Promise<boolean>((resolve) => {
       const cancel = () => this.decideTool(id, false);
       this.permissions.set(id, {
-        request: { id, key, agent, tool, detail },
+        request: { id, key, conversationId, tool, detail, scope },
         decide: (allow) => {
           signal.removeEventListener("abort", cancel);
           this.permissions.delete(id);
@@ -349,7 +350,7 @@ export class ReviewService {
       activity[key] = { ...this.queue.activity(key), runningReviewers: [...reviewers] };
     }
     return {
-      permission: this.permissions.values().next().value?.request,
+      permissions: Array.from(this.permissions.values(), ({ request }) => request),
       autoApprove: this.autoApprove,
       prs: this.deps.store
         .listPrs()
@@ -1593,7 +1594,7 @@ export class ReviewService {
       await this.authorize(
         signal,
         key,
-        "ReviewBuddy",
+        "",
         "StartReviewer",
         detail,
         wave.names.size > this.config.reviewerSoftLimit,
@@ -1686,7 +1687,7 @@ export class ReviewService {
         await this.authorize(
           signal,
           key,
-          actor,
+          reviewer ? reviewerConversationId(reviewer) : "",
           tool,
           JSON.stringify(
             changesUserContent
@@ -1756,6 +1757,33 @@ export class ReviewService {
           ...conversation,
           signal,
           tools,
+          autoApprove: this.autoApprove,
+          settings: {
+            model: this.config.agent.model,
+            reasoningEffort: this.config.agent.reasoningEffort,
+            sandboxMode: this.config.agent.sandboxMode,
+            networkAccess: this.config.agent.networkAccess,
+          },
+          workingDirectory: this.config.repositories[pr.repo.toLowerCase()]?.workingDirectory,
+          onReadApproval: (requestSignal, detail, nativeThreadId) =>
+            this.authorize(
+              AbortSignal.any([signal, requestSignal]),
+              key,
+              nativeThreadId || reviewer ? reviewerConversationId(reviewer ?? "", nativeThreadId) : "",
+              "filesystem read access",
+              detail,
+              true,
+              "turn",
+            ),
+          onTool: (description) => {
+            if (signal.aborted) return;
+            try {
+              this.deps.store.addMessage(key, "tool", description, { reviewer });
+              this.deps.onChange(key);
+            } catch (error: unknown) {
+              log.error("agent", "could not record tool activity", error);
+            }
+          },
           onReasoning: (summary) => {
             if (signal.aborted || !summary.trim()) return;
             try {
@@ -1818,6 +1846,10 @@ export class ReviewService {
         prior.findLast(({ reviewer, role }) => reviewer && role === "activity")?.body !== event.status
       ) {
         store.addMessage(key, "activity", event.status, { reviewer, nativeThreadId });
+        changed = true;
+      }
+      if (event.tool) {
+        store.addMessage(key, "tool", event.tool, { reviewer, nativeThreadId });
         changed = true;
       }
       if (event.reasoningSummary?.trim()) {

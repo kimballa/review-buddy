@@ -105,10 +105,12 @@ If ReviewBuddy cannot find `codex`, each agent turn fails with a note in the con
 so; install it or set `[tools] codex_path` (find it with `which codex`) and restart ReviewBuddy.
 
 **Prompt-injection risk:** the agent reads PR descriptions, comments, and patches written by other
-people, and text in them can try to instruct it. Codex commands run without escalation prompts. The Auto switch
-only affects ReviewBuddy tools and leaves the Codex sandbox unchanged. By default the agent is `read-only` with network off. ReviewBuddy fetches
-patches with `gh` itself and puts them in the prompt, so this costs little. A prompt-injected diff
-therefore cannot make the agent run your authenticated `gh` to post to GitHub.
+people, and text in them can try to instruct it. By default the sandbox permits local reads in the
+configured checkout and ReviewBuddy runtime, with network access off. ReviewBuddy puts the PR patch
+in the prompt. In-sandbox reads and searches run without prompting. With Auto on, Codex Auto-review
+evaluates eligible native permission requests. Requests that need a user decision appear in the
+chat. Auto also covers routine ReviewBuddy actions such as filing issues and launching reviewers
+within the configured soft limit. Explicit `danger-full-access` disables the Codex sandbox.
 
 To let the agent query GitHub itself, opt in with `sandbox_mode = "workspace-write"` and
 `network_access = true`. Also set `github_token` to a **read-only fine-grained token**, so the

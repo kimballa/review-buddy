@@ -1,14 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactElement, ReactNode } from "react";
-import { MAX_POLL_SECONDS, MIN_POLL_SECONDS } from "../../../shared/settings";
+import { MAX_POLL_SECONDS, MIN_POLL_SECONDS, SANDBOX_LABELS } from "../../../shared/settings";
 import { REPO_PATTERN } from "../../../shared/prInput";
 import type {
+  AgentSandboxMode,
   RepositorySettings,
   SettingsChanges,
   SettingsFields,
   SettingsResult,
   SettingsView,
 } from "../../../shared/settings";
+
+const SANDBOX_HELP: Record<AgentSandboxMode, string> = {
+  "read-only": "Read-only filesystem access, no network access.",
+  "workspace-write": "Read the PR checkout and write in the ReviewBuddy runtime.",
+  "danger-full-access": "Unrestricted access to the internet and any file on your computer.",
+};
 
 function Section({
   name,
@@ -251,16 +258,20 @@ function ConfigFields({
         <label>
           Sandbox mode
           <select
+            className="sandbox-select"
             value={current.sandboxMode}
-            onChange={(event) => change("sandboxMode", event.target.value as SettingsFields["sandboxMode"])}
+            aria-describedby="config-sandbox-help"
+            onChange={(event) => change("sandboxMode", event.target.value as AgentSandboxMode)}
           >
-            <option value="read-only">Read-only</option>
-            <option value="workspace-write">Workspace write</option>
-            <option value="danger-full-access">Full access</option>
+            {Object.entries(SANDBOX_LABELS).map(([mode, label]) => (
+              <option key={mode} value={mode}>
+                {label}
+              </option>
+            ))}
           </select>
         </label>
-        {current.sandboxMode === "workspace-write" ? (
-          <label className="config-check">
+        {current.sandboxMode === "workspace-write" && (
+          <label className="config-check sandbox-network">
             <input
               type="checkbox"
               checked={current.networkAccess}
@@ -268,15 +279,12 @@ function ConfigFields({
             />
             Allow shell network access
           </label>
-        ) : (
-          <small className="config-wide">
-            {current.sandboxMode === "read-only"
-              ? "Read-only restricts shell network access."
-              : "Full access leaves shell networking unrestricted by the sandbox."}
-          </small>
         )}
+        <small id="config-sandbox-help" className="config-wide sandbox-help">
+          {SANDBOX_HELP[current.sandboxMode]}
+        </small>
         <small className="config-wide">
-          Model, reasoning, sandbox, and network changes apply after restart.
+          Model, reasoning, and sandbox settings apply on the next agent turn.
         </small>
       </Section>
       <Section name="Tools">

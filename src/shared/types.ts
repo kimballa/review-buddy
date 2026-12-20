@@ -113,7 +113,7 @@ export interface TrackedPr {
 }
 
 /** Who authored a conversation entry. */
-export type MessageRole = "user" | "agent" | "activity" | "system" | "reasoning";
+export type MessageRole = "user" | "agent" | "activity" | "system" | "reasoning" | "tool";
 
 /** State of a trusted additional reviewer request. */
 export type ReviewerRequestStatus = "pending" | "queued" | "running" | "completed" | "retry";
@@ -212,7 +212,7 @@ export interface ConfigView {
 /** Everything the renderer needs to draw the queue. */
 export interface AppSnapshot {
   autoApprove: boolean;
-  permission?: ToolPermission;
+  permissions: ToolPermission[];
   /** All tracked PRs, sorted by section then position. */
   prs: TrackedPr[];
   /** Pending config proposals. */
@@ -258,7 +258,8 @@ export interface Issue extends IssueFields {
 export interface ToolPermission {
   id: number;
   key: string;
-  agent: string;
+  conversationId: string;
+  scope?: "turn";
   tool: string;
   detail: string;
 }

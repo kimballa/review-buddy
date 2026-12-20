@@ -1,6 +1,6 @@
 import { useState, useLayoutEffect, useMemo, useRef } from "react";
 import type { FormEvent, ReactElement } from "react";
-import type { Issue, ToolPermission } from "../../../shared/types";
+import type { Issue } from "../../../shared/types";
 import { resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
 import { issuesMarkdown } from "../issueMarkdown";
 import { CopyButton } from "./CopyButton";
@@ -14,36 +14,6 @@ function useModal() {
     return () => modal.close();
   }, []);
   return ref;
-}
-
-export function PermissionDialog({ request }: { request: ToolPermission }): ReactElement {
-  const ref = useModal();
-  const decide = (allow: boolean) => void window.reviewBuddy.decideTool(request.id, allow);
-  return (
-    <dialog
-      ref={ref}
-      className="dialog permission"
-      aria-label="Tool permission"
-      onCancel={(e) => {
-        e.preventDefault();
-        decide(false);
-      }}
-    >
-      <h2>Allow {request.tool}?</h2>
-      <p>
-        {request.agent} · {request.key}
-      </p>
-      <pre>{request.detail}</pre>
-      <div className="buttons">
-        <button className="btn" onClick={() => decide(false)}>
-          Deny
-        </button>
-        <button className="btn primary" onClick={() => decide(true)}>
-          Allow once
-        </button>
-      </div>
-    </dialog>
-  );
 }
 
 function NewIssue({ prKey, close }: { prKey: string; close: () => void }): ReactElement {

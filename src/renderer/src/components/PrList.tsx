@@ -17,6 +17,7 @@ export interface PrListProps {
   selectedKey: string | undefined;
   /** Agent activity keyed by PR. */
   activity: Record<string, AgentActivity>;
+  needsApproval: ReadonlySet<string>;
   /** Whether to show the Done section. */
   showDone: boolean;
   /** Selects a PR. */
@@ -119,6 +120,7 @@ export function PrList(props: PrListProps): ReactElement {
                     pr={pr}
                     selected={pr.key === props.selectedKey}
                     activity={props.activity[pr.key]}
+                    needsApproval={props.needsApproval.has(pr.key)}
                     dragging={pr.key === dragKey}
                     onSelect={() => props.onSelect(pr.key)}
                     onDragStart={(event) => {

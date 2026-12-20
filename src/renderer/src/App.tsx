@@ -15,7 +15,6 @@ import type {
 } from "../../shared/types";
 import { AddPrDialog } from "./components/AddPrDialog";
 import { ConfigDialog } from "./components/ConfigDialog";
-import { PermissionDialog } from "./components/Issues";
 import { ConversationPane } from "./components/ConversationPane";
 import { GhAuthBanner } from "./components/GhAuthBanner";
 import { PaneDivider } from "./components/PaneDivider";
@@ -359,6 +358,7 @@ export function App(): ReactElement {
           sectionSizes={sectionSizes}
           selectedKey={effectiveKey}
           activity={snapshot.activity}
+          needsApproval={new Set(snapshot.permissions.map(({ key }) => key))}
           showDone={showDone}
           onSelect={setSelectedKey}
           onMove={(key, section, index) => void window.reviewBuddy.movePr(key, section, index)}
@@ -381,6 +381,7 @@ export function App(): ReactElement {
             onClose={() => setSelectedKey("")}
             messages={messages}
             activity={snapshot.activity[selected.key]}
+            permissions={snapshot.permissions.filter(({ key }) => key === selected.key)}
             agentName={agentName}
             reducedMotion={reducedMotion}
             draft={drafts[selected.key] ?? ""}
@@ -397,7 +398,6 @@ export function App(): ReactElement {
           />
         )}
       </div>
-      {snapshot.permission && <PermissionDialog key={snapshot.permission.id} request={snapshot.permission} />}
       {[...commentEditors].map(([key, body]) => (
         <PostCommentDialog
           key={key}

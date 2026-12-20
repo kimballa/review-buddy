@@ -8,6 +8,7 @@ import { IPC } from "../shared/api";
 import type { ChangeEvent } from "../shared/api";
 import type { GhAuthProblem } from "../shared/ghAuth";
 import { isGithubHttpsUrl } from "../shared/prInput";
+import { SANDBOX_LABELS } from "../shared/settings";
 import { toSectionId } from "../shared/sections";
 import { toThemePreference } from "../shared/theme";
 import {
@@ -216,10 +217,10 @@ function registerIpc(service: ReviewService): void {
         detail: [
           `GitHub CLI: ${tools.ghPath ? JSON.stringify(tools.ghPath) : "Find gh on PATH"}`,
           `Codex CLI: ${tools.codexPath ? JSON.stringify(tools.codexPath) : "Find codex on PATH"}`,
-          `Sandbox: ${agent.sandboxMode}`,
+          `Sandbox mode: ${SANDBOX_LABELS[agent.sandboxMode]}`,
           `Shell network access: ${network}`,
           "",
-          "These settings take effect after restarting ReviewBuddy.",
+          "Agent permissions apply on the next turn. Tool paths apply after restart.",
         ].join("\n"),
         buttons: ["Cancel", "Save settings"],
         defaultId: 0,
