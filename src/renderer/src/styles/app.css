@@ -1181,12 +1181,6 @@ body.resizing {
   color: var(--accent-3);
 }
 
-.card.bottom-line .recommendation {
-  font-size: 15px;
-  font-weight: 600;
-  margin-bottom: 2px;
-}
-
 :root[data-theme="dark"] .card.questions {
   background: #d881c52a;
   border-color: #e6a0dc43;

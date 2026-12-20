@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactElement } from "react";
 import ReactMarkdown from "react-markdown";
+import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
 import { SECTION_TITLES, reviewerConversationId } from "../../../shared/types";
 import type { AgentActivity, ConversationMessage, TrackedPr } from "../../../shared/types";
@@ -98,7 +99,7 @@ function MessageView({
               ...
             </span>
           ) : (
-            <Markdown source={message.body} fileIndex={fileIndex} />
+            <Markdown source={displayReclassification(message.body)} fileIndex={fileIndex} />
           )}
           {message.template && (
             <Tooltip content={expanded ? "Hide prompt" : "Show prompt"}>

@@ -23,6 +23,8 @@ Rules:
 - It may change from one turn to the next. A follow-up that answers your open questions can move
   `quickGlance` to `approve`; a risky new push can move it up. Say what moved it, in `reason`, and
   start `reason` with "Was <previous>:" when the recommendation changed since your last reply.
+  Use the display name for the prior recommendation (Approve, Quick glance, Needs review, or Reject).
+  Use display names in the rest of the explanation and in the reply.
 - Describe the latest push or comment above the panel, in the body. The panel is only about the PR
   overall, so never phrase it as "this patch looks fine" unless the whole PR does.
 - `reason` is one or two sentences naming what still needs the reviewer, or why nothing does.

@@ -657,7 +657,7 @@ describe("ReviewService", () => {
     expect(
       store
         .listMessages("o/r#7")
-        .some((message) => message.body.startsWith("Reclassified → **Needs review**")),
+        .some((message) => message.body.startsWith("Reclassified: Untriaged → **Needs review**")),
     ).toBe(true);
     expect(await service.addPr("7")).toMatchObject({ ok: false });
   });
@@ -686,6 +686,9 @@ describe("ReviewService", () => {
     });
     const bodies: string[] = store.listMessages("o/r#7").map((message) => message.body);
     expect(bodies).toContain("1 of your threads resolved");
+    expect(
+      bodies.find((body) => body.startsWith("Reclassified: Needs review → **Quick glance** at ")),
+    ).toContain(". small corrections implement your feedback; one thread needs a check.");
   });
 
   it("posts a confirmed comment with gh and records it, and refuses empty or failed ones", async () => {

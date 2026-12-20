@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { parseClassification, parseDirectives, parseQuestions } from "../src/shared/directives";
+import {
+  classificationReason,
+  displayReclassification,
+  parseClassification,
+  parseDirectives,
+  parseQuestions,
+} from "../src/shared/directives";
 
 describe("parseQuestions", () => {
   it("keeps trimmed string questions in order", () => {
@@ -58,4 +64,19 @@ describe("parseClassification recommendation", () => {
     });
     expect(parseClassification(`{${base}}`)?.recommendation).toBeUndefined();
   });
+});
+
+it("uses display names for the prior classification in saved recommendations and activity", () => {
+  const reason = "Was needsReview: The remaining fix belongs in quickGlance.";
+  expect(classificationReason(reason)).toEqual({
+    previous: "Needs review",
+    detail: "The remaining fix belongs in Quick glance.",
+  });
+  expect(
+    displayReclassification(
+      `Reclassified → **Quick glance** at 6:15 PM; latest update by kimballa. ${reason}`,
+    ),
+  ).toBe(
+    "Reclassified: Needs review → **Quick glance** at 6:15 PM; latest update by kimballa. The remaining fix belongs in Quick glance.",
+  );
 });

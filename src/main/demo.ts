@@ -98,7 +98,7 @@ const DEMO_PRS: DemoPr[] = [
       },
       {
         role: "activity",
-        body: "Reclassified → **Needs review**; latest update by mira. Adds a DB column and a new REST action.",
+        body: "Reclassified: Untriaged → **Needs review**; latest update by mira. Adds a DB column and a new REST action.",
       },
       {
         role: "user",
