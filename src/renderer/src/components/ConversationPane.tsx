@@ -8,7 +8,7 @@ import { isPolledSection } from "../../../shared/sections";
 import { SECTION_TITLES, reviewerConversationId } from "../../../shared/types";
 import type { AgentActivity, ConversationMessage, TrackedPr } from "../../../shared/types";
 import { ciIndicator } from "../../../shared/ciStatus";
-import type { PrFileIndex } from "../../../shared/codeRefs";
+import { resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
 import { issueDiscussion, parseIssueDiscussion, type DiscussedIssue } from "../../../shared/issueDiscussion";
 import { composerKeyAction } from "../../../shared/composerKeys";
 import type { ComposerKeyAction } from "../../../shared/composerKeys";
@@ -159,13 +159,33 @@ function DiscussedIssueCard({
 }): ReactElement {
   const { id, code, file, line, endLine, body } = issue;
   const location = (file ?? "") + (line ? ":" + line + (endLine ? "-" + endLine : "") : "");
+  const link =
+    file && fileIndex && resolveCodeRef({ path: file, line, endLine, text: location, index: 0 }, fileIndex);
   return (
     <details className="issue-card issue-discussion">
       <summary>
         <strong>Issue {code || "#" + id}</strong>
-        {file && <span className="issue-location">{location}</span>}
+        {file && (
+          <span className="issue-location">
+            {link ? (
+              <a
+                className="pr-link"
+                href={link.url}
+                aria-label={link.label}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void window.reviewBuddy.openExternal(link.url);
+                }}
+              >
+                {location}
+              </a>
+            ) : (
+              location
+            )}
+          </span>
+        )}
       </summary>
-      <Markdown source={body} fileIndex={fileIndex} />
+      <Markdown source={body} fileIndex={fileIndex} renderDirectives={false} />
     </details>
   );
 }

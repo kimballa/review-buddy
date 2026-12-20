@@ -412,7 +412,13 @@ void app.whenReady().then(async () => {
   if (captureDir) {
     mainWindow.webContents.once("did-finish-load", () => {
       const capture = process.env.REVIEWBUDDY_DEMO_GH_AUTH ? captureAuthBanner : captureScreenshots;
-      void capture(mainWindow as BrowserWindow, captureDir).finally(() => app.quit());
+      void capture(mainWindow as BrowserWindow, captureDir).then(
+        () => app.quit(),
+        (error: unknown) => {
+          log.error("app", "screenshot capture failed", error);
+          app.exit(1);
+        },
+      );
     });
   }
   app.on("activate", () => {

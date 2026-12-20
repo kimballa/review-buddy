@@ -5,6 +5,7 @@ import { rollUpCi } from "../shared/ciStatus";
 import type { CheckContext } from "../shared/ciStatus";
 import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
 import type { CiResult, MessageRole, PrRef, PrState, SectionId } from "../shared/types";
+import { issueDiscussion } from "../shared/issueDiscussion";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
 import type { Store } from "./store";
 
@@ -365,8 +366,11 @@ export async function seedDemo(store: Store): Promise<void> {
   }
   const key = "kimballa/review-buddy#1412";
   const reviewer = "Migration Reviewer";
-  store.createIssue(key, reviewer, {
+  const issue = store.createIssue(key, reviewer, {
     body: "The backfill runs in a single transaction. How many rows will it lock, and can we batch the updates?",
+    file: "db/migrations/0412_order_status.sql",
+    line: 3,
+    endLine: 6,
     priority: "P1",
     code: "C-3",
     status: "open",
@@ -384,6 +388,7 @@ export async function seedDemo(store: Store): Promise<void> {
     "agent",
     "Migration review confirms the backfill risk. Ask for row counts before approving.",
   );
+  store.addMessage(key, "user", issueDiscussion(issue, "Can we get row counts before approving?"));
   store.addProposal(
     "kimballa/review-buddy#1412",
     "personal_code_paths",
