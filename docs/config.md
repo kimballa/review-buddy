@@ -2,6 +2,8 @@
 
 Preferences live in `$XDG_CONFIG_HOME/ReviewBuddy/config.toml` (default
 `~/.config/ReviewBuddy/config.toml`), created with comments on first launch.
+Use **Settings → Edit config** to change preferences in the app, or edit the file directly and
+restart ReviewBuddy. Saving preferences in the app regenerates the TOML comments.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -9,6 +11,8 @@ Preferences live in `$XDG_CONFIG_HOME/ReviewBuddy/config.toml` (default
 | `reasoning` | `""` | Main reasoning effort (blank uses your Codex default) |
 | `default_repo` | `""` | `owner/name` used for bare PR numbers |
 | `theme` | `"system"` | `system`, `light`, or `dark` (also set from the top bar) |
+| `cursor` | `"bar"` | Chat composer cursor shape (`bar`, `block`, or `underscore`) |
+| `show_done` | `true` | Show the Done section in the review queue (also set from the top bar) |
 | `poll_interval_seconds` | `90` | Seconds between polls of each PR in an active section (15 to 86,400 seconds, up to 24 hours) |
 | `reviewer_login` | `""` | Login whose review threads are counted; empty uses the `gh` account |
 | `prefers_reduced_motion` | unset | `true` turns animations off; `false` keeps them even if your OS asks to reduce motion; unset follows the OS |
@@ -18,22 +22,24 @@ Preferences live in `$XDG_CONFIG_HOME/ReviewBuddy/config.toml` (default
 | `[window] maximized` | `false` | Whether the window was last left maximized |
 | `[agent] kind` | `"codex"` | `codex` or `fake` |
 | `[agent] sandbox_mode` | `"read-only"` | Codex sandbox: `read-only`, `workspace-write`, or `danger-full-access` |
-| `[agent] network_access` | `false` | Opt-in network for agent commands such as `gh` (needs `workspace-write`) |
+| `[agent] network_access` | `false` | Enables shell networking in `workspace-write` mode. The `read-only` sandbox restricts networking and `danger-full-access` leaves it unrestricted |
 | `[agent] github_token` | `""` | If set, passed to Codex as `GH_TOKEN`; use a read-only fine-grained token |
 | `[tools] gh_path` | `""` | Full path to `gh`, e.g. `/opt/homebrew/bin/gh`; empty finds it on your login shell's `PATH` |
 | `[tools] codex_path` | `""` | Full path to `codex`; empty finds it on your login shell's `PATH` |
 
 Set the `[tools]` paths only if ReviewBuddy cannot find `gh` or `codex`, or you want a specific one.
-`~/` is expanded. Run `which gh` or `which codex` in a terminal to find the path, and restart
-ReviewBuddy after changing them. An invalid path shows up in the GitHub banner (for `gh_path`) or
-as a failed agent turn (for `codex_path`).
+Use an absolute path or a path starting with `~/`. Run `which gh` or `which codex` in a terminal to
+find the path. An invalid path shows up in the GitHub banner (for `gh_path`) or as a failed agent
+turn (for `codex_path`). Restart ReviewBuddy after changing tool paths, the agent kind, model,
+reasoning, sandbox, network access, or GitHub token.
 
 ## Repository settings
 
 Set paths you own or care about under the corresponding repository. ReviewBuddy uses them in that
 repository's triage prompts. Approved path proposals update the repository that originated the
 proposal. Set `working_directory` to a local checkout the agent can inspect when it checks for
-existing implementations.
+existing implementations. Codex starts in ReviewBuddy's runtime directory and uses this path to
+find the checkout.
 
 ```toml
 [repos."owner/repo"]
@@ -46,8 +52,9 @@ Older top-level paths carry over to `default_repo` when that repository has no p
 
 ## Review agents
 
-Use **Settings → Review agents** or add tables like these to the config file. Restart after
-manual edits. A repository entry replaces the global reviewer of the same name for that repo.
+Use **Settings → Review agents** or add tables like these to the config file. Each reviewer needs
+a `name`, `trigger`, and `instruction`. A repository entry replaces the global reviewer of the
+same name for that repo.
 
 ```toml
 [[review_agents]]
@@ -69,8 +76,9 @@ those settings independently when its own field is blank or omitted. Older `[age
 
 Set `reviewer_soft_limit` and `reviewer_hard_limit` under `[agent]`. The soft limit (default 3)
 controls automatic first-look launches and how many chat launches Auto permits before asking.
-The hard limit (default 8) caps launches per turn. Click **Start reviewers** on the card or reply
-**Start reviewers** to approve additional reviewers.
+The hard limit (default 8) caps launches per turn. Use nonnegative whole numbers with the soft
+limit at or below the hard limit. A hard limit of `0` disables specialist launches. Click
+**Start reviewers** on the card or reply **Start reviewers** to approve additional reviewers.
 
 The main agent sees names and triggers. Selected specialists receive their own instruction
 and PR context in separate Codex threads. Only the main conversation accepts your messages.
