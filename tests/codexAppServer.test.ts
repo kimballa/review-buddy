@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -6,10 +6,157 @@ import { CodexAgent } from "../src/main/agents/codexAgent";
 import type { NativeReviewerEvent } from "../src/main/agents/agent";
 import { parseConfig } from "../src/main/config";
 
+it.each(["recreate", "start", "metadata", "neither"] as const)(
+  "recovers after deleting the project (failure at %s)",
+  async (failsAt) => {
+    const cwd = mkdtempSync(join(tmpdir(), "rb-app-server-"));
+    writeFileSync(
+      join(cwd, "app-server"),
+      `
+    const { createInterface } = require("node:readline");
+    const assert = require("node:assert/strict");
+    const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+    const failsAt = ${JSON.stringify(failsAt)};
+    const laterProjects = failsAt === "neither" || failsAt === "metadata"
+      ? ["second", "second"]
+      : [...(failsAt === "start" ? ["second"] : []), undefined, "third"];
+    const expectedProjects = ["first", "first", "first", ...laterProjects];
+    let starts = 0;
+    let replacementAttempts = 0;
+    let deleted = false;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialize") send({ id, result: {} });
+      if (method === "project/create") {
+        if (!params.metadata) {
+          if (deleted) {
+            send({ id, error: { code: -32603, message: "idempotency key refers to deleted project: " + params.idempotencyKey } });
+          } else {
+            send({ id, result: { project: { id: "first" } } });
+          }
+          return;
+        }
+        replacementAttempts++;
+        assert.equal(params.metadata.reviewBuddy, "com.kimballa.reviewbuddy.agents:" + ${JSON.stringify(cwd)});
+        if (replacementAttempts === 1 && failsAt === "recreate") {
+          send({ id, error: { code: -32603, message: "could not recreate project" } });
+          return;
+        }
+        send({ id, result: { project: { id: replacementAttempts === 1 ? "second" : "third" } } });
+      }
+      if (method === "project/list") send({ id, result: { data: [] } });
+      if (method === "project/read") {
+        send({ id, result: { project: { roots: [{ path: ${JSON.stringify(cwd)} }] } } });
+      }
+      if (method === "thread/start") {
+        assert.equal(params.projectId, expectedProjects[starts++]);
+        assert.equal(params.cwd, ${JSON.stringify(cwd)});
+        assert.equal(params.sandbox, "read-only");
+        if (starts === 2) {
+          send({ id, error: { code: -32600, message: "invalid model" } });
+          return;
+        }
+        if (starts === 3 || (params.projectId === "second" && failsAt === "start")) {
+          deleted = true;
+          send({ id, error: { code: -32600, message: "project not found: " + params.projectId } });
+          return;
+        }
+        if (starts === 4 && failsAt === "metadata") {
+          send({ id, error: { code: -32603, message: "could not set client metadata" } });
+          return;
+        }
+        send({ id, result: { thread: { id: "thread-" + starts } } });
+      }
+      if (method === "turn/start") {
+        const turn = { id: "turn", status: "completed" };
+        send({ id, result: { turn } });
+        send({ method: "turn/completed", params: { threadId: params.threadId, turn } });
+      }
+    });
+  `,
+    );
+    const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+    const conversation = { prKey: "o/r#7", threadId: "", history: [] };
+    try {
+      await expect(agent.runTurn(conversation, "Review")).resolves.toMatchObject({ threadId: "thread-1" });
+      await expect(agent.runTurn(conversation, "Review")).rejects.toThrow("invalid model");
+      const recoveredStart = failsAt === "start" ? 5 : 4;
+      const recovered = agent.runTurn(conversation, "Review");
+      if (failsAt === "metadata") {
+        await expect(recovered).rejects.toThrow("could not set client metadata");
+      } else {
+        await expect(recovered).resolves.toMatchObject({ threadId: "thread-" + recoveredStart });
+      }
+      await expect(agent.runTurn({ ...conversation, prKey: "o/r#8" }, "Review")).resolves.toMatchObject({
+        threadId: "thread-" + (recoveredStart + 1),
+      });
+    } finally {
+      agent.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+it("keeps both runtime roots when two App Server processes share a project", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rb-project-roots-"));
+  const packagedRuntime = join(dir, "data", "runtime");
+  const checkouts = [join(dir, "first"), join(dir, "second")];
+  const rootsFile = join(dir, "roots.json");
+  writeFileSync(rootsFile, JSON.stringify([{ path: packagedRuntime }]));
+  const agents = checkouts.map((cwd) => {
+    mkdirSync(cwd);
+    writeFileSync(
+      join(cwd, "app-server"),
+      `
+      const { createInterface } = require("node:readline");
+      const { readFileSync, writeFileSync } = require("node:fs");
+      const rootsFile = ${JSON.stringify(rootsFile)};
+      const respond = (id, result) => process.stdout.write(JSON.stringify({ id, result }) + "\\n");
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method, params } = JSON.parse(line);
+        if (method === "initialize") respond(id, {});
+        if (method === "project/create") respond(id, { project: { id: "shared" } });
+        if (method === "project/read") {
+          respond(id, { project: { roots: JSON.parse(readFileSync(rootsFile, "utf8")) } });
+        }
+        if (method === "project/update") {
+          setTimeout(() => {
+            writeFileSync(rootsFile, JSON.stringify(params.roots));
+            respond(id, {});
+          }, 75);
+        }
+        if (method === "thread/start") respond(id, { thread: { id: params.projectId } });
+        if (method === "turn/start") {
+          const turn = { id: "turn", status: "completed" };
+          respond(id, { turn });
+          process.stdout.write(JSON.stringify({
+            method: "turn/completed", params: { threadId: params.threadId, turn }
+          }) + "\\n");
+        }
+      });
+    `,
+    );
+    return new CodexAgent(parseConfig("").agent, cwd, process.execPath, packagedRuntime);
+  });
+  try {
+    const replies = await Promise.all(
+      agents.map((agent) => agent.runTurn({ prKey: "o/r#7", threadId: "", history: [] }, "Review")),
+    );
+    expect(replies.map(({ threadId }) => threadId)).toEqual(["shared", "shared"]);
+    expect(JSON.parse(readFileSync(rootsFile, "utf8"))).toEqual(
+      expect.arrayContaining([packagedRuntime, ...checkouts].map((path) => ({ path }))),
+    );
+  } finally {
+    agents.forEach((agent) => agent.close());
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as const)(
   "observes native child activity announced by %s",
   async (announcement) => {
     const cwd = mkdtempSync(join(tmpdir(), "rb-app-server-"));
+    const packagedRuntime = join(cwd, "data", "runtime");
     writeFileSync(
       join(cwd, "app-server"),
       `
@@ -22,7 +169,23 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
     createInterface({ input: process.stdin }).on("line", (line) => {
       const { id, method, params } = JSON.parse(line);
       if (method === "initialize") send({ id, result: {} });
+      if (method === "project/create") {
+        assert.equal(params.name, "ReviewBuddy-agents");
+        assert.deepEqual(params.roots, [{ path: ${JSON.stringify(packagedRuntime)} }]);
+        send({ id, result: { project: { id: "rb-project" } } });
+      }
+      if (method === "project/read") {
+        assert.equal(params.projectId, "rb-project");
+        send({ id, result: { project: { roots: [{ path: ${JSON.stringify(packagedRuntime)} }] } } });
+      }
+      if (method === "project/update") {
+        assert.equal(params.projectId, "rb-project");
+        assert.deepEqual(params.roots, [{ path: ${JSON.stringify(packagedRuntime)} }, { path: ${JSON.stringify(cwd)} }]);
+        send({ id, result: {} });
+      }
       if (method === "thread/start") {
+        assert.equal(params.projectId, "rb-project");
+        assert.equal(params.cwd, ${JSON.stringify(cwd)});
         assert.equal(params.sandbox, "read-only");
         assert.equal(params.approvalPolicy, "never");
         assert.equal(params.model, "fake-model");
@@ -98,7 +261,12 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
     });
   `,
     );
-    const agent = new CodexAgent(parseConfig('model = "fake-model"').agent, cwd, process.execPath);
+    const agent = new CodexAgent(
+      parseConfig('model = "fake-model"').agent,
+      cwd,
+      process.execPath,
+      packagedRuntime,
+    );
     try {
       const events: NativeReviewerEvent[] = [];
       const summaries: string[] = [];

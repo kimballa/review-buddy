@@ -49,7 +49,11 @@ describe("resolveCodexPath", () => {
     });
   });
 
-  it("leaves the choice to the SDK when codex is nowhere", () => {
-    expect(resolveCodexPath("", join(dir, "bin"), dir)).toEqual({ ok: true, path: undefined, source: "sdk" });
+  it.skipIf(process.platform === "win32")("uses the npm launcher when codex is absent from PATH", () => {
+    expect(resolveCodexPath("", join(dir, "bin"), dir)).toEqual({
+      ok: true,
+      path: expect.stringContaining("/@openai/codex/bin/codex.js"),
+      source: "bundled",
+    });
   });
 });

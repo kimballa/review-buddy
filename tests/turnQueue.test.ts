@@ -68,6 +68,22 @@ describe("TurnQueue", () => {
     await Promise.all([queue.whenIdle("a"), queue.whenIdle("b")]);
   });
 
+  it("runs a pending follow-up before approved specialists", async () => {
+    const runner = controlledRunner();
+    const queue = new TurnQueue(runner.run);
+    queue.submitMessage("pr", { id: 1, body: "question" });
+    queue.requestReviewers("pr", 2);
+    queue.requestFollowUp("pr", "new head");
+    runner.release();
+    await flush();
+    expect(runner.jobs.at(-1)).toEqual({ kind: "followUp", activity: ["new head"] });
+    runner.release();
+    await flush();
+    expect(runner.jobs.at(-1)).toEqual({ kind: "reviewers", requestId: 2 });
+    runner.release();
+    await queue.whenIdle("pr");
+  });
+
   it("keeps draining after a failed turn", async () => {
     const jobs: TurnJob[] = [];
     const queue: TurnQueue = new TurnQueue(async (_key, job) => {

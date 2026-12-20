@@ -1,8 +1,14 @@
 // One local Codex App Server connection shared by ReviewBuddy's Codex turns.
 import { spawn } from "node:child_process";
 import type { ChildProcessByStdio } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import type { Readable, Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+import { errorText, log } from "../log";
 import type { AgentReply, NativeReviewerEvent } from "./agent";
 
 type RecordValue = Record<string, unknown>;
@@ -28,6 +34,24 @@ function fields(value: unknown): RecordValue {
   return value && typeof value === "object" ? (value as RecordValue) : {};
 }
 
+class AppServerError extends Error {
+  constructor(
+    message: string,
+    readonly code: unknown,
+  ) {
+    super(message);
+  }
+}
+
+function isMissingProject(error: unknown, projectId: string): boolean {
+  // Codex checks for the project before creating the thread, so this rejection is safe to retry.
+  return (
+    error instanceof AppServerError &&
+    error.code === -32600 &&
+    error.message === `project not found: ${projectId}`
+  );
+}
+
 const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
   pendingInit: "Running",
   started: "Running",
@@ -42,13 +66,20 @@ const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
 export class CodexAppServer {
   private readonly child: ChildProcessByStdio<Writable, Readable, null>;
   private readonly ready: Promise<unknown>;
+  private projectId: Promise<string | undefined> | undefined;
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: Reject }>();
   private readonly turns = new Map<string, Turn>();
   private readonly routes = new Map<string, Route>();
   private nextId = 0;
   closed = false;
 
-  constructor(path: string, cwd: string, networkAccess: boolean, githubToken: string) {
+  constructor(
+    path: string,
+    private readonly cwd: string,
+    networkAccess: boolean,
+    githubToken: string,
+    private readonly packagedRuntime: string,
+  ) {
     const env = githubToken ? { ...process.env, GH_TOKEN: githubToken } : process.env;
     this.child = spawn(
       path,
@@ -101,10 +132,12 @@ export class CodexAppServer {
     onReasoning?: Turn["onReasoning"],
   ): Promise<AgentReply> {
     await this.ready;
+    // Start directly in the existing runtime directory, including for read-only turns.
+    const params = { ...options, cwd: this.cwd };
     const result = fields(
       await (threadId
-        ? this.request("thread/resume", { ...options, threadId, excludeTurns: true })
-        : this.request("thread/start", options)),
+        ? this.request("thread/resume", { ...params, threadId, excludeTurns: true })
+        : this.startThread(params)),
     );
     const id = fields(result.thread).id;
     if (typeof id !== "string") throw new Error("Codex App Server did not return a thread ID.");
@@ -141,6 +174,107 @@ export class CodexAppServer {
     } finally {
       this.turns.delete(id);
     }
+  }
+
+  private async startThread(params: RecordValue): Promise<unknown> {
+    const registration = this.reviewBuddyProject();
+    const projectId = await registration;
+    try {
+      return await this.request("thread/start", { ...params, projectId });
+    } catch (error: unknown) {
+      if (!projectId || !isMissingProject(error, projectId)) throw error;
+    }
+    if (this.projectId === registration) this.projectId = undefined;
+    const replacement = this.reviewBuddyProject(projectId);
+    const replacementId = await replacement;
+    if (replacementId) {
+      try {
+        return await this.request("thread/start", { ...params, projectId: replacementId });
+      } catch (error: unknown) {
+        if (!isMissingProject(error, replacementId)) throw error;
+        if (this.projectId === replacement) this.projectId = undefined;
+      }
+    }
+    return this.request("thread/start", params);
+  }
+
+  private reviewBuddyProject(replacing?: string): Promise<string | undefined> {
+    if (this.projectId) return this.projectId;
+    const registration = this.registerProject(replacing).catch((error: unknown) => {
+      if (this.projectId === registration) this.projectId = undefined;
+      log.warn("agent", `could not register ReviewBuddy-agents: ${errorText(error)}`);
+      return undefined;
+    });
+    this.projectId = registration;
+    return registration;
+  }
+
+  private async registerProject(replacing?: string): Promise<string> {
+    const dataDir = dirname(this.packagedRuntime);
+    await mkdir(dataDir, { recursive: true });
+    // A separate SQLite writer lock serializes root updates across ReviewBuddy processes.
+    // Closing the connection (or exiting the process) releases the lock.
+    const lock = new DatabaseSync(join(dataDir, "codex-project-lock.sqlite"));
+    try {
+      const deadline = Date.now() + 5_000;
+      for (;;) {
+        try {
+          lock.exec("BEGIN IMMEDIATE");
+          break;
+        } catch (error: unknown) {
+          if (fields(error).errcode !== 5 || Date.now() >= deadline) throw error;
+          await delay(50);
+        }
+      }
+      const id = await this.findOrCreateProject(replacing);
+      const current = fields(await this.request("project/read", { projectId: id }));
+      const roots = fields(current.project).roots;
+      if (!Array.isArray(roots)) throw new Error("Codex App Server did not return project roots.");
+      if (!roots.some((root) => fields(root).path === this.cwd)) {
+        await this.request("project/update", { projectId: id, roots: [...roots, { path: this.cwd }] });
+      }
+      return id;
+    } finally {
+      lock.close();
+    }
+  }
+
+  private async findOrCreateProject(replacing?: string): Promise<string> {
+    const key = `com.kimballa.reviewbuddy.agents:${this.packagedRuntime}`;
+    if (!replacing) {
+      try {
+        return await this.createProject(key);
+      } catch (error: unknown) {
+        // Codex retains the original idempotency key after deleting its project.
+        if (!(error instanceof AppServerError) || !error.message.includes(`deleted project: ${key}`))
+          throw error;
+      }
+    }
+    let cursor: string | undefined;
+    do {
+      const page = fields(await this.request("project/list", { cursor }));
+      if (!Array.isArray(page.data)) throw new Error("Codex App Server did not return a project list.");
+      for (const item of page.data) {
+        const project = fields(item);
+        if (fields(project.metadata).reviewBuddy === key && typeof project.id === "string") return project.id;
+      }
+      cursor = typeof page.nextCursor === "string" ? page.nextCursor : undefined;
+    } while (cursor);
+    return this.createProject(`${key}:${replacing ?? randomUUID()}`, key);
+  }
+
+  private async createProject(idempotencyKey: string, owner?: string): Promise<string> {
+    const created = fields(
+      await this.request("project/create", {
+        name: "ReviewBuddy-agents",
+        idempotencyKey,
+        metadata: owner ? { reviewBuddy: owner } : undefined,
+        roots: [{ path: this.packagedRuntime }],
+      }),
+    );
+    const id = fields(created.project).id;
+    if (typeof id !== "string") throw new Error("Codex App Server did not return a project ID.");
+    return id;
   }
 
   private write(message: RecordValue): void {
@@ -194,8 +328,10 @@ export class CodexAppServer {
     if (!request) return;
     this.pending.delete(message.id);
     if (message.error) {
-      const { message: reason } = fields(message.error);
-      request.reject(new Error(typeof reason === "string" ? reason : "Codex App Server request failed."));
+      const { message: reason, code } = fields(message.error);
+      request.reject(
+        new AppServerError(typeof reason === "string" ? reason : "Codex App Server request failed.", code),
+      );
     } else {
       request.resolve(message.result);
     }

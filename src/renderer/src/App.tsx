@@ -44,7 +44,7 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string }> = [
 const BREAK_MESSAGES: readonly string[] = [
   "Go take a break. You’ve earned it.",
   "Go touch grass.",
-  "Actually write some code for once.",
+  "Maybe go write some code instead of just reading it!",
   "Go refill your coffee.",
   "Take a lap. The queue can wait.",
   "Look at something that isn’t a diff.",
@@ -52,11 +52,11 @@ const BREAK_MESSAGES: readonly string[] = [
 
 function EmptyState({
   hasVisibleReviews,
-  hasHiddenReviews,
+  hasAvailableReviews,
   onAdd,
 }: {
   hasVisibleReviews: boolean;
-  hasHiddenReviews: boolean;
+  hasAvailableReviews: boolean;
   onAdd: () => void;
 }): ReactElement {
   const [breakMessage] = useState(() => BREAK_MESSAGES[Math.floor(Math.random() * BREAK_MESSAGES.length)]);
@@ -67,15 +67,16 @@ function EmptyState({
         <div className="empty-state-message">
           {hasVisibleReviews
             ? "Select a review to inspect."
-            : hasHiddenReviews
+            : hasAvailableReviews
               ? "No reviews match these filters. Try clearing a filter."
               : breakMessage}
         </div>
         <div>
+          {hasAvailableReviews && "Or, "}
           <button type="button" className="link-button" aria-haspopup="dialog" onClick={onAdd}>
-            <strong>Add a PR to inspect</strong>
-          </button>{" "}
-          to get started
+            {hasAvailableReviews ? "add a new PR to inspect" : <strong>Add a PR to inspect</strong>}
+          </button>
+          {!hasAvailableReviews && " to get started"}
         </div>
       </div>
     </div>
@@ -346,7 +347,7 @@ export function App(): ReactElement {
         ) : (
           <EmptyState
             hasVisibleReviews={visible.length > 0}
-            hasHiddenReviews={available.length > 0}
+            hasAvailableReviews={available.length > 0}
             onAdd={() => setAdding(true)}
           />
         )}

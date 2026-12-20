@@ -1,8 +1,9 @@
 // Validates the optional `[tools]` binary paths (gh, codex) from the config file.
 
 import { accessSync, constants, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 
 /** Outcome of checking a configured tool path. */
 export type ToolPathCheck =
@@ -68,10 +69,9 @@ export function findOnPath(name: string, pathEnv: string = process.env.PATH ?? "
 export type CodexResolution =
   | {
       ok: true;
-      /** Executable passed to the SDK as `codexPathOverride`. */
+      /** Executable used to launch Codex App Server. */
       path: string;
-      /** `config` when `[tools] codex_path` names it; `path` when found on PATH. */
-      source: "config" | "path";
+      source: "config" | "path" | "bundled";
     }
   | {
       ok: true;
@@ -86,8 +86,8 @@ export type CodexResolution =
     };
 
 /**
- * Chooses the Codex CLI for the agent: `[tools] codex_path` if set, else `codex` on PATH, else the
- * SDK's own default.
+ * Chooses the Codex CLI for the agent: `[tools] codex_path`, `codex` on PATH, or the npm launcher
+ * installed with the SDK in a source checkout.
  *
  * @param configured `[tools] codex_path`; empty means "find it".
  * @param pathEnv PATH value to search (the login-shell PATH once it is applied).
@@ -103,7 +103,22 @@ export function resolveCodexPath(
   if (!check.ok) return check;
   if (check.path) return { ok: true, path: check.path, source: "config" };
   const found: string | undefined = findOnPath("codex", pathEnv);
-  return found ? { ok: true, path: found, source: "path" } : { ok: true, path: undefined, source: "sdk" };
+  if (found) return { ok: true, path: found, source: "path" };
+  const bundled = bundledCodexPath();
+  return bundled
+    ? { ok: true, path: bundled, source: "bundled" }
+    : { ok: true, path: undefined, source: "sdk" };
+}
+
+function bundledCodexPath(): string | undefined {
+  if (process.platform === "win32") return undefined;
+  try {
+    const manifest = createRequire(import.meta.url).resolve("@openai/codex/package.json");
+    const launcher = join(dirname(manifest), "bin", "codex.js");
+    return isExecutableFile(launcher) ? launcher : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Turn error shown when no Codex CLI can be found. */

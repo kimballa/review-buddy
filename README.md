@@ -125,16 +125,19 @@ To let the agent query GitHub itself, opt in with `sandbox_mode = "workspace-wri
 agent's `gh` calls use that token instead of your own login. Point `working_directory` at a
 dedicated checkout used only by ReviewBuddy, not your everyday working tree.
 
-ReviewBuddy starts App Server on the first turn. Development installs without Codex on PATH can
-fall back to the SDK. Failed turns show a warning in the PR conversation. Set `kind = "fake"` to
-use canned replies.
+ReviewBuddy starts App Server on the first turn. Development installs can use the npm Codex CLI
+when Codex is absent from PATH. Failed turns show a warning in the PR conversation.
+Set `kind = "fake"` to use canned replies.
 
 ## Customizing reviews
 
 Filter by **mine** to see PRs you authored. Click the ellipsis on a handoff to see the template
 used for that turn. Open **Settings → Prompts directory** to edit prompts. ReviewBuddy restores
 missing files on startup and keeps your changes. Codex runs in the [runtime](runtime/.agents/skills/)
-directory so it can discover the bundled skills alongside your personal skills.
+directory so it can discover the bundled skills alongside your personal skills. The
+**ReviewBuddy-agents** Codex project groups conversations from the source checkout and the
+packaged app, which uses `$XDG_DATA_HOME/ReviewBuddy/runtime`. Read-only conversations start
+directly in their runtime directory without creating a Git worktree.
 
 Use **Settings → Review agents** to add specialist reviewers. After the first look, ReviewBuddy
 chooses reviewers by trigger and incorporates their findings. Click a reviewer’s name or use the

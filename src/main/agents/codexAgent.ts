@@ -36,8 +36,14 @@ export class CodexAgent implements ReviewAgent {
    * @param codexPath `[tools] codex_path` from the config: the Codex CLI to run, or empty to find
    *   `codex` on PATH. An invalid path, or no Codex CLI at all, makes each turn fail with an error
    *   saying how to fix it.
+   * @param packagedRuntime Directory the packaged app uses, including when running from source.
    */
-  constructor(config: AgentConfig, runtimeDirectory: string, codexPath: string = "") {
+  constructor(
+    config: AgentConfig,
+    runtimeDirectory: string,
+    codexPath: string = "",
+    private readonly packagedRuntime: string = runtimeDirectory,
+  ) {
     this.config = config;
     this.runtimeDirectory = runtimeDirectory;
     this.codexPath = codexPath;
@@ -124,12 +130,12 @@ export class CodexAgent implements ReviewAgent {
           this.runtimeDirectory,
           this.config.networkAccess,
           this.config.githubToken,
+          this.packagedRuntime,
         );
       }
       const model = conversation.model || this.config.model;
       const effort = conversation.reasoning || this.config.reasoningEffort;
       const options = {
-        cwd: this.runtimeDirectory,
         sandbox: this.config.sandboxMode,
         approvalPolicy: "never",
         model: model || undefined,

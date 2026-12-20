@@ -49,6 +49,15 @@ it("inherits each model setting independently without changing later main turns"
   expect(startThread).toHaveBeenNthCalledWith(4, expect.not.objectContaining({ model: expect.any(String) }));
   expect(startThread).toHaveBeenNthCalledWith(
     4,
+    expect.objectContaining({
+      workingDirectory: "runtime",
+      sandboxMode: "read-only",
+      approvalPolicy: "never",
+      skipGitRepoCheck: true,
+    }),
+  );
+  expect(startThread).toHaveBeenNthCalledWith(
+    4,
     expect.not.objectContaining({ modelReasoningEffort: expect.any(String) }),
   );
 });
