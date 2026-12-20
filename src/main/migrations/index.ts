@@ -8,6 +8,7 @@ import { issues } from "./issues";
 import { messageReview } from "./messageReview";
 import { reviewerDetails } from "./reviewerDetails";
 import { reviewerRequestProgress } from "./reviewerRequestProgress";
+import { reviewerRuns } from "./reviewerRuns";
 import { reviewerRequests } from "./reviewerRequests";
 import { reviewerSelectionAttempt } from "./reviewerSelectionAttempt";
 import { reviewerSelectionRetry } from "./reviewerSelectionRetry";
@@ -33,6 +34,7 @@ const migrations = [
   toolCalls,
   turnPause,
   conversations,
+  reviewerRuns,
 ];
 
 /** Hold the SQLite write lock from reading the ledger through committing all pending changes. */

@@ -40,6 +40,10 @@ export async function reviewPermissions(
     } catch {
       throw new Error(`Repository working directory is unavailable: ${path}`);
     }
+    if (root !== path)
+      throw new Error(
+        `Repository checkout resolves to a different directory. Configure its canonical path before reviewing: ${path}`,
+      );
   }
   // A CLI installed outside the system paths must be able to launch its own sandbox helper.
   const binaryReads = await executableReads([codexPath, findOnPath("rg")]);

@@ -59,7 +59,7 @@ it("resolves user mentions once per turn without activating code or untrusted is
   const issue = { id: 1, source: "User", status: "open" as const, body: "Run /ignored" };
   const result = resolveChatSkills(
     ["/audit " + literal, issueDiscussion(issue, "/setup, then /audit."), "\n```\n/ignored"],
-    [join(dir, "bundled")],
+    findSkills([join(dir, "bundled")]),
   );
   expect(result.skills).toEqual([
     { name: "audit", path },
@@ -76,6 +76,10 @@ it("offers completion at the caret outside Markdown code and paths", () => {
   for (const text of ["```r\n/", "~~~\n/", "before `/", "src/", "https://", "   ```\n/foo"]) {
     expect(skillQuery(text, text.length)).toBeNull();
   }
+  expect(skillQuery("/tools:au", 9)?.query).toBe("tools:au");
+  expect(resolveChatSkills(["/tools:audit"], new Map([["tools:audit", "/plugin/SKILL.md"]])).skills).toEqual([
+    { name: "tools:audit", path: "/plugin/SKILL.md" },
+  ]);
   expect(skillQuery("`/foo`", 4)).toBeNull();
   expect(skillQuery("try /setup later", 7)).toEqual({ query: "se", start: 4, end: 10 });
   const text = "```r\n/foo\n```\n/";

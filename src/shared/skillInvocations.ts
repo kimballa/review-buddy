@@ -33,10 +33,10 @@ export interface SkillQuery {
 }
 
 export function skillQuery(text: string, caret: number): SkillQuery | null {
-  const match = /(?<![\w/$.\\-])\/([\w-]*)$/.exec(text.slice(0, caret));
+  const match = /(?<![\w/$.\\-])\/([\w:-]*)$/.exec(text.slice(0, caret));
   if (!match) return null;
   const start = match.index;
-  const end = caret + (text.slice(caret).match(/^[\w-]+/)?.[0].length ?? 0);
+  const end = caret + (text.slice(caret).match(/^[\w:-]+/)?.[0].length ?? 0);
   if (text[end] === "/") return null;
   const range = prose(text).find((range) => range.start <= start && end <= range.end);
   // Markdown treats an unfinished code span as prose until its closing ticks are typed.

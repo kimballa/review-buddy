@@ -13,6 +13,7 @@ export class ReviewWave {
   readonly names = new Set<string>();
   readonly pending = new Set<Promise<unknown>>();
   readonly reviewers = new Map<string, { id: number; controller: AbortController }>();
+  noTip = false;
   parentRunning = false;
   recovering = false;
   chatDelivery?: ChatDelivery;

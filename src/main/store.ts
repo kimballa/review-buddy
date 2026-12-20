@@ -79,7 +79,12 @@ const COLUMN_FOR_FIELD: Readonly<Record<keyof PrUpdate, string>> = {
 type Row = Record<string, SQLInputValue>;
 
 // A dispatch without a result may have reached Codex. Restore only pending messages at startup.
-const CHAT_DELIVERY: Record<ChatDelivery, number> = { accepted: 0, pending: 1, dispatching: 2 };
+const CHAT_DELIVERY: Record<ChatDelivery | "unsent", number> = {
+  accepted: 0,
+  pending: 1,
+  dispatching: 2,
+  unsent: 3,
+};
 
 interface AutomaticReviewPlan {
   reviewers: Reviewer[];
@@ -346,7 +351,7 @@ export class Store {
         )
         .run(key);
       this.db.prepare("DELETE FROM pending_chat_reviews WHERE pr_key=?").run(key);
-      this.db.prepare("UPDATE messages SET chat_pending=0 WHERE pr_key=? AND chat_pending<>0").run(key);
+      this.db.prepare("UPDATE messages SET chat_pending=0 WHERE pr_key=? AND chat_pending IN (1,2)").run(key);
     });
     this.pendingToolCalls.delete(key);
   }
@@ -555,7 +560,7 @@ export class Store {
       .map(({ pr_key, id, body }) => ({ prKey: String(pr_key), id: Number(id), body: String(body) }));
   }
 
-  setChatDelivery(key: string, ids: number[], delivery: ChatDelivery): void {
+  setChatDelivery(key: string, ids: number[], delivery: ChatDelivery | "unsent"): void {
     this.transaction(() => {
       const update = this.db.prepare("UPDATE messages SET chat_pending=? WHERE pr_key=? AND id=?");
       for (const id of ids) update.run(CHAT_DELIVERY[delivery], key, id);
@@ -581,15 +586,21 @@ export class Store {
       reviewerRequest,
       reviewerRequestId,
       reviewerDiff,
+      reviewHead,
+      reviewStatus,
       nativeThreadId,
     }: Pick<
       ConversationMessage,
       "reviewer" | "launch" | "reviewerRequest" | "reviewerRequestId" | "reviewerDiff" | "nativeThreadId"
-    > & { template?: string } = {},
+    > & {
+      template?: string;
+      reviewHead?: string;
+      reviewStatus?: "running" | "completed" | "failed" | "interrupted" | "stopped" | "idle" | "connected";
+    } = {},
   ): ConversationMessage {
     const row = this.db
       .prepare(
-        `INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request, reviewer_request_id, reviewer_diff, native_thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${MESSAGE_COLUMNS}`,
+        `INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request, reviewer_request_id, reviewer_diff, native_thread_id, review_head, review_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${MESSAGE_COLUMNS}`,
       )
       .get(
         prKey,
@@ -603,6 +614,8 @@ export class Store {
         reviewerRequestId ?? null,
         reviewerDiff ?? null,
         nativeThreadId ?? null,
+        reviewHead || null,
+        reviewStatus ?? null,
       ) as Row;
     return rowToMessage(row);
   }
@@ -657,10 +670,12 @@ export class Store {
    * @param prKey PR key.
    * @returns Messages in insertion order.
    */
-  listMessages(prKey: string): ConversationMessage[] {
+  listMessages(prKey: string, mainHistory = false): ConversationMessage[] {
+    // Active, queued and unsent user batches must never be replayed as backscroll.
+    const historyFilter = mainHistory ? " AND coalesce(reviewer,'')='' AND chat_pending=0" : "";
     const pending = this.pendingToolCalls.get(prKey);
     return this.db
-      .prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages WHERE pr_key = ? ORDER BY id`)
+      .prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages WHERE pr_key = ?${historyFilter} ORDER BY id`)
       .all(prKey)
       .map((row) => rowToMessage(row, pending));
   }

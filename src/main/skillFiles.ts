@@ -49,21 +49,25 @@ export function findSkills(roots: readonly string[]): SkillIndex {
   return skills;
 }
 
+export class UnavailableSkillError extends Error {}
+
 /** Resolve only this turn's user prose, before adding history, templates or PR data. */
 export function resolveChatSkills(
   messages: string[],
-  roots: readonly string[],
+  files: SkillIndex,
+  known: ReadonlySet<string> = new Set(files.keys()),
 ): { messages: string[]; skills: { name: string; path: string }[] } {
   if (!messages.some((message) => message.includes("/"))) return { messages, skills: [] };
-  const files = findSkills(roots);
-  const known = new Set(files.keys());
+
   const selected = new Map<string, string>();
   const translated = messages.map((message) => {
     const feedback = parseIssueDiscussion(message)?.feedback ?? message;
     let output = message.slice(0, message.length - feedback.length);
     let cursor = 0;
     for (const { skill, index, text } of slashInvocations(feedback, known)) {
-      selected.set(skill, files.get(skill)!);
+      const path = files.get(skill);
+      if (!path) throw new UnavailableSkillError("Skill /" + skill + " is disabled or unavailable in Codex.");
+      selected.set(skill, path);
       output += feedback.slice(cursor, index) + "$" + skill;
       cursor = index + text.length;
     }

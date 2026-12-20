@@ -45,6 +45,7 @@ import {
   USER_STOPPED_TURN,
 } from "./agents/agent";
 import {
+  canonicalCheckout,
   applyConfigChange,
   applySettings,
   executionSettings,
@@ -56,11 +57,13 @@ import type { AppConfig, ConfigFile } from "./config";
 import { diffAnchor, GhCommentError } from "./github";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
 import { elapsed, log } from "./log";
-import { resolveChatSkills } from "./skillFiles";
+import { resolveChatSkills, findSkills, UnavailableSkillError, type SkillIndex } from "./skillFiles";
 import { wholePrContext, templateFor, expand, chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
 import type { PrDetails, PromptContext } from "./skills";
 import type { PendingChatReview, Store } from "./store";
 import {
+  listReviewersTool,
+  reviewerList,
   setupMcpTool,
   showTipTool,
   configProposal,
@@ -70,7 +73,7 @@ import {
   issueFields,
   requestedReviewer,
 } from "./reviewTools";
-import { hasCodexMcp, registerMcp } from "./mcpSetup";
+import { hasCodexMcp, registerMcp } from "./mcp/mcpSetup";
 import { ReviewWave, type ReviewSnapshot } from "./reviewWave";
 import { TurnQueue } from "./turnQueue";
 import type { TurnJob } from "./turnQueue";
@@ -717,6 +720,22 @@ export class ReviewService {
         hunks: hunkRanges(file.patch),
       })),
     };
+  }
+
+  private readonly knownSkills = new Set<string>();
+
+  async skills(refresh = false): Promise<SkillIndex> {
+    const { agent, skillRoots = [] } = this.deps;
+    const local = findSkills(skillRoots);
+    if (!agent.listSkills) return local;
+    // Remember unavailable and previously offered names so a stale selection never silently disappears.
+    for (const name of local.keys()) this.knownSkills.add(name);
+    const enabled = new Map<string, string>();
+    for (const [name, path] of await agent.listSkills(refresh)) {
+      this.knownSkills.add(name);
+      if (path) enabled.set(name, path);
+    }
+    return enabled;
   }
 
   newChat(): string {
@@ -1435,7 +1454,16 @@ export class ReviewService {
       : undefined;
     try {
       const chat =
-        job.kind === "chat" ? resolveChatSkills(job.messages, this.deps.skillRoots ?? []) : undefined;
+        job.kind !== "chat"
+          ? undefined
+          : job.messages.some((m) => m.includes("/"))
+            ? resolveChatSkills(
+                job.messages,
+                await this.skills(true),
+                this.deps.agent.listSkills ? this.knownSkills : undefined,
+              )
+            : { messages: job.messages, skills: [] };
+      wave.parent.signal.throwIfAborted();
       if (!pr) {
         if (!chat) return;
         const threadId = store.getAgentThreadId(key);
@@ -1444,16 +1472,30 @@ export class ReviewService {
           "User messages:",
           ...chat.messages,
         ].join("\n\n");
-        const reply = await this.runAgent(
-          { prKey: key, threadId, history: this.mainHistory(key), onChatDelivery, skills: chat.skills },
-          prompt,
-          undefined,
-          true,
-        );
+        const history = this.mainHistory(key);
+        const send = (id: string): Promise<AgentReply> =>
+          this.runAgent(
+            { prKey: key, threadId: id, history, onChatDelivery, skills: chat.skills },
+            prompt,
+            undefined,
+            true,
+          );
+        const reply = await send(threadId).catch((error: unknown) => {
+          if (
+            !(error instanceof ReviewThreadResumeError) ||
+            error.reason !== "missing" ||
+            wave.chatDelivery !== "pending" ||
+            wave.parent.signal.aborted ||
+            (threadId && error.threadId !== threadId)
+          )
+            throw error;
+          store.setAgentThreadId(key, "");
+          return send("");
+        });
         onChatDelivery?.("accepted");
         store.transaction(() => {
           if (reply.threadId) store.setAgentThreadId(key, reply.threadId);
-          store.addMessage(key, "agent", reply.text);
+          if (reply.text.trim()) store.addMessage(key, "agent", reply.text);
         });
         this.deps.onChange(key);
         return;
@@ -1618,7 +1660,8 @@ export class ReviewService {
       );
       store.transaction(() => {
         if (reply.threadId && reply.threadId !== threadId) store.setAgentThreadId(key, reply.threadId);
-        store.addMessage(key, "agent", reply.text, { reviewerRequestId: wave.requestId });
+        if (reply.text.trim())
+          store.addMessage(key, "agent", reply.text, { reviewerRequestId: wave.requestId });
         if (reviewedSha) store.updatePr(key, { lastReviewedSha: reviewedSha });
         this.applyDirectives(key, parseDirectives(reply.text));
         if (wave.requestId) store.finishChatReview(key, wave.requestId);
@@ -1632,6 +1675,16 @@ export class ReviewService {
     } catch (error: unknown) {
       if (wave.stoppedTracking || (pr && !store.getPr(key))) return;
       if (job.kind === "reviewerSelection" && wave.parent.signal.aborted) return;
+      if (error instanceof UnavailableSkillError && chatIds) {
+        store.setChatDelivery(key, chatIds, "unsent");
+        store.addMessage(
+          key,
+          "system",
+          error.message + " This batch was not sent. Edit and resend your request.",
+        );
+        this.deps.onChange(key);
+        return;
+      }
       const threadBusy = error instanceof ReviewThreadBusyError;
       if (job.kind === "reviewers") {
         if (threadBusy) {
@@ -1939,6 +1992,7 @@ export class ReviewService {
         ? issueTools
         : [
             ...(pr ? [...issueTools, startReviewerTool] : []),
+            listReviewersTool,
             proposeConfigChangeTool,
             setupMcpTool,
             showTipTool,
@@ -1947,7 +2001,13 @@ export class ReviewService {
         signal.throwIfAborted();
         if (pr && !store.getPr(key)) throw new Error("PR is no longer tracked.");
         if (selection) throw new Error("Selection only.");
-        if (!reviewer && tool === "ShowTip" && chat) return { tip: this.showTip(key) };
+        if (!reviewer && tool === "ListReviewers")
+          return reviewerList(args, this.config.reviewAgents, pr?.repo);
+        if (!reviewer && tool === "ShowTip" && chat) {
+          const tip = this.showTip(key);
+          wave.noTip = tip === null;
+          return { tip };
+        }
         if (!reviewer && tool === "SetupMcp" && chat) {
           const client = args && typeof args === "object" && "client" in args ? args.client : null;
           if (client !== "claude" && client !== "codex") throw new Error("Choose codex or claude.");
@@ -1960,7 +2020,13 @@ export class ReviewService {
             `Register ReviewBuddy in ${client} for your user account? Sessions can read issues and agent reports for all tracked PRs. This may replace an existing reviewbuddy entry.`,
             true,
           );
-          await registerMcp(client, this.config.tools.codexPath, !!this.deps.packaged, signal);
+          await registerMcp(
+            client,
+            this.config.tools.codexPath,
+            this.deps.databasePath,
+            !!this.deps.packaged,
+            signal,
+          );
           return { registered: client };
         }
         if (tool === "ProposeConfigChange" && !reviewer) {
@@ -1974,6 +2040,13 @@ export class ReviewService {
             throw new Error("Use this PR's repository.");
           if (!pr && proposal.key === "personal_code_paths")
             throw new Error("Open a PR for this repository first.");
+          if (typeof proposal.value === "object" && "path" in proposal.value) {
+            try {
+              proposal.value.path = canonicalCheckout(proposal.value.path);
+            } catch {
+              /* Keep invalid suggestions pending. Approval rechecks the displayed path. */
+            }
+          }
           const saved = store.addProposal(key, proposal.key, proposal.value, proposal.reason);
           onChange(key);
           return { id: saved.id, status: saved.status };
@@ -2076,7 +2149,7 @@ export class ReviewService {
     if (chat && pr)
       prompt +=
         "\nFor requested reviews use StartReviewer. Supply a one-off focus if none of these configured reviewers match: " +
-        JSON.stringify(available.map(({ name, trigger }) => ({ name, trigger })));
+        JSON.stringify(reviewerList({ detail: "triggers" }, this.config.reviewAgents, pr.repo));
     if (pr && !reviewer && !conversation.reviewerNames)
       prompt +=
         "\nUse ProposeConfigChange when the reviewer requests a supported setting change or describes a lasting preference, such as owning a directory. Preserve existing paths unless asked to remove them. Only suggest changes grounded in reviewer input. Tell the reviewer the suggestion awaits approval in Proposals. Do not also emit a config proposal block." +
@@ -2151,7 +2224,7 @@ export class ReviewService {
           onNativeReviewer: (event) => {
             if (trackingSignal.aborted) return;
             try {
-              this.recordNativeReviewer(conversation.prKey, event);
+              this.recordNativeReviewer(conversation.prKey, event, reviewedHeadSha);
             } catch (error: unknown) {
               log.error("agent", "could not record Codex child activity", error);
             }
@@ -2162,6 +2235,7 @@ export class ReviewService {
       signal.throwIfAborted();
       if (chat && wave.pending.size) throw new Error("Parent ended before its specialists finished.");
       if (pr && !this.deps.store.getPr(key)) throw new Error("PR is no longer tracked.");
+      if (chat && wave.noTip && reply.text.trim() === "none") return { ...reply, text: "" };
       return reply;
     } catch (error: unknown) {
       if (
@@ -2193,7 +2267,16 @@ export class ReviewService {
     }
   }
 
-  private recordNativeReviewer(key: string, event: NativeReviewerEvent): void {
+  private recordNativeReviewer(key: string, event: NativeReviewerEvent, reviewHead?: string): void {
+    const states = {
+      Running: "running",
+      Idle: "idle",
+      Complete: "completed",
+      Failed: "failed",
+      Interrupted: "interrupted",
+      Stopped: "stopped",
+    } as const;
+    const reviewStatus = event.status ? states[event.status] : "connected";
     const { store, onChange } = this.deps;
     const nativeThreadId = event.threadId;
     const prior = this.messages(key).filter((message) => message.nativeThreadId === nativeThreadId);
@@ -2219,13 +2302,23 @@ export class ReviewService {
           launch: reviewer,
           nativeThreadId,
         });
-        store.addMessage(key, "activity", event.status ?? "Connected", { reviewer, nativeThreadId });
+        store.addMessage(key, "activity", event.status ?? "Connected", {
+          reviewer,
+          nativeThreadId,
+          reviewHead,
+          reviewStatus,
+        });
         changed = true;
       } else if (
         event.status &&
         prior.findLast(({ reviewer, role }) => reviewer && role === "activity")?.body !== event.status
       ) {
-        store.addMessage(key, "activity", event.status, { reviewer, nativeThreadId });
+        store.addMessage(key, "activity", event.status, {
+          reviewer,
+          nativeThreadId,
+          reviewHead,
+          reviewStatus,
+        });
         changed = true;
       }
       if (event.tool) {
@@ -2237,7 +2330,12 @@ export class ReviewService {
         changed = true;
       }
       if (event.text?.trim() && !prior.some(({ body, role }) => role === "agent" && body === event.text)) {
-        store.addMessage(key, "agent", event.text, { reviewer, nativeThreadId });
+        store.addMessage(key, "agent", event.text, {
+          reviewer,
+          nativeThreadId,
+          reviewHead,
+          reviewStatus: "completed",
+        });
         changed = true;
       }
     });
@@ -2245,7 +2343,7 @@ export class ReviewService {
   }
 
   private mainHistory(key: string): ConversationMessage[] {
-    return this.deps.store.listMessages(key).filter((message) => !message.reviewer);
+    return this.deps.store.listMessages(key, true);
   }
 
   private async specialistReviews(
@@ -2360,7 +2458,11 @@ export class ReviewService {
   ): Promise<Array<{ name: string; feedback: string }>> {
     const { key } = pr;
     const { store, onChange } = this.deps;
-    const metadata = { reviewerRequestId: request?.id, reviewerDiff: request?.diff };
+    const metadata = {
+      reviewerRequestId: request?.id,
+      reviewerDiff: request?.diff,
+      reviewHead: details.headSha,
+    };
     const outcomes = new Map(request?.outcomes.map((message) => [message.reviewer, message]));
     const results = await Promise.all(
       selected.map(async ({ name, instruction, model, reasoning }) => {
@@ -2377,7 +2479,12 @@ export class ReviewService {
           launch: name,
           ...(signal || request?.mode === "automatic" ? metadata : {}),
         });
-        store.addMessage(key, "activity", "ReviewBuddy requested a review.", { template, reviewer: name });
+        store.addMessage(key, "activity", "ReviewBuddy requested a review.", {
+          template,
+          reviewer: name,
+          reviewStatus: "running",
+          reviewHead: details.headSha,
+        });
         const id = reviewerConversationId(name);
         const controller = new AbortController();
         const turnSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
@@ -2392,11 +2499,27 @@ export class ReviewService {
             details.headSha,
           );
           turnSignal.throwIfAborted();
-          store.addMessage(key, "agent", reply.text, { reviewer: name, ...metadata });
+          store.addMessage(key, "agent", reply.text, {
+            reviewer: name,
+            ...metadata,
+            reviewStatus: "completed",
+          });
           return { name, feedback: reply.text };
         } catch {
-          if (turnSignal.aborted || wave.parent.signal.aborted) return null;
-          store.addMessage(key, "system", name + " could not run.", { reviewer: name, ...metadata });
+          if (turnSignal.aborted || wave.parent.signal.aborted) {
+            if (!wave.stoppedTracking)
+              store.addMessage(key, "activity", "Review interrupted.", {
+                reviewer: name,
+                reviewHead: details.headSha,
+                reviewStatus: "interrupted",
+              });
+            return null;
+          }
+          store.addMessage(key, "system", name + " could not run.", {
+            reviewer: name,
+            ...metadata,
+            reviewStatus: "failed",
+          });
           store.addMessage(key, "system", name + " could not run.");
           return null;
         } finally {

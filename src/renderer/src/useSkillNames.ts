@@ -12,9 +12,14 @@ export function useSkillNames(refreshKey: unknown = undefined): ReadonlySet<stri
   const [names, setNames] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
     let live: boolean = true;
-    void window.reviewBuddy.listSkills().then((list: string[]) => {
-      if (live) setNames(new Set(list));
-    });
+    void window.reviewBuddy
+      .listSkills()
+      .then((list: string[]) => {
+        if (live) setNames(new Set(list));
+      })
+      .catch(() => {
+        if (live) setNames(new Set());
+      });
     return () => {
       live = false;
     };

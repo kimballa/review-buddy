@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { parse } from "smol-toml";
-import { resolveCodexPath } from "./toolPaths";
+import { resolveCodexPath } from "../toolPaths";
 
 export function hasCodexMcp(): boolean {
   try {
@@ -20,10 +20,12 @@ export function hasCodexMcp(): boolean {
 export async function registerMcp(
   client: "codex" | "claude",
   codexPath: string,
+  databasePath: string,
   packaged: boolean,
   signal: AbortSignal,
+  mainDir = __dirname,
 ): Promise<void> {
-  const server = join(__dirname, "mcp.js");
+  const server = join(mainDir, "mcp", "mcp.js");
   const command = packaged
     ? ["/usr/bin/env", "ELECTRON_RUN_AS_NODE=1", process.execPath, server]
     : ["node", server];
@@ -34,6 +36,8 @@ export async function registerMcp(
     "reviewbuddy",
     "--",
     ...command,
+    "--database",
+    databasePath,
   ];
   let binary: string = client;
   if (client === "codex") {

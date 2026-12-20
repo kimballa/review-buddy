@@ -85,6 +85,7 @@ export interface ReviewAgent {
   /** Short display name, e.g. "Codex". */
   readonly name: string;
   close?(): void;
+  listSkills?(refresh: boolean): Promise<Map<string, string | null>>;
   /**
    * Runs one turn.
    *

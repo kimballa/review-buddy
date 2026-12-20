@@ -1,3 +1,4 @@
+import { reviewersFor } from "./config";
 import { z } from "zod";
 import { REPO_PATTERN } from "../shared/prInput";
 import { validateProposal } from "../shared/directives";
@@ -46,6 +47,31 @@ export const issueTools = [
     ["id"],
   ),
 ];
+const reviewerQuery = z.strictObject({
+  detail: z.enum(["names", "triggers", "instructions"]).optional(),
+  repo: z.string().regex(REPO_PATTERN).optional(),
+});
+export const listReviewersTool = tool(
+  "ListReviewers",
+  "List applicable reviewers with scope. Detail is cumulative from names to triggers to full instructions. In standalone chat, omit repo for globals only or specify owner/repo.",
+  { detail: { type: "string", enum: ["names", "triggers", "instructions"] }, repo: string },
+  [],
+);
+export function reviewerList(value: unknown, agents: Reviewer[], currentRepo?: string): object[] {
+  const { detail = "names", repo } = reviewerQuery.parse(value);
+  if (currentRepo && repo && repo.toLowerCase() !== currentRepo.toLowerCase())
+    throw new Error("Use this PR's repository.");
+  const target = currentRepo ?? repo;
+  const available = target ? reviewersFor(agents, target) : agents.filter((agent) => !agent.repo);
+  return available.map(({ name, repo, trigger, instruction }) => ({
+    name,
+    scope: repo ? "repository" : "global",
+    repo: repo || null,
+    ...(detail !== "names" && { trigger }),
+    ...(detail === "instructions" && { instruction }),
+  }));
+}
+
 export const setupMcpTool = tool(
   "SetupMcp",
   "Request explicit permission to register read-only ReviewBuddy MCP for the user.",

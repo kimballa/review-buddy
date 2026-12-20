@@ -14,7 +14,7 @@ export interface SkillRef {
 export type SkillSegment = { text: string; skill?: undefined } | { text: string; skill: string };
 
 /** `/name` or `$name` standing alone: not inside a path, word, or longer token. */
-const SKILL_REF: RegExp = /(?<![\w/$.\\-])[/$]([A-Za-z0-9][A-Za-z0-9_-]*)(?![A-Za-z0-9_/-])/g;
+const SKILL_REF: RegExp = /(?<![\w/$.\\-])[/$]([\w-]+(?::[\w-]+)*)(?![\w/-]|:[\w-])/g;
 
 /**
  * Finds invocations of known skills. Only names in `known` count, so paths and other slash words

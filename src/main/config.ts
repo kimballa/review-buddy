@@ -11,6 +11,7 @@ import {
   openSync,
   readFileSync,
   readlinkSync,
+  statSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -359,6 +360,17 @@ ${[...repositories, renderReviewers(config.reviewAgents)].filter(Boolean).join("
 `;
 }
 
+/** A proposal authorizes the exact checkout shown in its approval card. */
+export function canonicalCheckout(path: string): string {
+  try {
+    const canonical = realpathSync(path);
+    if (statSync(canonical).isDirectory()) return canonical;
+  } catch {
+    /* Report the submitted path without platform-specific errors. */
+  }
+  throw new Error("Checkout must be an existing, accessible directory: " + path);
+}
+
 /**
  * Returns a copy of the configuration with one agent-proposable key changed.
  *
@@ -383,6 +395,8 @@ export function applyConfigChange(
         !REPO_PATTERN.test(value.repo)
       )
         throw new Error("Specify a repository and absolute working directory.");
+      if (canonicalCheckout(value.path) !== value.path)
+        throw new Error("Checkout target changed. Request a new proposal for the canonical directory.");
       const target = value.repo.toLowerCase();
       return {
         ...config,
@@ -395,10 +409,25 @@ export function applyConfigChange(
         },
       };
     }
-    case "add_reviewer":
+    case "add_reviewer": {
       if (typeof value !== "object" || !("instruction" in value) || !REPO_PATTERN.test(value.repo))
         throw new Error("Specify a repository and reviewer.");
-      return { ...config, reviewAgents: validateReviewers([...config.reviewAgents, value]) };
+      const [candidate] = validateReviewers([value]);
+      // TOML may have committed before SQLite recorded the decision.
+      if (
+        config.reviewAgents.some(
+          (existing) =>
+            existing.repo === candidate.repo &&
+            existing.name === candidate.name &&
+            existing.trigger === candidate.trigger &&
+            existing.instruction === candidate.instruction &&
+            existing.model === candidate.model &&
+            existing.reasoning === candidate.reasoning,
+        )
+      )
+        return config;
+      return { ...config, reviewAgents: validateReviewers([...config.reviewAgents, candidate]) };
+    }
     case "default_repo":
       return { ...config, defaultRepo: String(value) };
     case "poll_interval_seconds":

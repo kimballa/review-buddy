@@ -106,6 +106,25 @@ export class CodexAgent implements ReviewAgent {
     return options;
   }
 
+  private appServer(codexPath: string): CodexAppServer {
+    if (!this.server || this.server.closed) {
+      this.server = new CodexAppServer(
+        codexPath,
+        this.runtimeDirectory,
+        this.config.githubToken,
+        this.packagedRuntime,
+      );
+    }
+    return this.server;
+  }
+
+  async listSkills(refresh: boolean): Promise<Map<string, string | null>> {
+    const resolved = resolveCodexPath(this.codexPath);
+    if (!resolved.ok) throw new Error(resolved.error);
+    if (!resolved.path) throw new Error(CODEX_MISSING_MESSAGE);
+    return this.appServer(await realpath(resolved.path)).listSkills(refresh);
+  }
+
   close(): void {
     this.server?.close();
   }
@@ -128,14 +147,7 @@ export class CodexAgent implements ReviewAgent {
     if (!resolved.ok) throw new Error(resolved.error);
     if (resolved.path) {
       const codexPath = await realpath(resolved.path);
-      if (!this.server || this.server.closed) {
-        this.server = new CodexAppServer(
-          codexPath,
-          this.runtimeDirectory,
-          this.config.githubToken,
-          this.packagedRuntime,
-        );
-      }
+      const server = this.appServer(codexPath);
       const settings = conversation.settings ?? this.config;
       const model = conversation.model || settings.model;
       const effort = conversation.reasoning || settings.reasoningEffort;
@@ -156,7 +168,7 @@ export class CodexAgent implements ReviewAgent {
         },
       };
       const checkout = permissions.checkout;
-      return this.server.runTurn(
+      return server.runTurn(
         conversation.threadId,
         options,
         {

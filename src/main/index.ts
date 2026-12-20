@@ -34,7 +34,7 @@ import type { AppPaths } from "./paths";
 import { addLogSecret, log } from "./log";
 import { ReviewService } from "./reviewService";
 import { applyLoginShellPath } from "./shellPath";
-import { findSkills, personalSkillRoots } from "./skillFiles";
+import { personalSkillRoots } from "./skillFiles";
 import { seedPrompts } from "./skills";
 import { Store } from "./store";
 import { CODEX_MISSING_MESSAGE, checkToolPath, findOnPath, resolveCodexPath } from "./toolPaths";
@@ -153,9 +153,6 @@ function logToolPaths(config: AppConfig): void {
     log.info("app", "codex: not found on PATH; using the Codex CLI installed with the SDK in node_modules");
 }
 
-/** Directories searched for skills: the bundled ones, then the user's own. */
-let skillRoots: string[] = [];
-
 async function createService(): Promise<ReviewService | undefined> {
   const paths: AppPaths = DEMO ? demoPaths() : resolveAppPaths(process.env, homedir());
   let store: Store;
@@ -176,7 +173,7 @@ async function createService(): Promise<ReviewService | undefined> {
     cpSync(join(process.resourcesPath, "runtime"), runtime, { recursive: true });
   }
   process.chdir(runtime);
-  skillRoots = [join(runtime, ".agents", "skills"), ...personalSkillRoots(process.env, homedir())];
+  const skillRoots = [join(runtime, ".agents", "skills"), ...personalSkillRoots(process.env, homedir())];
   const promptsDir = join(paths.dataDir, "prompts");
   seedPrompts(promptsDir);
   const mode: string = DEMO
@@ -397,9 +394,10 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.openExternal, async (_event, url: unknown) => {
     if (typeof url === "string" && isGithubHttpsUrl(url)) await shell.openExternal(url);
   });
-  ipcMain.handle(IPC.listSkills, () => [...findSkills(skillRoots).keys()]);
+  ipcMain.handle(IPC.listSkills, async () => [...(await service.skills()).keys()]);
   ipcMain.handle(IPC.openSkill, async (_event, name: unknown) => {
-    const file: string | undefined = typeof name === "string" ? findSkills(skillRoots).get(name) : undefined;
+    const file: string | undefined =
+      typeof name === "string" ? (await service.skills()).get(name) : undefined;
     if (!file) return;
     const failure: string = await shell.openPath(file);
     if (failure) log.warn("app", `could not open skill ${name}: ${failure}`);

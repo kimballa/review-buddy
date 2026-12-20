@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { createMcpServer } from "../src/main/mcpServer";
+import { createMcpServer } from "../src/main/mcp/mcpServer";
 import { Store } from "../src/main/store";
 
 it("exposes only PR-scoped saved findings and final responses while the app is writing", async () => {
@@ -38,7 +38,7 @@ it("exposes only PR-scoped saved findings and final responses while the app is w
     store.addMessage(key, "user", "private");
     store.addMessage(key, "agent", "card", { reviewerRequest: "pending" });
     store.addMessage(key, "agent", "old", { reviewer: "DB" });
-    store.addMessage(key, "agent", "final", { reviewer: "DB" });
+    store.addMessage(key, "agent", "final", { reviewer: "DB", reviewHead: "old", reviewStatus: "completed" });
     store.addMessage(key, "reasoning", "private", { reviewer: "DB" });
     store.addMessage(key, "activity", "running", { reviewer: "Web", nativeThreadId: "child" });
     expect(await call("latest_analysis")).toMatchObject({ body: "latest" });
@@ -46,6 +46,36 @@ it("exposes only PR-scoped saved findings and final responses while the app is w
       { reviewer: "DB", report: "final" },
       { reviewer: "Web", report: null },
     ]);
+    store.addMessage(key, "agent", '```reviewbuddy-additional-reviewers\n{"reviewers":["DB"]}\n```', {
+      reviewerRequest: "pending",
+    });
+    const report = async () => (await call("list_subagents", { includeReports: true }))[0];
+    expect(await report()).toMatchObject({
+      run_status: "pending",
+      run_head_sha: null,
+      report_head_sha: "old",
+      report: "final",
+    });
+    for (const status of ["running", "failed"] as const) {
+      store.addMessage(key, "activity", status, { reviewer: "DB", reviewHead: "new", reviewStatus: status });
+      expect(await report()).toMatchObject({
+        run_status: status,
+        run_head_sha: "new",
+        report_head_sha: "old",
+        report: "final",
+      });
+    }
+    store.addMessage(key, "agent", "updated", {
+      reviewer: "DB",
+      reviewHead: "new",
+      reviewStatus: "completed",
+    });
+    expect(await report()).toMatchObject({
+      run_status: "completed",
+      run_head_sha: "new",
+      report_head_sha: "new",
+      report: "updated",
+    });
     store.createIssue(key, "DB", { body: "important", status: "open", priority: "P2" });
     store.createIssue(key, "User", { body: "fixed", status: "resolved", priority: "P2" });
     store.createIssue(key, "User", { body: "other", status: "open" });

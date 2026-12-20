@@ -1,3 +1,4 @@
+import { reviewPermissions } from "../src/main/agents/codexPermissions";
 // ReviewService with a stubbed `gh` and the fake agent: adding a PR runs a first look that
 // reclassifies it and records proposals; a new head commit triggers a follow-up over exactly the
 // unreviewed range; merged PRs move to Done and stop being polled; after a restart, an unreviewed
@@ -11,7 +12,15 @@
 
 import { createHash } from "node:crypto";
 import { seedPrompts } from "../src/main/skills";
-import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  realpathSync,
+  symlinkSync,
+  renameSync,
+  mkdirSync,
+  writeFileSync,
+  mkdtempSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -2810,7 +2819,7 @@ it("adds a checkout and reviewer only on approval and preserves other repo setti
   expect(service.currentConfig.reviewAgents).toHaveLength(0);
   expect(service.decideProposal(reviewer.id, true)).toEqual({ ok: true });
   const saved = new ConfigFile(join(dir, "config.toml")).read();
-  expect(saved.repositories["o/r"].workingDirectory).toBe(dir);
+  expect(saved.repositories["o/r"].workingDirectory).toBe(realpathSync(dir));
   expect(saved.reviewAgents).toMatchObject([{ repo: "o/r", name: "DB", instruction: "Check locks" }]);
   store.close();
 });
@@ -2830,7 +2839,12 @@ it("chooses tips from Codex registration, checkout and applicable reviewers", as
       store.insertPr({ repo: "o/r", number, title: "", url: "", author: "", state: "open" }).key;
     const key = add(1);
     expect(service.showTip(key)).toBe("checkout");
-    const proposal = store.addProposal(key, "working_directory", { repo: "o/r", path: dir }, "test");
+    const proposal = store.addProposal(
+      key,
+      "working_directory",
+      { repo: "o/r", path: realpathSync(dir) },
+      "test",
+    );
     expect(service.decideProposal(proposal.id, true)).toEqual({ ok: true });
     expect(service.showTip(key)).toBeNull();
     expect(service.showTip(add(2))).toBe("reviewers");
@@ -2869,4 +2883,177 @@ it("invokes slash skills only for the requesting chat turn and preserves the ori
   } finally {
     store.close();
   }
+});
+
+it("lists effective reviewer scopes and progressively discloses prompts in standalone and PR chat", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = store.insertPr({ repo: "o/r", number: 7, author: "", title: "", url: "", state: "open" }).key;
+  const global = { name: "API", trigger: "routes", instruction: "Check auth", repo: "" };
+  const db = { name: "DB", trigger: "SQL", instruction: "Check locks", repo: "o/r" };
+  service.saveReviewers([global, db, { ...db, repo: "o/other", name: "Other" }]);
+  for (const chat of [service.newChat(), key]) {
+    const results: unknown[] = [];
+    agent.runTurn = async ({ tools, threadId }) => {
+      for (const query of [{}, { repo: "o/r", detail: "triggers" }, { repo: "o/r", detail: "instructions" }])
+        results.push(await tools!.call("ListReviewers", query));
+      if (chat === key)
+        await tools!.call("ListReviewers", { repo: "o/other" }).catch((e) => results.push(e.message));
+      return { text: "done", threadId };
+    };
+    service.sendMessage(chat, "list reviewers");
+    await service.turns.whenIdle(chat);
+    const names = [
+      { name: "API", scope: "global", repo: null },
+      { name: "DB", scope: "repository", repo: "o/r" },
+    ];
+    expect(results[0]).toEqual(chat === key ? names : names.slice(0, 1));
+    expect(results[1]).toEqual(names.map((entry, i) => ({ ...entry, trigger: [global, db][i].trigger })));
+    expect(results[2]).toEqual([
+      { ...global, ...names[0] },
+      { ...db, ...names[1] },
+    ]);
+    if (chat === key) expect(results[3]).toContain("this PR");
+  }
+  store.close();
+});
+
+it("pins the displayed checkout and leaves failed replacements pending", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = service.newChat();
+  const checkout = join(realpathSync(dir), "checkout");
+  const link = join(dir, "alias");
+  mkdirSync(checkout);
+  symlinkSync(checkout, link);
+  agent.runTurn = async ({ tools, threadId }) => {
+    await tools!.call("ProposeConfigChange", {
+      key: "working_directory",
+      value: { repo: "o/r", path: link },
+      reason: "requested",
+    });
+    return { text: "done", threadId };
+  };
+  service.sendMessage(key, "connect");
+  await service.turns.whenIdle(key);
+  const [proposal] = service.snapshot().proposals;
+  expect(proposal.value).toEqual({ repo: "o/r", path: checkout });
+  renameSync(link, link + "-old");
+  symlinkSync(dir, link);
+  expect(service.decideProposal(proposal.id, true)).toEqual({ ok: true });
+  renameSync(checkout, checkout + "-old");
+  symlinkSync(dir, checkout);
+  await expect(reviewPermissions(defaultConfig().agent, dir, process.execPath, checkout)).rejects.toThrow(
+    "different directory",
+  );
+  for (const path of [checkout, join(dir, "missing"), join(dir, "config.toml")]) {
+    const pending = store.addProposal(key, "working_directory", { repo: "o/r", path }, "test");
+    expect(service.decideProposal(pending.id, true)).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/directory/),
+    });
+    expect(store.getProposal(pending.id)?.status).toBe("pending");
+    expect(new ConfigFile(join(dir, "config.toml")).read().repositories["o/r"].workingDirectory).toBe(
+      checkout,
+    );
+  }
+  store.close();
+});
+
+it("retries a reviewer approval after TOML succeeds and SQLite fails, preserving conflicts", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = service.newChat();
+  const value = { repo: "o/r", name: "DB", trigger: "SQL", instruction: "Check locks" };
+  const proposal = store.addProposal(key, "add_reviewer", value, "test");
+  vi.spyOn(store, "setProposalStatus").mockImplementationOnce(() => {
+    throw Error("interrupted");
+  });
+  expect(() => service.decideProposal(proposal.id, true)).toThrow("interrupted");
+  expect(service.decideProposal(proposal.id, true)).toEqual({ ok: true });
+  expect(store.getProposal(proposal.id)?.status).toBe("approved");
+  const conflict = store.addProposal(key, "add_reviewer", { ...value, instruction: "Different" }, "test");
+  expect(service.decideProposal(conflict.id, true)).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("Duplicate"),
+  });
+  expect(store.getProposal(conflict.id)?.status).toBe("pending");
+  expect(service.currentConfig.reviewAgents).toMatchObject([value]);
+  store.close();
+});
+
+it.each(["missing", "archived", "dispatching"] as const)(
+  "handles a %s standalone thread without replaying active input",
+  async (reason) => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = service.newChat();
+    service.sendMessage(key, "earlier");
+    await service.turns.whenIdle(key);
+    expect(agent.contexts[0].history).toEqual([]);
+    store.setAgentThreadId(key, "old");
+    agent.runTurn = async (c) => {
+      agent.contexts.push(c);
+      if (c.threadId) {
+        if (reason === "dispatching") c.onChatDelivery?.("dispatching");
+        throw new ReviewThreadResumeError(reason === "archived" ? reason : "missing", c.threadId);
+      }
+      return { text: "recovered", threadId: "new" };
+    };
+    service.sendMessage(key, "current");
+    await service.turns.whenIdle(key);
+    expect(agent.contexts.slice(1).map((c) => c.threadId)).toEqual(
+      reason === "missing" ? ["old", ""] : ["old"],
+    );
+    expect(store.getAgentThreadId(key)).toBe(reason === "missing" ? "new" : "old");
+    const history = agent.contexts.at(-1)!.history;
+    expect(history.filter((m) => m.role === "user").map((m) => m.body)).toEqual(["earlier"]);
+    expect(history.some((m) => m.role === "agent")).toBe(true);
+    store.close();
+  },
+);
+
+it("uses the enabled catalog and reports a stale selection before dispatch", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = service.newChat();
+  const catalog = new Map<string, string | null>([
+    ["enabled", "/plugin/SKILL.md"],
+    ["disabled", null],
+  ]);
+  Object.assign(agent, { listSkills: async () => catalog });
+  expect([...(await service.skills())]).toEqual([["enabled", "/plugin/SKILL.md"]]);
+  service.sendMessage(key, "/enabled");
+  await service.turns.whenIdle(key);
+  expect(agent.contexts[0].skills).toEqual([{ name: "enabled", path: "/plugin/SKILL.md" }]);
+  catalog.clear();
+  service.sendMessage(key, "/enabled");
+  await service.turns.whenIdle(key);
+  expect(agent.contexts).toHaveLength(1);
+  expect(store.listMessages(key).at(-1)?.body).toContain("disabled or unavailable");
+  expect(store.pendingChatMessages()).toEqual([]);
+  store.close();
+});
+
+it("suppresses only the empty tip sentinel and keeps other answers", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  vi.spyOn(service, "showTip").mockReturnValue(null);
+  const key = service.newChat();
+  for (const text of ["none", "Here is the answer.", "none"]) {
+    const check = text !== "none" || !store.getAgentThreadId(key);
+    agent.runTurn = async ({ tools }) => {
+      if (check) await tools!.call("ShowTip", {});
+      return { text, threadId: "thread" };
+    };
+    service.sendMessage(key, check ? "/show-motd" : "what changed?");
+    await service.turns.whenIdle(key);
+  }
+  expect(
+    store
+      .listMessages(key)
+      .filter((m) => m.role === "agent")
+      .map((m) => m.body),
+  ).toEqual(["Here is the answer.", "none"]);
+  store.close();
 });

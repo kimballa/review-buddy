@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  realpathSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -749,7 +757,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
       prKey: "o/r#7",
       threadId: "",
       history: [],
-      workingDirectory: checkout,
+      workingDirectory: realpathSync(checkout),
       onTool: (...event) => mainTools.push(event),
       onNativeReviewer: (event) => {
         if (event.tool) childTools.push(event);
@@ -1251,7 +1259,8 @@ it("submits explicit skills alongside the text in turn/start", async () => {
   try {
     await agent.runTurn({ prKey: "chat:1", threadId: "", history: [], skills: [skill] }, "$audit");
     expect(JSON.parse(readFileSync(join(cwd, "inputs"), "utf8"))).toMatchObject([
-      { type: "text", text: expect.stringContaining("$audit") },
+      { type: "text", text: "$" },
+      { type: "text", text: expect.stringContaining("audit") },
       { type: "skill", ...skill },
     ]);
   } finally {
