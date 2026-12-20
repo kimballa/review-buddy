@@ -1417,16 +1417,44 @@ describe("ReviewService", () => {
       const target = { ...location, issueId: issue.id, headSha: pr.head };
       expect(await service.postComment(key, issue.body, target)).toMatchObject({ ok: false });
     }
-    expect(service.saveIssue(key, { ...location, line: 13 }, reviewed.id, originalHead).ok).toBe(false);
+    expect(service.saveIssue(key, { ...location, line: 13 }, reviewed.id, originalHead, reviewed).ok).toBe(
+      false,
+    );
     expect(commentRequests).toHaveLength(0);
 
     for (const issue of [reviewed, legacy]) {
       const reanchored = { ...location, line: 13 };
-      expect(service.saveIssue(key, reanchored, issue.id, pr.head).ok).toBe(true);
+      expect(service.saveIssue(key, reanchored, issue.id, pr.head, issue).ok).toBe(true);
       const target = { ...reanchored, issueId: issue.id, headSha: pr.head };
       expect(await service.postComment(key, issue.body, target)).toEqual({ ok: true });
     }
     expect(commentRequests).toHaveLength(2);
+    store.close();
+  });
+
+  it("rejects re-anchoring over a concurrent location change on the same revision", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    await service.addPr("7");
+    await service.turns.whenIdle(key);
+    const file = "orders/service.py";
+    const data = { body: "Finding", file, line: 12, endLine: 14 };
+    service.saveIssue(key, data, undefined, pr.head);
+    const [opened] = service.issues(key);
+    const { id, status, locationHeadSha } = opened;
+    const moved = store.editIssue(key, opened, { ...data, line: 13, endLine: 15, status, locationHeadSha });
+    const newLocation = { file, line: 16, endLine: 16 };
+
+    expect(service.saveIssue(key, newLocation, id, pr.head, opened)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("location changed"),
+    });
+    expect(service.issues(key)).toEqual([moved]);
+
+    expect(service.saveIssue(key, { status: "resolved" }, id)).toEqual({ ok: true });
+    expect(service.saveIssue(key, newLocation, id, pr.head, moved)).toEqual({ ok: true });
+    expect(service.issues(key)[0]).toMatchObject({ ...newLocation, status: "resolved" });
     store.close();
   });
 

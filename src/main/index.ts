@@ -11,7 +11,7 @@ import { isGithubHttpsUrl } from "../shared/prInput";
 import { SANDBOX_LABELS } from "../shared/settings";
 import { toSectionId } from "../shared/sections";
 import { toThemePreference } from "../shared/theme";
-import type { CommentLocation } from "../shared/types";
+import type { CommentLocation, IssueLocation } from "../shared/types";
 import {
   DEFAULT_WINDOW_HEIGHT,
   DEFAULT_WINDOW_WIDTH,
@@ -78,6 +78,17 @@ function isCommentLocation(value: unknown): value is CommentLocation {
       (typeof endLine === "number" && Number.isSafeInteger(endLine) && endLine >= line)) &&
     typeof headSha === "string" &&
     /^[a-z0-9]{1,64}$/i.test(headSha)
+  );
+}
+
+function isIssueLocation(value: unknown): value is IssueLocation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { file, line, endLine, locationHeadSha } = value as Record<string, unknown>;
+  return (
+    (file === undefined || typeof file === "string") &&
+    (line === undefined || (typeof line === "number" && Number.isSafeInteger(line))) &&
+    (endLine === undefined || (typeof endLine === "number" && Number.isSafeInteger(endLine))) &&
+    (locationHeadSha === undefined || typeof locationHeadSha === "string")
   );
 }
 
@@ -267,12 +278,15 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.getIssues, (_event, key: unknown) =>
     typeof key === "string" ? service.issues(key) : [],
   );
-  ipcMain.handle(IPC.saveIssue, (_event, key: unknown, value: unknown, id: unknown, headSha: unknown) =>
-    typeof key === "string" &&
-    (id === undefined || (typeof id === "number" && Number.isSafeInteger(id) && id > 0)) &&
-    (headSha === undefined || typeof headSha === "string")
-      ? service.saveIssue(key, value, id, headSha)
-      : { ok: false, error: "Invalid issue." },
+  ipcMain.handle(
+    IPC.saveIssue,
+    (_event, key: unknown, value: unknown, id: unknown, headSha: unknown, expectedLocation: unknown) =>
+      typeof key === "string" &&
+      (id === undefined || (typeof id === "number" && Number.isSafeInteger(id) && id > 0)) &&
+      (headSha === undefined || typeof headSha === "string") &&
+      (expectedLocation === undefined || isIssueLocation(expectedLocation))
+        ? service.saveIssue(key, value, id, headSha, expectedLocation)
+        : { ok: false, error: "Invalid issue." },
   );
   ipcMain.handle(IPC.setAutoApprove, (event, value: unknown) => {
     const window = mainWindow;

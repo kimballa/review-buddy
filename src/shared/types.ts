@@ -263,6 +263,8 @@ export interface Issue extends IssueFields {
   locationHeadSha?: string;
 }
 
+export type IssueLocation = Pick<Issue, "file" | "line" | "endLine" | "locationHeadSha">;
+
 /** Line or inclusive range on the head side of a PR diff. */
 export interface CommentLocation {
   issueId: number;

@@ -3,6 +3,7 @@
 import type {
   Issue,
   IssueFields,
+  IssueLocation,
   Reviewer,
   AddPrResult,
   AppSnapshot,
@@ -76,6 +77,7 @@ export interface ReviewBuddyApi {
     fields: Partial<IssueFields & Pick<Issue, "status">>,
     id?: number,
     headSha?: string,
+    expectedLocation?: IssueLocation,
   ): Promise<SaveResult>;
   setAutoApprove(enabled: boolean): Promise<SaveResult>;
   decideTool(id: number, allow: boolean): Promise<void>;

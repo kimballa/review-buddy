@@ -18,15 +18,17 @@ function useModal() {
 
 function IssueEditor({
   prKey,
-  prUrl,
+  repo,
   headSha,
   issue,
+  postOnPr,
   close,
 }: {
   prKey: string;
-  prUrl: string;
+  repo: string;
   headSha: string;
   issue?: Issue;
+  postOnPr?: () => void;
   close: () => void;
 }): ReactElement {
   const ref = useModal();
@@ -36,7 +38,7 @@ function IssueEditor({
   const title = issue ? "Re-anchor issue" : "New issue";
   async function submit(e: FormEvent<HTMLFormElement>): Promise<void> {
     e.preventDefault();
-    if (busy) return;
+    if (busy || (issue && !revision)) return;
     const form = new FormData(e.currentTarget);
     const text = (key: string) => String(form.get(key) ?? "").trim();
     setBusy(true);
@@ -62,7 +64,18 @@ function IssueEditor({
       } else {
         fields = { ...location, body: text("body"), priority: text("priority"), code: text("code") };
       }
-      const result = await window.reviewBuddy.saveIssue(prKey, fields, issue?.id, revision);
+      const result = await window.reviewBuddy.saveIssue(
+        prKey,
+        fields,
+        issue?.id,
+        revision,
+        issue && {
+          file: issue.file,
+          line: issue.line,
+          endLine: issue.endLine,
+          locationHeadSha: issue.locationHeadSha,
+        },
+      );
       if (result.ok) close();
       else setError(result.error);
     } catch {
@@ -96,17 +109,25 @@ function IssueEditor({
                 )}
               </p>
             )}
-            <p>
-              Review the head-side lines on revision <code>{revision.slice(0, 12)}</code> and enter the
-              correct location.
-            </p>
-            <button
-              className="pr-link"
-              type="button"
-              onClick={() => void window.reviewBuddy.openExternal(prUrl + "/files")}
-            >
-              Open PR diff on GitHub
-            </button>
+            {revision ? (
+              <>
+                <p>
+                  Review the head-side lines on revision <code>{revision.slice(0, 12)}</code> and enter the
+                  correct location.
+                </p>
+                <button
+                  className="pr-link"
+                  type="button"
+                  onClick={() =>
+                    void window.reviewBuddy.openExternal(`https://github.com/${repo}/tree/${revision}`)
+                  }
+                >
+                  Browse files at this revision on GitHub
+                </button>
+              </>
+            ) : (
+              <p>Sync the PR and reopen this editor to review the current revision.</p>
+            )}
           </>
         ) : (
           <>
@@ -146,10 +167,15 @@ function IssueEditor({
           </div>
         )}
         <div className="buttons">
+          {postOnPr && (
+            <button className="btn" type="button" disabled={busy} onClick={postOnPr}>
+              Open PR comment draft
+            </button>
+          )}
           <button className="btn" type="button" disabled={busy} onClick={close}>
             Cancel
           </button>
-          <button className="btn primary" disabled={busy}>
+          <button className="btn primary" disabled={busy || (!!issue && !revision)}>
             {issue ? "Confirm location" : "Create issue"}
           </button>
         </div>
@@ -160,17 +186,17 @@ function IssueEditor({
 
 interface Props {
   prKey: string;
-  prUrl: string;
+  repo: string;
   headSha: string;
   issues: Issue[];
   fileIndex: PrFileIndex | null;
   discuss: (issue: Issue) => void;
   post: (body: string, location?: CommentLocation) => void;
 }
-export function Issues({ prKey, prUrl, headSha, issues, fileIndex, discuss, post }: Props): ReactElement {
+export function Issues({ prKey, repo, headSha, issues, fileIndex, discuss, post }: Props): ReactElement {
   const [showResolved, setShowResolved] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [reanchoring, setReanchoring] = useState<Issue>();
+  const [reanchoring, setReanchoring] = useState<{ issue: Issue; comment: string }>();
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState("");
   const { visible, issueList } = useMemo(() => {
@@ -192,12 +218,8 @@ export function Issues({ prKey, prUrl, headSha, issues, fileIndex, discuss, post
       post(comment);
       return;
     }
-    if (!headSha) {
-      setError("Sync the PR to review the issue’s location.");
-      return;
-    }
-    if (locationHeadSha !== headSha) {
-      setReanchoring(issue);
+    if (!headSha || locationHeadSha !== headSha) {
+      setReanchoring({ issue, comment });
       return;
     }
     setPreparing(true);
@@ -209,7 +231,7 @@ export function Issues({ prKey, prUrl, headSha, issues, fileIndex, discuss, post
       }
       const target = findFile(file, index.files);
       if (!target || target.removed) {
-        setReanchoring(issue);
+        setReanchoring({ issue, comment });
         return;
       }
       post(issue.body, { issueId: issue.id, file: target.path, line, endLine, headSha: locationHeadSha });
@@ -288,7 +310,11 @@ export function Issues({ prKey, prUrl, headSha, issues, fileIndex, discuss, post
                 Post comment
               </button>
               {file && line && headSha && (
-                <button className="btn" disabled={preparing} onClick={() => setReanchoring(issue)}>
+                <button
+                  className="btn"
+                  disabled={preparing}
+                  onClick={() => setReanchoring({ issue, comment })}
+                >
                   Re-anchor
                 </button>
               )}
@@ -298,14 +324,18 @@ export function Issues({ prKey, prUrl, headSha, issues, fileIndex, discuss, post
         );
       })}
       {creating && (
-        <IssueEditor prKey={prKey} prUrl={prUrl} headSha={headSha} close={() => setCreating(false)} />
+        <IssueEditor prKey={prKey} repo={repo} headSha={headSha} close={() => setCreating(false)} />
       )}
       {reanchoring && (
         <IssueEditor
           prKey={prKey}
-          prUrl={prUrl}
+          repo={repo}
           headSha={headSha}
-          issue={reanchoring}
+          issue={reanchoring.issue}
+          postOnPr={() => {
+            setReanchoring(undefined);
+            post(reanchoring.comment);
+          }}
           close={() => setReanchoring(undefined)}
         />
       )}

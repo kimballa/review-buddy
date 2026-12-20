@@ -523,7 +523,7 @@ export function ConversationPane({
       {showIssues ? (
         <Issues
           prKey={pr.key}
-          prUrl={pr.url}
+          repo={pr.repo}
           headSha={pr.headSha}
           issues={issues}
           fileIndex={fileIndex}

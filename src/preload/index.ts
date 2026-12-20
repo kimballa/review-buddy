@@ -14,7 +14,8 @@ const api: ReviewBuddyApi = {
   stopTracking: (key) => ipcRenderer.invoke(IPC.stopTracking, key),
   movePr: (key, toSection, toIndex) => ipcRenderer.invoke(IPC.movePr, key, toSection, toIndex),
   getIssues: (key) => ipcRenderer.invoke(IPC.getIssues, key),
-  saveIssue: (key, value, id, headSha) => ipcRenderer.invoke(IPC.saveIssue, key, value, id, headSha),
+  saveIssue: (key, value, id, headSha, expectedLocation) =>
+    ipcRenderer.invoke(IPC.saveIssue, key, value, id, headSha, expectedLocation),
   setAutoApprove: (enabled) => ipcRenderer.invoke(IPC.setAutoApprove, enabled),
   decideTool: (id, allow) => ipcRenderer.invoke(IPC.decideTool, id, allow),
   getMessages: (key) => ipcRenderer.invoke(IPC.getMessages, key),

@@ -26,6 +26,7 @@ import type {
   CommentLocation,
   ConfigProposal,
   ConversationMessage,
+  IssueLocation,
   PostCommentResult,
   PrRef,
   Reviewer,
@@ -324,7 +325,13 @@ export class ReviewService {
     return this.deps.store.listIssues(key);
   }
 
-  saveIssue(key: string, value: unknown, id?: number, headSha?: string): SaveResult {
+  saveIssue(
+    key: string,
+    value: unknown,
+    id?: number,
+    headSha?: string,
+    expectedLocation?: IssueLocation,
+  ): SaveResult {
     try {
       const { store, onChange } = this.deps;
       const pr = store.getPr(key);
@@ -336,7 +343,19 @@ export class ReviewService {
       else {
         const previous = this.issues(key).find((issue) => issue.id === id);
         if (!previous) throw new Error("Unknown issue.");
-        store.editIssue(key, previous, issueFields(value, previous, headSha || undefined));
+        const data = issueFields(value, previous, headSha || undefined);
+        // Updates without an editor snapshot may change only non-location fields.
+        const expected = expectedLocation ?? (headSha === undefined ? data : undefined);
+        if (
+          !expected ||
+          expected.file !== previous.file ||
+          expected.line !== previous.line ||
+          expected.endLine !== previous.endLine ||
+          expected.locationHeadSha !== previous.locationHeadSha
+        ) {
+          throw new Error("The issue location changed. Reopen the editor to review the latest location.");
+        }
+        store.editIssue(key, previous, data);
       }
       onChange(key);
       return { ok: true };
