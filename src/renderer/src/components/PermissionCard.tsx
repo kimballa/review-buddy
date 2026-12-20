@@ -2,6 +2,8 @@ import { useEffect, useId, useRef } from "react";
 import type { ReactElement, Ref } from "react";
 import type { ToolPermission } from "../../../shared/types";
 
+const VIEW_RETRY_MS = 1000;
+
 // Keep the display unambiguous even when the native filename is legal but visually deceptive.
 function displayPath(path: string): string {
   return JSON.stringify(path).replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}]/gu, (character) =>
@@ -23,6 +25,9 @@ export function PermissionCard({
   useEffect(() => {
     const element = headingRef.current;
     if (!needsAttention || !element) return;
+    let active = true;
+    let acknowledging = false;
+    let retry: number | undefined;
     // The heading can come fully into view even when the card is taller than the approval list.
     const modalIsOpen = (): boolean =>
       document.querySelector("dialog:modal, .overlay:not([hidden])") !== null;
@@ -38,14 +43,21 @@ export function PermissionCard({
           });
           return;
         }
-        void window.reviewBuddy.viewToolPermission(id);
+        acknowledging = true;
+        void window.reviewBuddy.viewToolPermission(id).catch(() => {
+          if (!active) return;
+          retry = window.setTimeout(() => {
+            acknowledging = false;
+            observe();
+          }, VIEW_RETRY_MS);
+        });
       },
       { threshold: 1 },
     );
     const observe = (): void => {
       observer.disconnect();
       modalObserver.disconnect();
-      if (document.visibilityState === "visible") observer.observe(element);
+      if (!acknowledging && document.visibilityState === "visible") observer.observe(element);
     };
     // Closing a modal can reveal the heading without changing its intersection.
     const modalObserver = new MutationObserver(() => {
@@ -54,6 +66,8 @@ export function PermissionCard({
     observe();
     document.addEventListener("visibilitychange", observe);
     return () => {
+      active = false;
+      window.clearTimeout(retry);
       document.removeEventListener("visibilitychange", observe);
       observer.disconnect();
       modalObserver.disconnect();
@@ -62,7 +76,7 @@ export function PermissionCard({
 
   const decide = (allow: boolean): void => void window.reviewBuddy.decideTool(request.id, allow);
   return (
-    <section className="permission" aria-labelledby={heading} ref={ref}>
+    <section className="permission" aria-labelledby={heading} ref={ref} tabIndex={-1}>
       <h2 id={heading} ref={headingRef}>
         Allow {request.tool}?
       </h2>

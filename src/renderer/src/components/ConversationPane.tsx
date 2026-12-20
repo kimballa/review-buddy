@@ -301,6 +301,7 @@ export function ConversationPane({
   useLayoutEffect(() => {
     if (!revealApproval || !approvalRef.current || revealedApproval.current === approvalChat) return;
     approvalRef.current.scrollIntoView({ block: "start" });
+    approvalRef.current.focus({ preventScroll: true });
     revealedApproval.current = approvalChat;
   }, [approvalChat, revealApproval]);
 
