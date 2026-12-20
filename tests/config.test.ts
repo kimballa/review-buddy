@@ -53,6 +53,7 @@ describe("config TOML", () => {
     expect(config.theme).toBe("system");
     expect(config.cursor).toBe("bar");
     expect(config.showDone).toBe(true);
+    expect(config.autoApprove).toBe(false);
     expect(parseConfig('cursor = "invalid"').cursor).toBe("bar");
     expect(config.pollIntervalSeconds).toBe(15);
     expect(config.repositories).toEqual({ "o/r": { personalCodePaths: ["a/"], workingDirectory: "" } });
@@ -204,6 +205,7 @@ instruction = "Review the docs."
   expect(saved.repositories).not.toHaveProperty(["o/r"]);
   expect(applySettings(saved, { githubToken: "" }).agent.githubToken).toBe("");
   expect(() => applySettings(saved, { pollIntervalSeconds: 3 })).toThrow("poll interval");
+  expect(() => applySettings(saved, { autoApprove: "true" })).toThrow("Auto mode");
   expect(() => applySettings(saved, { repositories: { invalid: [] } })).toThrow("owner/repo");
   expect(() =>
     applySettings(saved, { repositories: { "o/r": { personalCodePaths: [], workingDirectory: 1 } } }),

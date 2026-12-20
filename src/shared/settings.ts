@@ -20,6 +20,7 @@ export interface SettingsFields {
   prefersReducedMotion: boolean | null;
   defaultRepo: string;
   pollIntervalSeconds: number;
+  autoApprove: boolean;
   reviewerSoftLimit: number;
   reviewerHardLimit: number;
   reviewerLogin: string;

@@ -65,6 +65,7 @@ export interface ToolsConfig {
 /** Parsed preferences with defaults applied. */
 export interface AppConfig {
   reviewAgents: Reviewer[];
+  autoApprove: boolean;
   reviewerSoftLimit: number;
   reviewerHardLimit: number;
   /** `owner/name` used when a bare PR number is added; empty when unset. */
@@ -124,6 +125,7 @@ function reviewerLimits(
 export function defaultConfig(): AppConfig {
   return {
     reviewAgents: [],
+    autoApprove: false,
     reviewerSoftLimit: 3,
     reviewerHardLimit: 8,
     defaultRepo: "",
@@ -205,6 +207,7 @@ export function parseConfig(text: string): AppConfig {
   const listWidth: number | undefined = wholeNumber(window.list_width);
   return {
     reviewAgents: parseReviewers(data),
+    autoApprove: agent.auto_approve === true,
     ...reviewerLimits(
       agent.reviewer_soft_limit ??
         Math.min(
@@ -317,6 +320,8 @@ ${windowBoundsToml(config.window)}maximized = ${config.window.maximized}
 [agent]
 # "codex" (Codex SDK, uses your ~/.codex login) or "fake" (canned replies, no credentials).
 kind = ${tomlValue(config.agent.kind)}
+# Approve eligible issue changes and reviewer launches automatically.
+auto_approve = ${config.autoApprove}
 # Per turn. Auto asks beyond the soft limit. Nothing above the hard limit starts.
 reviewer_soft_limit = ${config.reviewerSoftLimit}
 reviewer_hard_limit = ${config.reviewerHardLimit}
@@ -388,6 +393,7 @@ export function settingsView(config: AppConfig, trackedRepos: string[]): Setting
     prefersReducedMotion: config.prefersReducedMotion ?? null,
     defaultRepo: config.defaultRepo,
     pollIntervalSeconds: config.pollIntervalSeconds,
+    autoApprove: config.autoApprove,
     reviewerSoftLimit: config.reviewerSoftLimit,
     reviewerHardLimit: config.reviewerHardLimit,
     reviewerLogin: config.reviewerLogin,
@@ -415,6 +421,7 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
     "prefersReducedMotion",
     "defaultRepo",
     "pollIntervalSeconds",
+    "autoApprove",
     "reviewerSoftLimit",
     "reviewerHardLimit",
     "reviewerLogin",
@@ -453,6 +460,8 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
   if (pollIntervalSeconds !== undefined && !isPollInterval(pollIntervalSeconds)) {
     throw new Error("Enter a whole poll interval between 15 and 86,400 seconds (24 hours).");
   }
+  if (fields.autoApprove !== undefined && typeof fields.autoApprove !== "boolean")
+    throw new Error("Choose a valid Auto mode setting.");
   if (
     sandboxMode !== undefined &&
     sandboxMode !== "read-only" &&
@@ -506,6 +515,7 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
       prefersReducedMotion === undefined ? config.prefersReducedMotion : (prefersReducedMotion ?? undefined),
     defaultRepo,
     pollIntervalSeconds: pollIntervalSeconds ?? config.pollIntervalSeconds,
+    autoApprove: fields.autoApprove ?? config.autoApprove,
     ...reviewerLimits(
       fields.reviewerSoftLimit === undefined ? config.reviewerSoftLimit : fields.reviewerSoftLimit,
       fields.reviewerHardLimit === undefined ? config.reviewerHardLimit : fields.reviewerHardLimit,

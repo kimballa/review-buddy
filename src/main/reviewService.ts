@@ -227,16 +227,19 @@ export class ReviewService {
     return this.queue;
   }
 
-  private autoApprove = false;
   private nextPermission = 0;
   private readonly permissions = new Map<
     number,
     { request: ToolPermission; decide: (allow: boolean) => void }
   >();
 
-  setAutoApprove(enabled: boolean): void {
-    this.autoApprove = enabled;
+  setAutoApprove(enabled: boolean): SaveResult {
+    const result = this.updateConfig(
+      (fresh) => ({ ...fresh, autoApprove: enabled }),
+      `auto_approve = ${enabled}`,
+    );
     this.deps.onChange();
+    return result;
   }
 
   decideTool(id: number, allow: boolean): void {
@@ -252,7 +255,7 @@ export class ReviewService {
     requireApproval = false,
   ): Promise<void> {
     signal.throwIfAborted();
-    if (this.autoApprove && !requireApproval) return;
+    if (this.config.autoApprove && !requireApproval) return;
     const id = ++this.nextPermission;
     const allowed = await new Promise<boolean>((resolve) => {
       const cancel = () => this.decideTool(id, false);
@@ -306,7 +309,7 @@ export class ReviewService {
     }
     return {
       permission: this.permissions.values().next().value?.request,
-      autoApprove: this.autoApprove,
+      autoApprove: this.config.autoApprove,
       prs: this.deps.store
         .listPrs()
         .map((pr) => ({ ...pr, mine: !!login && pr.author.toLowerCase() === login })),

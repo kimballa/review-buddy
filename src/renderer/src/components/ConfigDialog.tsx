@@ -210,6 +210,14 @@ function ConfigFields({
         </div>
       </Section>
       <Section name="Agent">
+        <label className="config-check config-wide">
+          <input
+            type="checkbox"
+            checked={current.autoApprove}
+            onChange={(event) => change("autoApprove", event.target.checked)}
+          />
+          Auto mode
+        </label>
         {(["reviewerSoftLimit", "reviewerHardLimit"] as const).map((key) => (
           <label key={key}>
             {key === "reviewerSoftLimit" ? "Reviewers before approval" : "Maximum reviewers per turn"}

@@ -132,13 +132,14 @@ async function stubGh(args: string[]): Promise<string> {
 
 function makeService(store: Store): ReviewService {
   seedPrompts(dir);
+  const configFile = new ConfigFile(join(dir, "config.toml"));
   return new ReviewService({
     promptsDir: dir,
     store,
     github: new GhCliClient(stubGh),
     agent,
-    configFile: new ConfigFile(join(dir, "config.toml")),
-    config: { ...defaultConfig(), defaultRepo: "o/r" },
+    configFile,
+    config: configFile.load(),
     databasePath: ":memory:",
     demo: false,
     onChange: () => undefined,
@@ -147,6 +148,7 @@ function makeService(store: Store): ReviewService {
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "rb-service-"));
+  new ConfigFile(join(dir, "config.toml")).save({ ...defaultConfig(), defaultRepo: "o/r" });
   previousHeadChecks = null;
   signedOut = false;
   pr = {
@@ -207,6 +209,38 @@ describe("ReviewService", () => {
       expect(await service.saveSettings(draft.revision, { cursor: "block" }, confirm)).toEqual({ ok: true });
       expect(file.read()).toMatchObject({ theme: "dark", reviewerLogin: "other", cursor: "block" });
       expect(confirm).toHaveBeenCalledOnce();
+    } finally {
+      store.close();
+    }
+  });
+
+  it("persists Auto mode across restarts and shares it with Edit config", async () => {
+    const store = await Store.open(":memory:");
+    try {
+      const service = makeService(store);
+      const draft = service.getSettings();
+      if (!draft.ok) throw new Error(draft.error);
+      expect(draft.settings.autoApprove).toBe(false);
+      expect(service.setAutoApprove(true)).toEqual({ ok: true });
+      expect(service.snapshot().autoApprove).toBe(true);
+      const confirm = vi.fn(async () => false);
+      expect(await service.saveSettings(draft.revision, { cursor: "block" }, confirm)).toEqual({ ok: true });
+
+      const restarted = makeService(store);
+      expect(restarted.snapshot().autoApprove).toBe(true);
+      const settings = restarted.getSettings();
+      if (!settings.ok) throw new Error(settings.error);
+      expect(settings.settings.autoApprove).toBe(true);
+      expect(await restarted.saveSettings(settings.revision, { autoApprove: false }, confirm)).toEqual({
+        ok: true,
+      });
+      expect(restarted.snapshot().autoApprove).toBe(false);
+      expect(makeService(store).snapshot().autoApprove).toBe(false);
+      expect(confirm).not.toHaveBeenCalled();
+
+      writeFileSync(join(dir, "config.toml"), "[agent");
+      expect(restarted.setAutoApprove(true)).toMatchObject({ ok: false });
+      expect(restarted.snapshot().autoApprove).toBe(false);
     } finally {
       store.close();
     }

@@ -247,8 +247,9 @@ function registerIpc(service: ReviewService): void {
       : { ok: false, error: "Invalid issue." },
   );
   ipcMain.handle(IPC.setAutoApprove, (event, value: unknown) => {
-    if (event.senderFrame === mainWindow?.webContents.mainFrame && typeof value === "boolean")
-      service.setAutoApprove(value);
+    if (!mainWindow || event.senderFrame !== mainWindow.webContents.mainFrame || typeof value !== "boolean")
+      return { ok: false, error: "Invalid Auto mode request." };
+    return service.setAutoApprove(value);
   });
   ipcMain.handle(IPC.decideTool, (event, id: unknown, allow: unknown) => {
     if (
