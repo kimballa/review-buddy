@@ -250,7 +250,7 @@ export class TurnQueue {
       return { kind: "followUp", activity: state.activity.splice(0) };
     }
     if (state.reviewerSelectionPending) {
-      state.reviewerSelectionPending = false;
+      // Keep this request pending until the running selection settles so retries coalesce.
       return { kind: "reviewerSelection" };
     }
     const requestId = state.reviewerRequests.values().next().value;
@@ -282,6 +282,7 @@ export class TurnQueue {
       .catch((error: unknown) => log.error("agent", `${prKey} turn crashed`, error))
       .finally(() => {
         state.activeChat = [];
+        if (job.kind === "reviewerSelection") state.reviewerSelectionPending = false;
         state.running = false;
         this.pump(prKey);
       });

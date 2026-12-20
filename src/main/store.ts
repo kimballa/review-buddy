@@ -528,6 +528,18 @@ export class Store {
     }
   }
 
+  canRetryReviewerSelection(key: string): boolean {
+    return !!this.db
+      .prepare(
+        "SELECT 1 FROM prs WHERE key=? AND tracked=1 AND reviewer_selection_retry_sha<>'' AND reviewer_selection_retry_sha=last_reviewed_sha",
+      )
+      .get(key);
+  }
+
+  setReviewerSelectionRetry(key: string, head: string): void {
+    this.db.prepare("UPDATE prs SET reviewer_selection_retry_sha=? WHERE key=?").run(head, key);
+  }
+
   beginChatReview(key: string, head: string, context: string): number {
     return this.transaction(() => {
       const request = this.addMessage(

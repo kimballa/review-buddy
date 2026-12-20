@@ -658,8 +658,30 @@ export class ReviewService {
     if (!body || !pr) return;
     if (/^retry chat$/i.test(body) && this.queue.retryChat(key)) return;
     if (/^retry reviewer selection$/i.test(body)) {
-      this.deps.store.addMessage(key, "user", body);
-      this.queue.requestReviewerSelection(key);
+      const { store, onChange } = this.deps;
+      if (store.canRetryReviewerSelection(key)) {
+        store.addMessage(key, "user", body);
+        this.queue.requestReviewerSelection(key);
+      } else {
+        store.addMessage(
+          key,
+          "system",
+          "Reviewer selection has no outstanding failure for the reviewed revision.",
+        );
+        onChange(key);
+      }
+      return;
+    }
+    if (/^retry specialist triage$/i.test(body)) {
+      const { store, onChange } = this.deps;
+      const pending = store.pendingChatReview(key);
+      if (pending) {
+        store.addMessage(key, "user", body);
+        this.queue.requestReviewers(key, pending.id);
+      } else {
+        store.addMessage(key, "system", "Specialist triage has no saved work to retry.");
+        onChange(key);
+      }
       return;
     }
     const named = /^start\s+(?:the\s+)?(.+?)\s+reviewer[.!]?$/i.exec(body)?.[1];
@@ -1170,8 +1192,9 @@ export class ReviewService {
       const context: PromptContext = await this.promptContext(pr);
       wave.parent.signal.throwIfAborted();
       if (job.kind === "reviewerSelection") {
-        const details = await this.prDetails(pr);
         const { store } = this.deps;
+        if (!store.canRetryReviewerSelection(key)) return;
+        const details = await this.prDetails(pr);
         wave.parent.signal.throwIfAborted();
         if (details.headSha !== store.getPr(key)?.lastReviewedSha) {
           store.addMessage(
@@ -1226,11 +1249,15 @@ export class ReviewService {
           !store.changeReviewerRequest(key, request.id, "queued", "running")
         )
           return;
-        await this.runSpecialists(pr, context, details, patch, reviewers, template, {
-          id: request.id,
-          diff,
-          outcomes,
-        });
+        await this.runSpecialists(
+          pr,
+          context,
+          details,
+          patch,
+          reviewers,
+          { id: request.id, diff, outcomes, mode: "approval" },
+          template,
+        );
         return;
       }
       const threadId: string = this.deps.store.getAgentThreadId(key);
@@ -1239,7 +1266,7 @@ export class ReviewService {
         job.kind === "firstLook" ? "on-first-look" : job.kind === "followUp" ? "on-new-patch" : "on-message",
         this.deps.promptsDir,
       );
-      let firstLook: { details: PrDetails; patch: string } | undefined;
+      let firstLook: ReviewSnapshot | undefined;
       let reviewedSha: string | undefined;
       if (job.kind === "firstLook") {
         const details = await this.prDetails(pr);
@@ -1333,16 +1360,16 @@ export class ReviewService {
       }
       const message: string = error instanceof Error ? error.message : String(error);
       log.error("agent", `${key} ${this.deps.agent.name} turn failed`, error);
-      let retry = "";
+      let failure = `${this.deps.agent.name} could not run: ${message}`;
       if (recovering && job.kind === "chat") {
         this.queue.pauseChat(key);
-        retry =
-          " Triage recovery failed. Your messages are queued. Send “Retry chat” or another message to try again.";
+        failure =
+          "Specialist triage recovery failed. Your messages are queued. Send “Retry chat” to try again.";
+      } else if (recovering) {
+        failure = "Specialist triage recovery failed. Send “Retry specialist triage” to try again.";
+      } else if (job.kind === "reviewerSelection") {
+        failure = "Reviewer selection retry failed. Send “Retry reviewer selection” to try again.";
       }
-      const failure =
-        job.kind === "reviewerSelection"
-          ? "Reviewer selection retry failed. Send “Retry reviewer selection” to try again."
-          : `${this.deps.agent.name} could not run: ${message}${retry}`;
       this.deps.store.addMessage(key, "system", failure);
       await this.noteGhFailure(error, false);
     }
@@ -1698,7 +1725,7 @@ export class ReviewService {
   private async specialistReviews(
     pr: TrackedPr,
     context: PromptContext,
-    details: PrDetails,
+    details: ReviewSnapshot["details"],
     patch: string,
   ): Promise<void> {
     const reviewers = reviewersFor(this.config.reviewAgents, pr.repo);
@@ -1710,14 +1737,16 @@ export class ReviewService {
       const choose = templateFor("choose-reviewers", promptsDir);
       const table = reviewers.map(({ name, trigger }) => ({ name, trigger }));
       this.handOff(key, "choosing reviewers", choose);
+      const threadId = store.getAgentThreadId(key);
+      const instructions = expand(choose, { REVIEWERS: JSON.stringify(table, null, 2) });
       const selection = await this.runAgent(
         {
           prKey: key,
-          threadId: store.getAgentThreadId(key),
+          threadId,
           history: this.mainHistory(key),
           reviewerNames: table.map((row) => row.name),
         },
-        expand(choose, { REVIEWERS: JSON.stringify(table, null, 2) }),
+        threadId ? instructions : wholePrContext(context, details, patch) + "\n\n" + instructions,
       );
       const parsed: unknown = JSON.parse(selection.text)?.reviewers;
       if (!Array.isArray(parsed)) throw new Error("Invalid reviewer selection.");
@@ -1726,11 +1755,14 @@ export class ReviewService {
     } catch {
       if (this.waves.get(key)?.parent.signal.aborted || !store.getPr(key)) return;
       log.warn("agent", `${key} reviewer selection failed`);
-      store.addMessage(
-        key,
-        "system",
-        "ReviewBuddy could not select specialists. Send “Retry reviewer selection” to try again.",
-      );
+      store.transaction(() => {
+        store.setReviewerSelectionRetry(key, details.headSha);
+        store.addMessage(
+          key,
+          "system",
+          "ReviewBuddy could not select specialists. Send “Retry reviewer selection” to try again.",
+        );
+      });
       return;
     }
     const available = new Map(reviewers.map((row) => [row.name, row]));
@@ -1740,25 +1772,38 @@ export class ReviewService {
     const selected = matches
       .filter((row, i) => matches.findIndex((r) => r.name.toLowerCase() === row.name.toLowerCase()) === i)
       .slice(0, this.config.reviewerHardLimit);
-    if (!selected.length) {
-      store.addMessage(key, "activity", "ReviewBuddy selected no specialists.");
-      return;
-    }
+    const automatic = selected.slice(0, this.config.reviewerSoftLimit);
     const additional = selected.slice(this.config.reviewerSoftLimit);
-    if (additional.length) {
-      store.addMessage(key, "agent", reviewerRequestBody(additional.map(({ name }) => name)), {
-        reviewerRequest: "pending",
+    const id = store.transaction(() => {
+      store.setReviewerSelectionRetry(key, "");
+      if (!selected.length) store.addMessage(key, "activity", "ReviewBuddy selected no specialists.");
+      if (additional.length) {
+        store.addMessage(key, "agent", reviewerRequestBody(additional.map(({ name }) => name)), {
+          reviewerRequest: "pending",
+        });
+      }
+      if (automatic.length) {
+        return store.beginChatReview(key, details.headSha, wholePrContext(context, details, patch));
+      }
+    });
+    onChange(key);
+    if (id === undefined) return;
+    try {
+      await this.runSpecialists(pr, context, details, patch, automatic, {
+        id,
+        diff: details.headSha,
+        outcomes: [],
+        mode: "automatic",
       });
-      onChange(key);
-    }
-    if (this.config.reviewerSoftLimit)
-      await this.runSpecialists(
-        pr,
-        context,
-        details,
-        patch,
-        selected.slice(0, this.config.reviewerSoftLimit),
+    } catch {
+      if (this.waves.get(key)?.parent.signal.aborted || !store.getPr(key)) return;
+      log.warn("agent", `${key} specialist triage failed`);
+      store.addMessage(
+        key,
+        "system",
+        "Specialist triage failed. Send “Retry specialist triage” to combine the saved findings.",
       );
+    }
   }
 
   private async collectReviews(
@@ -1768,7 +1813,7 @@ export class ReviewService {
     patch: string,
     selected: Reviewer[],
     template: string,
-    request?: { id: number; diff: string; outcomes: ConversationMessage[] },
+    request?: { id: number; diff: string; outcomes: ConversationMessage[]; mode?: "approval" | "automatic" },
     signal?: AbortSignal,
   ): Promise<Array<{ name: string; feedback: string }>> {
     const { key } = pr;
@@ -1788,7 +1833,7 @@ export class ReviewService {
         if (wave.parent.signal.aborted || wave.specialists.signal.aborted) return null;
         store.addMessage(key, "activity", "Launching " + name + "...", {
           launch: name,
-          ...(signal ? metadata : {}),
+          ...(signal || request?.mode === "automatic" ? metadata : {}),
         });
         store.addMessage(key, "activity", "ReviewBuddy requested a review.", { template, reviewer: name });
         const id = reviewerConversationId(name);
@@ -1823,31 +1868,34 @@ export class ReviewService {
     details: PrDetails,
     patch: string,
     selected: Reviewer[],
+    request: { id: number; diff: string; outcomes: ConversationMessage[]; mode: "approval" | "automatic" },
     template: string = templateFor("specialist-review", this.deps.promptsDir),
-    request?: { id: number; diff: string; outcomes: ConversationMessage[] },
   ): Promise<void> {
     const { key } = pr;
     const { store, promptsDir } = this.deps;
-    const metadata = { reviewerRequestId: request?.id, reviewerDiff: request?.diff };
+    const metadata = { reviewerRequestId: request.id, reviewerDiff: request.diff };
     const feedback = await this.collectReviews(pr, context, details, patch, selected, template, request);
     this.waves.get(key)?.parent.signal.throwIfAborted();
-    if (!feedback.length) {
-      if (request) store.changeReviewerRequest(key, request.id, "running", "retry");
-      return;
+    let reply: AgentReply | undefined;
+    if (feedback.length) {
+      const combine = templateFor("combine-reviews", promptsDir);
+      this.handOff(key, "combining specialist feedback", combine);
+      const threadId = store.getAgentThreadId(key);
+      const instructions = expand(combine, { FEEDBACK: JSON.stringify(feedback, null, 2) });
+      reply = await this.runAgent(
+        { prKey: key, threadId, history: this.mainHistory(key) },
+        threadId ? instructions : wholePrContext(context, details, patch) + "\n\n" + instructions,
+      );
     }
-    const combine = templateFor("combine-reviews", promptsDir);
-    this.handOff(key, "combining specialist feedback", combine);
-    const threadId = store.getAgentThreadId(key);
-    const instructions = expand(combine, { FEEDBACK: JSON.stringify(feedback, null, 2) });
-    const reply = await this.runAgent(
-      { prKey: key, threadId, history: this.mainHistory(key) },
-      threadId ? instructions : wholePrContext(context, details, patch) + "\n\n" + instructions,
-    );
     store.transaction(() => {
-      if (reply.threadId) store.setAgentThreadId(key, reply.threadId);
-      store.addMessage(key, "agent", reply.text, metadata);
-      this.applyDirectives(key, parseDirectives(reply.text));
-      if (request) {
+      if (reply) {
+        if (reply.threadId) store.setAgentThreadId(key, reply.threadId);
+        store.addMessage(key, "agent", reply.text, metadata);
+        this.applyDirectives(key, parseDirectives(reply.text));
+      }
+      if (request.mode === "automatic") {
+        store.finishChatReview(key, request.id);
+      } else {
         store.changeReviewerRequest(
           key,
           request.id,

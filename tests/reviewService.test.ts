@@ -421,12 +421,28 @@ describe("ReviewService", () => {
     const store = await Store.open(":memory:");
     const service = makeService(store);
     const key = "o/r#7";
-    service.saveReviewers([{ repo: "", name: "Docs", trigger: "as needed", instruction: "Review docs" }]);
+    service.saveReviewers(
+      ["Docs", "API"].map((name) => ({
+        repo: "",
+        name,
+        trigger: "as needed",
+        instruction: `Review ${name}`,
+      })),
+    );
+    service.currentConfig.reviewerSoftLimit = 1;
     const run = agent.runTurn.bind(agent);
-    let selectionAttempts = 0;
+    const attempts: Array<{ threadId: string; prompt: string }> = [];
+    let finishSelection!: () => void;
+    const selection = new Promise<void>((resolve) => {
+      finishSelection = resolve;
+    });
     agent.runTurn = async (conversation, prompt) => {
-      if (conversation.reviewerNames && ++selectionAttempts === 1)
-        return { threadId: "discarded-selection", text: "Invalid selector output" };
+      if (conversation.reviewerNames) {
+        attempts.push({ threadId: conversation.threadId, prompt });
+        if (attempts.length === 1)
+          return { threadId: "discarded-selection", text: "Invalid selector output" };
+        await selection;
+      }
       return run(conversation, prompt);
     };
     await service.addPr(key);
@@ -438,12 +454,62 @@ describe("ReviewService", () => {
     expect(service.messages(key).at(-1)?.body).toContain("Retry reviewer selection");
     expect(service.messages(key).some(({ body }) => body.includes("could not run"))).toBe(false);
 
+    store.setAgentThreadId(key, "");
+    try {
+      service.sendMessage(key, "Retry reviewer selection");
+      await vi.waitFor(() => expect(attempts).toHaveLength(2));
+      expect(attempts[1]).toMatchObject({ threadId: "", prompt: expect.stringContaining(patchText.trim()) });
+      service.sendMessage(key, "Retry reviewer selection");
+      service.sendMessage(key, "Retry reviewer selection");
+    } finally {
+      finishSelection();
+    }
+    await service.turns.whenIdle(key);
     service.sendMessage(key, "Retry reviewer selection");
     await service.turns.whenIdle(key);
-    expect(selectionAttempts).toBe(2);
+    expect(attempts).toHaveLength(2);
     expect(agent.prompts.filter((prompt) => prompt.startsWith("[skill:first-look]"))).toHaveLength(1);
     expect(service.messages(key)).toContainEqual(original);
     expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(["Docs"]);
+    const cards = service.messages(key).filter(({ reviewerRequest }) => reviewerRequest === "pending");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].body).toContain('{"reviewers":["API"]}');
+    expect(store.canRetryReviewerSelection(key)).toBe(false);
+    store.close();
+  });
+
+  it("recovers automatic specialist triage from saved reports without selecting or launching again", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    service.saveReviewers([{ repo: "", name: "Docs", trigger: "as needed", instruction: "Review docs" }]);
+    const run = agent.runTurn.bind(agent);
+    let failSelection = true;
+    agent.runTurn = async (conversation, prompt) => {
+      if (conversation.reviewerNames && failSelection) {
+        failSelection = false;
+        return { threadId: conversation.threadId, text: "Invalid selector output" };
+      }
+      if (prompt.startsWith("Fold the specialist feedback")) throw new Error("Synthesis failed");
+      return run(conversation, prompt);
+    };
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+
+    service.sendMessage(key, "Retry reviewer selection");
+    await service.turns.whenIdle(key);
+    expect(service.messages(key).at(-1)?.body).toContain("Retry specialist triage");
+    expect(store.canRetryReviewerSelection(key)).toBe(false);
+    expect(store.pendingChatReview(key)?.head).toBe(pr.head);
+
+    service.sendMessage(key, "Retry reviewer selection");
+    service.sendMessage(key, "Retry specialist triage");
+    await service.turns.whenIdle(key);
+    expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(["Docs"]);
+    const recovery = agent.prompts.find((prompt) => prompt.startsWith("Recover interrupted triage"));
+    expect(recovery).toContain(patchText.trim());
+    expect(recovery).toContain("backfill");
+    expect(store.pendingChatReview(key)).toBeUndefined();
     store.close();
   });
 
