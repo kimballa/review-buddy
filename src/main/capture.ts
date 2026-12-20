@@ -80,7 +80,12 @@ export async function captureScreenshots(window: BrowserWindow, directory: strin
   await window.webContents.executeJavaScript('document.querySelector(".prompt-toggle").click()');
   await sleep(200);
   await shoot(window, directory, "review-buddy-specialist.png");
-  await window.webContents.executeJavaScript('document.querySelector(".breadcrumb a").click()');
+  await window.webContents.executeJavaScript(
+    'document.querySelector(".review-tabs > button:nth-child(2)").click()',
+  );
+  await sleep(200);
+  await shoot(window, directory, "review-buddy-issues.png");
+  await window.webContents.executeJavaScript('document.querySelector(".review-tabs > button").click()');
   await sleep(200);
   await window.webContents.executeJavaScript('document.querySelector("[aria-label=Settings]").click()');
   await sleep(200);

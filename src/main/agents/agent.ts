@@ -11,6 +11,7 @@ export interface AgentConversation {
   /** Full stored backscroll, oldest first, for agents that do not keep their own history. */
   history: ConversationMessage[];
   reviewerNames?: string[];
+  tools?: { specs: object[]; call: (name: string, args: unknown) => Promise<unknown> };
   onReasoning?: (summary: string) => void;
   onNativeReviewer?: (event: NativeReviewerEvent) => void;
   model?: string;

@@ -10,6 +10,8 @@ import { ciIndicator } from "../../../shared/ciStatus";
 import type { PrFileIndex } from "../../../shared/codeRefs";
 import { composerKeyAction } from "../../../shared/composerKeys";
 import type { ComposerKeyAction } from "../../../shared/composerKeys";
+import { Issues } from "./Issues";
+import type { Issue } from "../../../shared/types";
 import { CiIndicator } from "./CiIndicator";
 import { Markdown } from "./Markdown";
 import { PromptText } from "./PromptText";
@@ -28,6 +30,10 @@ const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "C
 export interface ConversationPaneProps {
   /** Selected PR. */
   pr: TrackedPr;
+  issues: Issue[];
+  attachment?: Issue;
+  attach: (issue?: Issue) => void;
+  onClose: () => void;
   /** Its conversation, oldest first; undefined while it loads. */
   messages: ConversationMessage[] | undefined;
   /** Agent activity for the PR, if any. */
@@ -148,6 +154,10 @@ function MessageView({
  */
 export function ConversationPane({
   pr,
+  issues,
+  attachment,
+  attach,
+  onClose,
   messages: allMessages,
   activity,
   agentName,
@@ -156,7 +166,10 @@ export function ConversationPane({
   setDraft,
   onPostQuestions,
 }: ConversationPaneProps): ReactElement {
-  const [choice, setChoice] = useState({ key: pr.key, id: "" });
+  const [choice, setChoice] = useState("");
+  const [tabs, setTabs] = useState<string[]>([]);
+  const showIssues = choice === "issues";
+  const open = issues.filter((i) => i.status === "open").length;
   const reviewers = new Map<string, string>();
   const nativeStatuses = new Map<string, string>();
   for (const { reviewer, nativeThreadId, role, body } of allMessages ?? []) {
@@ -165,7 +178,7 @@ export function ConversationPane({
     reviewers.set(id, reviewer);
     if (nativeThreadId && role === "activity") nativeStatuses.set(id, body);
   }
-  const reviewerId = choice.key === pr.key && reviewers.has(choice.id) ? choice.id : "";
+  const reviewerId = reviewers.has(choice) ? choice : "";
   const reviewer = reviewers.get(reviewerId) ?? "";
   const messages = allMessages?.filter(
     (message) =>
@@ -184,7 +197,8 @@ export function ConversationPane({
   }
   const running = reviewerId ? activity?.runningReviewers?.includes(reviewerId) : activity?.running;
   function select(id: string): void {
-    setChoice({ key: pr.key, id });
+    if (reviewers.has(id)) setTabs((current) => (current.includes(id) ? current : [...current, id]));
+    setChoice(id);
   }
   // Refetched when the conversation grows so a skill added since the last message still links.
   const skills: ReadonlySet<string> = useSkillNames(allMessages?.length);
@@ -229,7 +243,7 @@ export function ConversationPane({
     };
     frame = requestAnimationFrame(follow);
     return () => cancelAnimationFrame(frame);
-  }, [lastId, pr.key, reviewerId, animatingAppend, running]);
+  }, [lastId, pr.key, reviewerId, animatingAppend, running, showIssues]);
 
   // Size the composer to its content; CSS caps it at 8 lines.
   useLayoutEffect(() => {
@@ -237,7 +251,7 @@ export function ConversationPane({
     if (!box) return;
     box.style.height = "auto";
     box.style.height = `${box.scrollHeight}px`;
-  }, [draft, reviewer]);
+  }, [draft, reviewer, showIssues]);
 
   useEffect(() => {
     let live: boolean = true;
@@ -299,7 +313,13 @@ export function ConversationPane({
     const text: string = draft.trim();
     if (!text || reviewer) return;
     setDraft("");
-    void window.reviewBuddy.sendMessage(pr.key, text);
+    attach();
+    void window.reviewBuddy.sendMessage(
+      pr.key,
+      attachment
+        ? `The reviewer wants to discuss this issue: ${attachment.body}. Reviewer feedback: ${text}`
+        : text,
+    );
   }
 
   const queuedCount: number = activity?.queuedMessageIds.length ?? 0;
@@ -323,6 +343,11 @@ export function ConversationPane({
           {pr.threadsTotal > 0 && (
             <span>
               {pr.threadsUnresolved} of {pr.threadsTotal} threads unresolved
+            </span>
+          )}
+          {issues.length > 0 && (
+            <span>
+              {open} / {issues.length} local issues open
             </span>
           )}
           <TagChips pr={pr} />
@@ -370,13 +395,18 @@ export function ConversationPane({
                 </svg>
               </button>
             </Tooltip>
+            <Tooltip content="Close review">
+              <button className="btn icon" aria-label="Close review" onClick={onClose}>
+                ×
+              </button>
+            </Tooltip>
             <div
               popover="auto"
               id="conversations"
               className="popup"
               onClick={(e) => e.currentTarget.hidePopover()}
             >
-              <button aria-pressed={!reviewerId} onClick={() => select("")}>
+              <button aria-pressed={!reviewerId && !showIssues} onClick={() => select("")}>
                 ReviewBuddy (main)
               </button>
               {[...reviewers].map(([id, name]) => (
@@ -395,116 +425,159 @@ export function ConversationPane({
           </div>
         )}
       </header>
-      {reviewer && (
-        <div className="breadcrumb">
-          <a
-            href="#conversation"
-            onClick={(e) => {
-              e.preventDefault();
-              select("");
+      <nav className="review-tabs" aria-label="Review tabs">
+        <button aria-pressed={!reviewerId && !showIssues} onClick={() => select("")}>
+          Agent
+        </button>
+        <button aria-pressed={showIssues} onClick={() => select("issues")}>
+          Issues{open > 0 && " · " + open}
+        </button>
+        {tabs.map(
+          (id) =>
+            reviewers.has(id) && (
+              <span key={id}>
+                <button aria-pressed={reviewerId === id} onClick={() => select(id)}>
+                  {reviewers.get(id)}
+                </button>
+                <button
+                  aria-label={"Close " + reviewers.get(id)}
+                  onClick={() => {
+                    setTabs(tabs.filter((t) => t !== id));
+                    if (reviewerId === id) select("");
+                  }}
+                >
+                  ×
+                </button>
+              </span>
+            ),
+        )}
+      </nav>
+      {showIssues ? (
+        <Issues
+          prKey={pr.key}
+          issues={issues}
+          fileIndex={fileIndex}
+          discuss={(issue) => {
+            attach(issue);
+            select("");
+            requestAnimationFrame(() => composerRef.current?.focus());
+          }}
+          post={onPostQuestions}
+        />
+      ) : (
+        <>
+          <div
+            id="conversation"
+            className="thread"
+            ref={threadRef}
+            tabIndex={0}
+            aria-live="polite"
+            onScroll={(event) => {
+              const thread = event.currentTarget;
+              followThread.current = thread.scrollHeight - thread.scrollTop - thread.clientHeight <= 24;
             }}
           >
-            &lt;&lt; Back to ReviewBuddy
-          </a>{" "}
-          / {reviewer}
-        </div>
-      )}
-      <div
-        id="conversation"
-        className="thread"
-        ref={threadRef}
-        tabIndex={0}
-        aria-live="polite"
-        onScroll={(event) => {
-          const thread = event.currentTarget;
-          followThread.current = thread.scrollHeight - thread.scrollTop - thread.clientHeight <= 24;
-        }}
-      >
-        {messages?.length === 0 && <div className="msg activity">No activity yet.</div>}
-        {entries.map(({ message, reasoning }) => {
-          if (reasoning) {
-            return (
-              <details className="reasoning" key={message.id}>
-                <summary>Reasoning</summary>
-                <ReactMarkdown
-                  allowedElements={["p", "strong", "em", "ul", "ol", "li", "pre", "code", "br"]}
-                  unwrapDisallowed
+            {messages?.length === 0 && <div className="msg activity">No activity yet.</div>}
+            {entries.map(({ message, reasoning }) => {
+              if (reasoning) {
+                return (
+                  <details className="reasoning" key={message.id}>
+                    <summary>Reasoning</summary>
+                    <ReactMarkdown
+                      allowedElements={["p", "strong", "em", "ul", "ol", "li", "pre", "code", "br"]}
+                      unwrapDisallowed
+                    >
+                      {reasoning.join("\n\n")}
+                    </ReactMarkdown>
+                  </details>
+                );
+              }
+              const entering: boolean = message.id > appendedAfter && !settled.has(message.id);
+              return (
+                <div
+                  key={message.id}
+                  className={`msg-slot${entering ? " enter" : ""}`}
+                  onAnimationEnd={(event) => {
+                    if (event.target === event.currentTarget) {
+                      setSettled((ids) => new Set(ids).add(message.id));
+                    }
+                  }}
                 >
-                  {reasoning.join("\n\n")}
-                </ReactMarkdown>
-              </details>
-            );
-          }
-          const entering: boolean = message.id > appendedAfter && !settled.has(message.id);
-          return (
-            <div
-              key={message.id}
-              className={`msg-slot${entering ? " enter" : ""}`}
-              onAnimationEnd={(event) => {
-                if (event.target === event.currentTarget) {
-                  setSettled((ids) => new Set(ids).add(message.id));
-                }
-              }}
-            >
-              <div className="msg-clip">
-                <MessageView
-                  message={message}
-                  agentName={reviewer || agentName}
-                  select={select}
-                  fileIndex={fileIndex}
-                  queued={activity?.queuedMessageIds.includes(message.id) ?? false}
-                  onPostQuestions={onPostQuestions}
-                  skills={skills}
-                />
+                  <div className="msg-clip">
+                    <MessageView
+                      message={message}
+                      agentName={reviewer || agentName}
+                      select={select}
+                      fileIndex={fileIndex}
+                      queued={activity?.queuedMessageIds.includes(message.id) ?? false}
+                      onPostQuestions={onPostQuestions}
+                      skills={skills}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+            {running && (
+              <div className="status">
+                <span className="thinking">
+                  {reviewer || agentName} is working{queueStatus}
+                </span>
               </div>
-            </div>
-          );
-        })}
-        {running && (
-          <div className="status">
-            <span className="thinking">
-              {reviewer || agentName} is working{queueStatus}
-            </span>
+            )}
           </div>
-        )}
-      </div>
-      <div className="composer">
-        <textarea
-          ref={composerRef}
-          disabled={!!reviewer}
-          value={reviewer ? "" : draft}
-          placeholder={
-            reviewer
-              ? "Read-only conversation"
-              : `Ask ${agentName} about this PR… (↵ to send, ${NEWLINE_HINT} for a new line)`
-          }
-          aria-label="Message the agent"
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            const action: ComposerKeyAction = composerKeyAction({
-              key: event.key,
-              isComposing: event.nativeEvent.isComposing,
-              keyCode: event.keyCode,
-              metaKey: event.metaKey,
-              ctrlKey: event.ctrlKey,
-              shiftKey: event.shiftKey,
-            });
-            if (action === "none") return;
-            event.preventDefault();
-            if (action === "submit") {
-              send();
-              return;
-            }
-            // Cmd/Ctrl+Enter insert nothing natively, so add the newline at the caret ourselves.
-            const textarea: HTMLTextAreaElement = event.currentTarget;
-            textarea.setRangeText("\n", textarea.selectionStart, textarea.selectionEnd, "end");
-            setDraft(textarea.value);
-          }}
-        />
-        <button className="btn primary magenta" onClick={send} disabled={!!reviewer || !draft.trim()}>
-          Send
-        </button>
-      </div>
+          <div>
+            {attachment && !reviewer && (
+              <div className="issue-attachment">
+                <span>
+                  Discuss · {attachment.code || "#" + attachment.id} · {attachment.body}
+                </span>
+                <button className="btn icon" aria-label="Remove attachment" onClick={() => attach()}>
+                  ×
+                </button>
+              </div>
+            )}
+            <div className="composer">
+              <textarea
+                ref={composerRef}
+                disabled={!!reviewer}
+                value={reviewer ? "" : draft}
+                placeholder={
+                  reviewer
+                    ? "Read-only conversation"
+                    : attachment
+                      ? `Discuss this issue… (${NEWLINE_HINT} to send)`
+                      : `Ask ${agentName} about this PR… (↵ to send, ${NEWLINE_HINT} for a new line)`
+                }
+                aria-label="Message the agent"
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  const action: ComposerKeyAction = composerKeyAction({
+                    key: event.key,
+                    isComposing: event.nativeEvent.isComposing,
+                    keyCode: event.keyCode,
+                    metaKey: event.metaKey,
+                    ctrlKey: event.ctrlKey,
+                    shiftKey: event.shiftKey,
+                  });
+                  if (action === "none") return;
+                  event.preventDefault();
+                  if (action === "submit" || (attachment && (event.metaKey || event.ctrlKey))) {
+                    send();
+                    return;
+                  }
+                  // Cmd/Ctrl+Enter insert nothing natively, so add the newline at the caret ourselves.
+                  const textarea: HTMLTextAreaElement = event.currentTarget;
+                  textarea.setRangeText("\n", textarea.selectionStart, textarea.selectionEnd, "end");
+                  setDraft(textarea.value);
+                }}
+              />
+              <button className="btn primary magenta" onClick={send} disabled={!!reviewer || !draft.trim()}>
+                Send
+              </button>
+            </div>
+          </div>
+        </>
+      )}
     </section>
   );
 }

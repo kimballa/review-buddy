@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { errorText, log } from "../log";
-import type { AgentReply, NativeReviewerEvent } from "./agent";
+import type { AgentConversation, AgentReply, NativeReviewerEvent } from "./agent";
 
 type RecordValue = Record<string, unknown>;
 type Reject = (reason: Error) => void;
@@ -21,6 +21,7 @@ type Route = {
   statusVersion?: number;
 };
 type Turn = {
+  tools?: AgentConversation["tools"];
   id?: string;
   onReasoning?: (summary: string) => void;
   pendingReasoning: Map<string, string[]>;
@@ -130,6 +131,7 @@ export class CodexAppServer {
     outputSchema: RecordValue | undefined,
     report: Route["report"],
     onReasoning?: Turn["onReasoning"],
+    tools?: AgentConversation["tools"],
   ): Promise<AgentReply> {
     await this.ready;
     // Start directly in the existing runtime directory, including for read-only turns.
@@ -137,7 +139,7 @@ export class CodexAppServer {
     const result = fields(
       await (threadId
         ? this.request("thread/resume", { ...params, threadId, excludeTurns: true })
-        : this.startThread(params)),
+        : this.startThread({ ...params, dynamicTools: tools?.specs })),
     );
     const id = fields(result.thread).id;
     if (typeof id !== "string") throw new Error("Codex App Server did not return a thread ID.");
@@ -151,6 +153,7 @@ export class CodexAppServer {
         resolve,
         reject,
         onReasoning,
+        tools,
       });
     });
     const start = this.request("turn/start", {
@@ -303,6 +306,28 @@ export class CodexAppServer {
     });
   }
 
+  private async toolCall(id: string | number, params: RecordValue): Promise<void> {
+    const turn = typeof params.threadId === "string" ? this.turns.get(params.threadId) : undefined;
+    let text: string,
+      success = false;
+    try {
+      if (
+        !turn?.tools ||
+        !turn.id ||
+        params.turnId !== turn.id ||
+        turn.completed.has(turn.id) ||
+        typeof params.tool !== "string" ||
+        params.namespace != null
+      )
+        throw new Error("Unavailable tool or turn.");
+      text = JSON.stringify(await turn.tools.call(params.tool, params.arguments));
+      success = true;
+    } catch (error) {
+      text = error instanceof Error ? error.message : "Tool failed";
+    }
+    if (!this.closed) this.write({ id, result: { success, contentItems: [{ type: "inputText", text }] } });
+  }
+
   private receive(line: string): void {
     if (this.closed) return;
     let message: RecordValue;
@@ -313,7 +338,11 @@ export class CodexAppServer {
     }
     if (typeof message.method === "string") {
       if (typeof message.id === "string" || typeof message.id === "number") {
-        // This client never grants tool, command, or permission requests.
+        if (message.method === "item/tool/call") {
+          void this.toolCall(message.id, fields(message.params));
+          return;
+        }
+        // Sandbox escalation and other interactive requests stay disabled.
         this.write({
           id: message.id,
           error: { code: -32601, message: "ReviewBuddy does not handle interactive requests." },

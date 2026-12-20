@@ -115,8 +115,8 @@ If ReviewBuddy cannot find `codex`, each agent turn fails with a note in the con
 so; install it or set `[tools] codex_path` (find it with `which codex`) and restart ReviewBuddy.
 
 **Prompt-injection risk:** the agent reads PR descriptions, comments, and patches written by other
-people, and text in them can try to instruct it. Turns run without approval prompts, so the sandbox
-is the safety boundary. By default the agent is `read-only` with network off. ReviewBuddy fetches
+people, and text in them can try to instruct it. Codex commands run without escalation prompts. The Auto switch
+only affects ReviewBuddy tools and leaves the Codex sandbox unchanged. By default the agent is `read-only` with network off. ReviewBuddy fetches
 patches with `gh` itself and puts them in the prompt, so this costs little. A prompt-injected diff
 therefore cannot make the agent run your authenticated `gh` to post to GitHub.
 
@@ -141,8 +141,14 @@ directly in their runtime directory without creating a Git worktree.
 
 Use **Settings → Review agents** to add specialist reviewers. After the first look, ReviewBuddy
 chooses reviewers by trigger and incorporates their findings. Click a reviewer’s name or use the
-conversation menu to read their review. The menu also shows native Codex child threads and their
-status when ReviewBuddy runs through App Server.
+conversation menu to open their review in a tab. You can also ask for a specialist in chat,
+including a one-off review without configuring it first. The menu shows native Codex child threads
+and their status when ReviewBuddy runs through App Server.
+
+**Issues** tracks findings locally for each PR. Discuss attaches a finding to the main conversation
+(Cmd/Ctrl+Enter sends it). Post comment opens an editable GitHub draft for you to confirm.
+ReviewBuddy asks before tool-driven reviewer launches and issue changes. **Auto** allows those
+actions across PRs until you turn it off or restart the app. GitHub posting still requires confirmation.
 
 When an agent has questions for the implementer, the card offers **Post as comment…**: an editable
 draft opens in a dialog, and **Post comment** sends it with `gh pr comment` under your account, only

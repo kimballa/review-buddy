@@ -1,6 +1,8 @@
 // IPC contract between the renderer and the main process, exposed on window.reviewBuddy.
 
 import type {
+  Issue,
+  IssueFields,
   Reviewer,
   AddPrResult,
   AppSnapshot,
@@ -20,6 +22,10 @@ export const IPC = {
   saveSettings: "rb:saveSettings",
   addPr: "rb:addPr",
   movePr: "rb:movePr",
+  getIssues: "rb:getIssues",
+  saveIssue: "rb:saveIssue",
+  setAutoApprove: "rb:setAutoApprove",
+  decideTool: "rb:decideTool",
   getMessages: "rb:getMessages",
   getPrFiles: "rb:getPrFiles",
   addUserTag: "rb:addUserTag",
@@ -60,6 +66,10 @@ export interface ReviewBuddyApi {
   /** Moves a PR to `toIndex` within `toSection`, shifting other items. */
   movePr(key: string, toSection: SectionId, toIndex: number): Promise<void>;
   /** Returns a PR's conversation in chronological order. */
+  getIssues(key: string): Promise<Issue[]>;
+  saveIssue(key: string, fields: IssueFields | Pick<Issue, "status">, id?: number): Promise<SaveResult>;
+  setAutoApprove(enabled: boolean): Promise<void>;
+  decideTool(id: number, allow: boolean): Promise<void>;
   getMessages(key: string): Promise<ConversationMessage[]>;
   /** Returns the PR's changed files for linking code references, or null when unavailable. */
   getPrFiles(key: string): Promise<PrFileIndex | null>;

@@ -17,6 +17,8 @@ import type { PrInputResult } from "../shared/prInput";
 import { isPolledSection, sectionForState } from "../shared/sections";
 import { reviewerConversationId, SECTION_TITLES } from "../shared/types";
 import type {
+  Issue,
+  ToolPermission,
   AddPrResult,
   AgentActivity,
   AppSnapshot,
@@ -46,6 +48,7 @@ import { elapsed, log } from "./log";
 import { templateFor, expand, chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
 import type { PrDetails, PromptContext } from "./skills";
 import type { Store } from "./store";
+import { issueTools, startReviewerTool, issueFields, requestedReviewer } from "./reviewTools";
 import { TurnQueue } from "./turnQueue";
 import type { TurnJob } from "./turnQueue";
 
@@ -216,6 +219,70 @@ export class ReviewService {
     return this.queue;
   }
 
+  private autoApprove = false;
+  private nextPermission = 0;
+  private readonly permissions = new Map<
+    number,
+    { request: ToolPermission; decide: (allow: boolean) => void }
+  >();
+
+  setAutoApprove(enabled: boolean): void {
+    this.autoApprove = enabled;
+    this.deps.onChange();
+  }
+
+  decideTool(id: number, allow: boolean): void {
+    this.permissions.get(id)?.decide(allow);
+  }
+
+  private async authorize(
+    signal: AbortSignal,
+    key: string,
+    agent: string,
+    tool: string,
+    detail: string,
+  ): Promise<void> {
+    signal.throwIfAborted();
+    if (this.autoApprove) return;
+    const id = ++this.nextPermission;
+    const allowed = await new Promise<boolean>((resolve) => {
+      const cancel = () => this.decideTool(id, false);
+      this.permissions.set(id, {
+        request: { id, key, agent, tool, detail },
+        decide: (allow) => {
+          signal.removeEventListener("abort", cancel);
+          this.permissions.delete(id);
+          resolve(allow);
+          this.deps.onChange();
+        },
+      });
+      signal.addEventListener("abort", cancel, { once: true });
+      this.deps.onChange();
+    });
+    if (!allowed) throw new Error("Permission denied. Do not retry.");
+  }
+
+  issues(key: string): Issue[] {
+    return this.deps.store.listIssues(key);
+  }
+
+  saveIssue(key: string, value: unknown, id?: number): SaveResult {
+    try {
+      const { store, onChange } = this.deps;
+      if (!store.getPr(key)) throw new Error("Unknown PR.");
+      if (id === undefined) store.createIssue(key, "User", issueFields(value));
+      else {
+        const previous = this.issues(key).find((issue) => issue.id === id);
+        if (!previous) throw new Error("Unknown issue.");
+        store.editIssue(key, previous, issueFields(value, previous));
+      }
+      onChange(key);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : "Could not save issue." };
+    }
+  }
+
   /**
    * Builds the renderer snapshot.
    *
@@ -229,6 +296,8 @@ export class ReviewService {
       activity[key] = { ...this.queue.activity(key), runningReviewers: [...reviewers] };
     }
     return {
+      permission: this.permissions.values().next().value?.request,
+      autoApprove: this.autoApprove,
       prs: this.deps.store
         .listPrs()
         .map((pr) => ({ ...pr, mine: !!login && pr.author.toLowerCase() === login })),
@@ -518,11 +587,13 @@ export class ReviewService {
     const named = /^start\s+(?:the\s+)?(.+?)\s+reviewer[.!]?$/i.exec(body)?.[1];
     if (named) {
       const result = this.startNamedReviewer(pr, named, body);
-      if (!result.ok) {
-        this.deps.store.addMessage(key, "system", result.error);
-        this.deps.onChange(key);
+      if (result) {
+        if (!result.ok) {
+          this.deps.store.addMessage(key, "system", result.error);
+          this.deps.onChange(key);
+        }
+        return;
       }
-      return;
     }
     if (/^(start|retry) reviewers$/i.test(body)) {
       const pending = this.messages(key).filter(
@@ -548,24 +619,23 @@ export class ReviewService {
     this.queue.submitMessage(key, message);
   }
 
-  private startNamedReviewer(pr: TrackedPr, name: string, approval: string): SaveResult {
+  private startNamedReviewer(pr: TrackedPr, name: string, approval: string): SaveResult | undefined {
     const { key } = pr;
     const matches = this.messages(key).flatMap((request) => {
-      if (request.reviewerRequest !== "pending") return [];
+      if (!request.reviewerRequest || !["pending", "queued", "running"].includes(request.reviewerRequest))
+        return [];
       const names = parseDirectives(request.body).additionalReviewers ?? [];
       return names
         .filter((candidate) => candidate.toLowerCase() === name.toLowerCase())
         .map((candidate) => ({ request, names, candidate }));
     });
-    if (matches.length !== 1) {
-      return {
-        ok: false,
-        error: matches.length
-          ? "More than one pending card matches that reviewer. Choose a card."
-          : "No pending card contains a reviewer with that name.",
-      };
-    }
-    const [{ request, names, candidate }] = matches;
+    // Without a matching card let the agent handle the request in chat.
+    if (!matches.length) return undefined;
+    const pending = matches.filter((m) => m.request.reviewerRequest === "pending");
+    if (!pending.length) return { ok: true };
+    if (pending.length > 1)
+      return { ok: false, error: "More than one pending card matches that reviewer. Choose a card." };
+    const [{ request, names, candidate }] = pending;
     if (!reviewersFor(this.config.reviewAgents, pr.repo).some(({ name }) => name === candidate)) {
       return { ok: false, error: "That reviewer is no longer configured for this PR." };
     }
@@ -1075,7 +1145,12 @@ export class ReviewService {
         "agent",
         `${key} sending ${prompt.length} chars to ${this.deps.agent.name}${threadId ? " (resuming thread)" : " (new thread)"}`,
       );
-      const reply = await this.runAgent({ prKey: key, threadId, history: this.mainHistory(key) }, prompt);
+      const reply = await this.runAgent(
+        { prKey: key, threadId, history: this.mainHistory(key) },
+        prompt,
+        undefined,
+        job.kind === "chat",
+      );
       log.info(
         "agent",
         `${key} ${this.deps.agent.name} replied in ${elapsed(started)} (${reply.text.length} chars)`,
@@ -1116,29 +1191,130 @@ export class ReviewService {
     return true;
   }
 
-  private runAgent(conversation: AgentConversation, prompt: string, reviewer?: string): Promise<AgentReply> {
-    return this.deps.agent.runTurn(
-      {
-        ...conversation,
-        onReasoning: (summary) => {
-          if (!summary.trim()) return;
-          try {
-            this.deps.store.addMessage(conversation.prKey, "reasoning", summary.trim(), { reviewer });
-            this.deps.onChange(conversation.prKey);
-          } catch (error: unknown) {
-            log.error("agent", "could not record reasoning summary", error);
-          }
-        },
-        onNativeReviewer: (event) => {
-          try {
-            this.recordNativeReviewer(conversation.prKey, event);
-          } catch (error: unknown) {
-            log.error("agent", "could not record Codex child activity", error);
-          }
-        },
+  private reviewTools(
+    pr: TrackedPr,
+    available: Reviewer[],
+    signal: AbortSignal,
+    reviewer: string | undefined,
+    chat: boolean,
+    selection: boolean,
+  ): NonNullable<AgentConversation["tools"]> {
+    const { key } = pr;
+    const { store, onChange } = this.deps;
+    const actor = reviewer ?? "ReviewBuddy";
+    const launched = new Set<string>();
+    return {
+      specs: reviewer ? issueTools : [...issueTools, startReviewerTool],
+      call: async (tool, args) => {
+        signal.throwIfAborted();
+        if (selection) throw new Error("Selection only.");
+        if (tool === "ListIssues") return this.issues(key);
+        if (tool === "StartReviewer" && chat) {
+          const { selected, detail } = requestedReviewer(args, available, pr.repo);
+          if (launched.has(selected.name)) throw new Error("Already requested this reviewer.");
+          launched.add(selected.name);
+          await this.authorize(signal, key, actor, tool, detail);
+          const context = await this.promptContext(pr);
+          const details = await this.prDetails(pr);
+          const patch = await this.wholePrDiff(pr, details.headSha);
+          signal.throwIfAborted();
+          const [result] = await this.collectReviews(
+            pr,
+            context,
+            details,
+            patch,
+            [selected],
+            templateFor("specialist-review", this.deps.promptsDir),
+          );
+          if (!result) throw new Error("Reviewer failed.");
+          return { ...result, head: details.headSha, issues: this.issues(key) };
+        }
+        if (tool !== "CreateIssue" && tool !== "EditIssue")
+          throw new Error("Tool unavailable for this turn.");
+        if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Invalid issue.");
+        const { id, source, ...fields } = args as Record<string, unknown>;
+        const previous = this.issues(key).find((issue) => issue.id === id);
+        if (tool === "EditIssue" ? !previous || source !== undefined : id !== undefined)
+          throw new Error("Invalid issue id or source.");
+        if (
+          source !== undefined &&
+          (typeof source !== "string" ||
+            reviewer ||
+            !this.messages(key).some((m) => m.role === "agent" && m.reviewer === source))
+        )
+          throw new Error("Use a reporting specialist as source or omit it.");
+        const data = issueFields(fields, previous);
+        const author = previous?.source ?? source ?? actor;
+        await this.authorize(
+          signal,
+          key,
+          actor,
+          tool,
+          JSON.stringify({ id, source: author, ...data }, null, 2),
+        );
+        signal.throwIfAborted();
+        const issue = previous ? store.editIssue(key, previous, data) : store.createIssue(key, author, data);
+        onChange(key);
+        return issue;
       },
-      prompt,
+    };
+  }
+
+  private async runAgent(
+    conversation: AgentConversation,
+    prompt: string,
+    reviewer?: string,
+    chat = false,
+  ): Promise<AgentReply> {
+    const { prKey: key } = conversation;
+    const pr = this.deps.store.getPr(key)!;
+    const available = reviewersFor(this.config.reviewAgents, pr.repo);
+    const controller = new AbortController();
+    const tools = this.reviewTools(
+      pr,
+      available,
+      controller.signal,
+      reviewer,
+      chat,
+      !!conversation.reviewerNames,
     );
+    if (chat)
+      prompt +=
+        "\nFor requested reviews use StartReviewer. Supply a one-off focus if none of these configured reviewers match: " +
+        JSON.stringify(available.map(({ name, trigger }) => ({ name, trigger })));
+    if (!reviewer && !conversation.reviewerNames)
+      prompt +=
+        "\nTriage all specialist feedback. ListIssues first, then CreateIssue for every distinct valid finding, crediting its reporting reviewer via source. Coalesce duplicates, pick one source, rerank priorities and EditIssue as needed. Highlight the most important findings without a fixed limit and point to Issues for the rest. Never retry denied actions.";
+    else if (reviewer)
+      prompt +=
+        "\nReport findings for ReviewBuddy to file and prioritize. Only change issues if specifically instructed. Never launch other reviewers.";
+    try {
+      return await this.deps.agent.runTurn(
+        {
+          ...conversation,
+          tools,
+          onReasoning: (summary) => {
+            if (!summary.trim()) return;
+            try {
+              this.deps.store.addMessage(conversation.prKey, "reasoning", summary.trim(), { reviewer });
+              this.deps.onChange(conversation.prKey);
+            } catch (error: unknown) {
+              log.error("agent", "could not record reasoning summary", error);
+            }
+          },
+          onNativeReviewer: (event) => {
+            try {
+              this.recordNativeReviewer(conversation.prKey, event);
+            } catch (error: unknown) {
+              log.error("agent", "could not record Codex child activity", error);
+            }
+          },
+        },
+        prompt,
+      );
+    } finally {
+      controller.abort();
+    }
   }
 
   private recordNativeReviewer(key: string, event: NativeReviewerEvent): void {
@@ -1238,17 +1414,17 @@ export class ReviewService {
     await this.runSpecialists(pr, context, details, patch, selected.slice(0, AUTOMATIC_REVIEWER_LIMIT));
   }
 
-  private async runSpecialists(
+  private async collectReviews(
     pr: TrackedPr,
     context: PromptContext,
     details: PrDetails,
     patch: string,
     selected: Reviewer[],
-    template: string = templateFor("specialist-review", this.deps.promptsDir),
+    template: string,
     request?: { id: number; diff: string; outcomes: ConversationMessage[] },
-  ): Promise<void> {
+  ): Promise<Array<{ name: string; feedback: string }>> {
     const { key } = pr;
-    const { store, onChange, promptsDir } = this.deps;
+    const { store, onChange } = this.deps;
     const metadata = { reviewerRequestId: request?.id, reviewerDiff: request?.diff };
     const outcomes = new Map(request?.outcomes.map((message) => [message.reviewer, message]));
     const results = await Promise.all(
@@ -1278,7 +1454,22 @@ export class ReviewService {
         }
       }),
     );
-    const feedback = results.filter((row) => row !== null);
+    return results.filter((row) => row !== null);
+  }
+
+  private async runSpecialists(
+    pr: TrackedPr,
+    context: PromptContext,
+    details: PrDetails,
+    patch: string,
+    selected: Reviewer[],
+    template: string = templateFor("specialist-review", this.deps.promptsDir),
+    request?: { id: number; diff: string; outcomes: ConversationMessage[] },
+  ): Promise<void> {
+    const { key } = pr;
+    const { store, promptsDir } = this.deps;
+    const metadata = { reviewerRequestId: request?.id, reviewerDiff: request?.diff };
+    const feedback = await this.collectReviews(pr, context, details, patch, selected, template, request);
     if (!feedback.length) {
       if (request) store.changeReviewerRequest(key, request.id, "running", "retry");
       return;

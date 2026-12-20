@@ -11,6 +11,7 @@ import { SECTION_IDS } from "../shared/types";
 import { checkUserTag } from "../shared/userTags";
 import type { UserTagCheck } from "../shared/userTags";
 import type {
+  Issue,
   CiStatus,
   ConfigProposal,
   ConversationMessage,
@@ -129,6 +130,27 @@ function rowToProposal(row: Row): ConfigProposal {
 
 /** Persistent app state in one SQLite database. */
 export class Store {
+  listIssues(key: string): Issue[] {
+    return this.db
+      .prepare("SELECT id,source,data FROM issues WHERE pr_key=? ORDER BY id")
+      .all(key)
+      .map((row) => ({ ...JSON.parse(String(row.data)), id: Number(row.id), source: String(row.source) }));
+  }
+  createIssue(key: string, source: string, data: Omit<Issue, "id" | "source">): Issue {
+    const result = this.db
+      .prepare("INSERT INTO issues(pr_key,source,data) VALUES(?,?,?)")
+      .run(key, source, JSON.stringify(data));
+    return { ...data, id: Number(result.lastInsertRowid), source };
+  }
+  editIssue(key: string, previous: Issue, data: Omit<Issue, "id" | "source">): Issue {
+    const { id, source, ...old } = previous;
+    const result = this.db
+      .prepare("UPDATE issues SET data=? WHERE pr_key=? AND id=? AND data=?")
+      .run(JSON.stringify(data), key, id, JSON.stringify(old));
+    if (!result.changes) throw new Error("Issue changed. Refresh and try again.");
+    return { ...data, id, source };
+  }
+
   private constructor(
     private readonly db: DatabaseSync,
     private readonly now: () => Date,
