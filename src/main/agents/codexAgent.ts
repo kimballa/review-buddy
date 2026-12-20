@@ -151,6 +151,10 @@ export class CodexAgent implements ReviewAgent {
         conversation.tools,
       );
     }
+    if (conversation.tools?.specs.length)
+      throw new Error(
+        "ReviewBuddy tools require Codex App Server. Install the Codex CLI on PATH or set [tools] codex_path in config.toml.",
+      );
     const codex = await this.client();
     const thread = conversation.threadId
       ? codex.resumeThread(conversation.threadId, this.threadOptions(conversation))

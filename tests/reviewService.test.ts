@@ -1069,3 +1069,41 @@ it("stops tracking across restarts and restores local history when added again",
   expect(second.messages(key)).toEqual(messages);
   reopened.close();
 });
+
+it.each(["chat", "followUp", "reviewers"])(
+  "restores the whole patch and specialist context on the first %s without a thread",
+  async (kind) => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    store.addMessage(key, "agent", "Prior specialist finding.", { reviewer: "Audit" });
+    store.setAgentThreadId(key, "");
+    patchText = "diff --git a/full b/full\n+whole replacement patch";
+    if (kind === "followUp") {
+      pr.head = "bbbbbbb2";
+      await service.pollPr(key);
+    } else if (kind === "reviewers") {
+      service.saveReviewers([{ repo: "", name: "Docs", trigger: "docs", instruction: "Check docs." }]);
+      const request = store.addMessage(
+        key,
+        "agent",
+        '```reviewbuddy-additional-reviewers\n{"reviewers":["Docs"]}\n```',
+        { reviewerRequest: "pending" },
+      );
+      expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
+    } else service.sendMessage(key, "Check the patch.");
+    await service.turns.whenIdle(key);
+    const prompt = agent.prompts.at(-1)!;
+    expect(prompt).toContain("whole replacement patch");
+    expect(prompt).toContain("Adds a status column");
+    expect(prompt).toContain("Prior specialist finding.");
+    expect(prompt).toContain("Audit");
+    expect(store.getAgentThreadId(key)).toBeTruthy();
+    service.sendMessage(key, "And now?");
+    await service.turns.whenIdle(key);
+    expect(agent.prompts.at(-1)).not.toContain("whole replacement patch");
+    store.close();
+  },
+);

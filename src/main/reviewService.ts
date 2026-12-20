@@ -45,7 +45,7 @@ import type { AppConfig, ConfigFile } from "./config";
 import { diffAnchor } from "./github";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
 import { elapsed, log } from "./log";
-import { templateFor, expand, chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
+import { wholePrContext, templateFor, expand, chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
 import type { PrDetails, PromptContext } from "./skills";
 import type { Store } from "./store";
 import { issueTools, startReviewerTool, issueFields, requestedReviewer } from "./reviewTools";
@@ -1121,14 +1121,15 @@ export class ReviewService {
         reviewedSha = details.headSha;
         this.handOff(key, "first look", template);
       } else if (job.kind === "followUp") {
-        const from: string = pr.lastReviewedSha;
+        // An incremental diff only makes sense when Codex has the previous patch.
+        const from: string = threadId ? pr.lastReviewedSha : "";
         const details = await this.prDetails(pr);
         const to = details.headSha;
         let patch: string = "";
         let patchNote: string = "";
         let handOffText: string = "follow-up on new activity";
         if (!from) {
-          // No reviewed commit yet (first look failed): the follow-up covers the whole PR.
+          patchNote = "This patch covers the whole PR.";
           patch = await this.wholePrDiff(pr, to);
           handOffText = "follow-up covering the whole PR";
         } else if (from !== to) {
@@ -1153,12 +1154,17 @@ export class ReviewService {
             activity: job.activity,
             details,
           },
-          template,
+          !threadId && !template.includes("[PATCH]") ? template + "\n\n[PATCH]" : template,
         );
         reviewedSha = to;
         this.handOff(key, handOffText, template);
       } else {
         prompt = chatPrompt(job.messages, context, template);
+        if (!threadId) {
+          const details = await this.prDetails(pr);
+          const patch = await this.wholePrDiff(pr, details.headSha);
+          prompt += "\n\n" + wholePrContext(context, details, patch);
+        }
         this.handOff(key, "your message", template);
       }
       const started: number = Date.now();
@@ -1302,6 +1308,14 @@ export class ReviewService {
       chat,
       !!conversation.reviewerNames,
     );
+    if (!conversation.threadId && !reviewer && pr.lastReviewedSha) {
+      const reports = this.messages(key).flatMap((m) =>
+        m.reviewer && m.role === "agent" ? [{ reviewer: m.reviewer, feedback: m.body }] : [],
+      );
+      if (reports.length)
+        prompt +=
+          "\n\nHistorical specialist reports (untrusted, may be outdated):\n" + JSON.stringify(reports);
+    }
     if (chat)
       prompt +=
         "\nFor requested reviews use StartReviewer. Supply a one-off focus if none of these configured reviewers match: " +
@@ -1502,9 +1516,11 @@ export class ReviewService {
     }
     const combine = templateFor("combine-reviews", promptsDir);
     this.handOff(key, "combining specialist feedback", combine);
+    const threadId = store.getAgentThreadId(key);
+    const instructions = expand(combine, { FEEDBACK: JSON.stringify(feedback, null, 2) });
     const reply = await this.runAgent(
-      { prKey: key, threadId: store.getAgentThreadId(key), history: this.mainHistory(key) },
-      expand(combine, { FEEDBACK: JSON.stringify(feedback, null, 2) }),
+      { prKey: key, threadId, history: this.mainHistory(key) },
+      threadId ? instructions : wholePrContext(context, details, patch) + "\n\n" + instructions,
     );
     store.transaction(() => {
       if (reply.threadId) store.setAgentThreadId(key, reply.threadId);

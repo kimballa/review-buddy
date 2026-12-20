@@ -8,6 +8,7 @@ import { SECTION_TITLES, reviewerConversationId } from "../../../shared/types";
 import type { AgentActivity, ConversationMessage, TrackedPr } from "../../../shared/types";
 import { ciIndicator } from "../../../shared/ciStatus";
 import type { PrFileIndex } from "../../../shared/codeRefs";
+import { issueDiscussion } from "../../../shared/issueDiscussion";
 import { composerKeyAction } from "../../../shared/composerKeys";
 import type { ComposerKeyAction } from "../../../shared/composerKeys";
 import { Issues } from "./Issues";
@@ -314,12 +315,7 @@ export function ConversationPane({
     if (!text || reviewer) return;
     setDraft("");
     attach();
-    void window.reviewBuddy.sendMessage(
-      pr.key,
-      attachment
-        ? `The reviewer wants to discuss this issue: ${attachment.body}. Reviewer feedback: ${text}`
-        : text,
-    );
+    void window.reviewBuddy.sendMessage(pr.key, attachment ? issueDiscussion(attachment, text) : text);
   }
 
   const queuedCount: number = activity?.queuedMessageIds.length ?? 0;

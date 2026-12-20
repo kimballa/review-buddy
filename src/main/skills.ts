@@ -158,6 +158,15 @@ function detailSections(details: PrDetails): string[] {
   ];
 }
 
+/** Bootstrap a replacement thread without asking for another first look. */
+export function wholePrContext(context: PromptContext, details: PrDetails, patch: string): string {
+  return [
+    context.prKey + ": " + context.title,
+    ...detailSections(details),
+    "## Patch (whole PR)\n\n```diff\n" + truncatePatch(patch, context.networkAccess) + "\n```",
+  ].join("\n\n");
+}
+
 export function firstLookPrompt(
   context: PromptContext,
   patch: string,

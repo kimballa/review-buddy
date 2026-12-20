@@ -61,3 +61,18 @@ it("inherits each model setting independently without changing later main turns"
     expect.not.objectContaining({ modelReasoningEffort: expect.any(String) }),
   );
 });
+
+it("explains how to enable tools when only the SDK fallback is available", async () => {
+  const agent = new CodexAgent(parseConfig("").agent, "runtime");
+  await expect(
+    agent.runTurn(
+      {
+        prKey: "o/r#7",
+        threadId: "",
+        history: [],
+        tools: { specs: [{ name: "ListIssues" }], call: async () => [] },
+      },
+      "review",
+    ),
+  ).rejects.toThrow(/App Server.*codex_path/);
+});

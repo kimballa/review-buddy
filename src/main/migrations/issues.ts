@@ -4,7 +4,7 @@ import type { RunnableMigration } from "umzug";
 export const issues: RunnableMigration<DatabaseSync> = {
   name: "006-issues",
   async up({ context: db }) {
-    // Dynamic tools are registered at thread creation. Replay stored messages on the next turn.
+    // Dynamic tools are registered at thread creation. The next turn reloads the whole PR and saved feedback.
     db.exec(`
       CREATE TABLE issues (
         id INTEGER PRIMARY KEY,
