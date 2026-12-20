@@ -326,7 +326,7 @@ ${windowBoundsToml(config.window)}maximized = ${config.window.maximized}
 kind = ${tomlValue(config.agent.kind)}
 # Approve eligible issue changes and reviewer launches automatically.
 auto_approve = ${config.autoApprove}
-# Per turn. Auto asks beyond the soft limit. Nothing above the hard limit starts.
+# ReviewBuddy-managed specialist launches per turn. Auto asks beyond the soft limit.
 reviewer_soft_limit = ${config.reviewerSoftLimit}
 reviewer_hard_limit = ${config.reviewerHardLimit}
 # Codex sandbox: "read-only" (default), "workspace-write", or "danger-full-access".

@@ -1,6 +1,6 @@
 // Codex agent: runs turns on the user's own Codex account, lazily loading the SDK.
 
-import { CodexAppServer } from "./codexAppServer";
+import { CodexAppServer, REVIEW_FEATURES } from "./codexAppServer";
 import type { AgentConfig } from "../config";
 import { errorText, log } from "../log";
 import { CODEX_MISSING_MESSAGE, resolveCodexPath } from "../toolPaths";
@@ -73,7 +73,9 @@ export class CodexAgent implements ReviewAgent {
   private codexOptions(
     codexPathOverride: string | undefined,
   ): ConstructorParameters<CodexModule["Codex"]>[0] {
-    const options: NonNullable<ConstructorParameters<CodexModule["Codex"]>[0]> = {};
+    const options: NonNullable<ConstructorParameters<CodexModule["Codex"]>[0]> = {
+      config: { features: REVIEW_FEATURES },
+    };
     if (codexPathOverride) options.codexPathOverride = codexPathOverride;
     if (this.config.githubToken) {
       // Supplying env replaces the inherited environment, so copy it and add the token.

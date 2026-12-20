@@ -657,6 +657,11 @@ export class ReviewService {
     const pr = this.deps.store.getPr(key);
     if (!body || !pr) return;
     if (/^retry chat$/i.test(body) && this.queue.retryChat(key)) return;
+    if (/^retry reviewer selection$/i.test(body)) {
+      this.deps.store.addMessage(key, "user", body);
+      this.queue.requestReviewerSelection(key);
+      return;
+    }
     const named = /^start\s+(?:the\s+)?(.+?)\s+reviewer[.!]?$/i.exec(body)?.[1];
     if (named) {
       const result = this.startNamedReviewer(pr, named, body);
@@ -1164,6 +1169,24 @@ export class ReviewService {
       }
       const context: PromptContext = await this.promptContext(pr);
       wave.parent.signal.throwIfAborted();
+      if (job.kind === "reviewerSelection") {
+        const details = await this.prDetails(pr);
+        const { store } = this.deps;
+        wave.parent.signal.throwIfAborted();
+        if (details.headSha !== store.getPr(key)?.lastReviewedSha) {
+          store.addMessage(
+            key,
+            "system",
+            "Retry reviewer selection after ReviewBuddy reviews the current revision.",
+          );
+        } else {
+          const patch = await this.wholePrDiff(pr, details.headSha);
+          wave.parent.signal.throwIfAborted();
+          wave.head = details.headSha;
+          await this.specialistReviews(pr, context, details, patch);
+        }
+        return;
+      }
       if (job.kind === "reviewers") {
         const messages = this.messages(key);
         const request = messages.find(({ id }) => id === job.requestId);
@@ -1316,7 +1339,11 @@ export class ReviewService {
         retry =
           " Triage recovery failed. Your messages are queued. Send “Retry chat” or another message to try again.";
       }
-      this.deps.store.addMessage(key, "system", `${this.deps.agent.name} could not run: ${message}${retry}`);
+      const failure =
+        job.kind === "reviewerSelection"
+          ? "Reviewer selection retry failed. Send “Retry reviewer selection” to try again."
+          : `${this.deps.agent.name} could not run: ${message}${retry}`;
+      this.deps.store.addMessage(key, "system", failure);
       await this.noteGhFailure(error, false);
     }
     this.deps.onChange(key);
@@ -1675,32 +1702,40 @@ export class ReviewService {
     patch: string,
   ): Promise<void> {
     const reviewers = reviewersFor(this.config.reviewAgents, pr.repo);
-    if (!reviewers.length) return;
+    if (!reviewers.length || !this.config.reviewerHardLimit) return;
     const { key } = pr;
     const { store, onChange, promptsDir } = this.deps;
-    const choose = templateFor("choose-reviewers", promptsDir);
-    const table = reviewers.map(({ name, trigger }) => ({ name, trigger }));
-    this.handOff(key, "choosing reviewers", choose);
-    const selection = await this.runAgent(
-      {
-        prKey: key,
-        threadId: store.getAgentThreadId(key),
-        history: this.mainHistory(key),
-        reviewerNames: table.map((row) => row.name),
-      },
-      expand(choose, { REVIEWERS: JSON.stringify(table, null, 2) }),
-    );
-    if (selection.threadId) store.setAgentThreadId(key, selection.threadId);
-    let names: unknown;
+    let names: unknown[];
     try {
-      names = JSON.parse(selection.text)?.reviewers;
+      const choose = templateFor("choose-reviewers", promptsDir);
+      const table = reviewers.map(({ name, trigger }) => ({ name, trigger }));
+      this.handOff(key, "choosing reviewers", choose);
+      const selection = await this.runAgent(
+        {
+          prKey: key,
+          threadId: store.getAgentThreadId(key),
+          history: this.mainHistory(key),
+          reviewerNames: table.map((row) => row.name),
+        },
+        expand(choose, { REVIEWERS: JSON.stringify(table, null, 2) }),
+      );
+      const parsed: unknown = JSON.parse(selection.text)?.reviewers;
+      if (!Array.isArray(parsed)) throw new Error("Invalid reviewer selection.");
+      names = parsed;
+      if (selection.threadId) store.setAgentThreadId(key, selection.threadId);
     } catch {
-      /* Report invalid selections without exposing model output. */
+      if (this.waves.get(key)?.parent.signal.aborted || !store.getPr(key)) return;
+      log.warn("agent", `${key} reviewer selection failed`);
+      store.addMessage(
+        key,
+        "system",
+        "ReviewBuddy could not select specialists. Send “Retry reviewer selection” to try again.",
+      );
+      return;
     }
-    if (!Array.isArray(names)) throw new Error("Invalid reviewer selection.");
     const available = new Map(reviewers.map((row) => [row.name, row]));
     const matches = [...new Set(names)]
-      .flatMap((name) => available.get(name) ?? [])
+      .flatMap((name) => (typeof name === "string" ? (available.get(name) ?? []) : []))
       .filter((row) => !this.reviewerBusy(key, row.name));
     const selected = matches
       .filter((row, i) => matches.findIndex((r) => r.name.toLowerCase() === row.name.toLowerCase()) === i)

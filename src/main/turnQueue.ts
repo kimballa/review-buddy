@@ -8,6 +8,7 @@ export type TurnJob =
   | { kind: "firstLook" }
   | { kind: "chat"; messages: string[] }
   | { kind: "followUp"; activity: string[] }
+  | { kind: "reviewerSelection" }
   | { kind: "reviewers"; requestId: number };
 
 /** Executes one turn; rejections are logged and do not stop the queue. */
@@ -16,6 +17,7 @@ const JOB_NAMES: Readonly<Record<TurnJob["kind"], string>> = {
   firstLook: "first look",
   chat: "chat",
   followUp: "follow-up",
+  reviewerSelection: "reviewer selection",
   reviewers: "additional reviewers",
 };
 
@@ -32,6 +34,7 @@ interface PrQueueState {
   messages: QueuedMessage[];
   activeChat: QueuedMessage[];
   chatPaused: boolean;
+  reviewerSelectionPending: boolean;
   reviewerRequests: Set<number>;
   idleWaiters: Array<() => void>;
 }
@@ -73,6 +76,7 @@ export class TurnQueue {
         messages: [],
         activeChat: [],
         chatPaused: false,
+        reviewerSelectionPending: false,
         reviewerRequests: new Set(),
         idleWaiters: [],
       };
@@ -140,6 +144,7 @@ export class TurnQueue {
     state.activeChat = [];
     state.chatPaused = false;
     state.activity = [];
+    state.reviewerSelectionPending = false;
     const requests = state.reviewerRequests;
     state.reviewerRequests = new Set();
     return requests;
@@ -158,6 +163,11 @@ export class TurnQueue {
     state.chatPaused = false;
     this.pump(prKey);
     return true;
+  }
+
+  requestReviewerSelection(prKey: string): void {
+    this.state(prKey).reviewerSelectionPending = true;
+    this.pump(prKey);
   }
 
   /** Queues a previously approved reviewer request on the PR's main conversation. */
@@ -219,6 +229,7 @@ export class TurnQueue {
     return (
       state.firstLookPending ||
       (!state.chatPaused && state.messages.length > 0) ||
+      state.reviewerSelectionPending ||
       state.reviewerRequests.size > 0 ||
       state.followUpPending
     );
@@ -237,6 +248,10 @@ export class TurnQueue {
       state.followUpPending = false;
       state.newRevision = false;
       return { kind: "followUp", activity: state.activity.splice(0) };
+    }
+    if (state.reviewerSelectionPending) {
+      state.reviewerSelectionPending = false;
+      return { kind: "reviewerSelection" };
     }
     const requestId = state.reviewerRequests.values().next().value;
     if (requestId !== undefined) {

@@ -417,6 +417,36 @@ describe("ReviewService", () => {
     store.close();
   });
 
+  it("retries failed specialist selection without rerunning the saved first look", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    service.saveReviewers([{ repo: "", name: "Docs", trigger: "as needed", instruction: "Review docs" }]);
+    const run = agent.runTurn.bind(agent);
+    let selectionAttempts = 0;
+    agent.runTurn = async (conversation, prompt) => {
+      if (conversation.reviewerNames && ++selectionAttempts === 1)
+        return { threadId: "discarded-selection", text: "Invalid selector output" };
+      return run(conversation, prompt);
+    };
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    const original = service.messages(key).find(({ role }) => role === "agent");
+    expect(original).toBeDefined();
+    expect(store.getPr(key)?.lastReviewedSha).toBe(pr.head);
+    expect(store.getAgentThreadId(key)).not.toBe("discarded-selection");
+    expect(service.messages(key).at(-1)?.body).toContain("Retry reviewer selection");
+    expect(service.messages(key).some(({ body }) => body.includes("could not run"))).toBe(false);
+
+    service.sendMessage(key, "Retry reviewer selection");
+    await service.turns.whenIdle(key);
+    expect(selectionAttempts).toBe(2);
+    expect(agent.prompts.filter((prompt) => prompt.startsWith("[skill:first-look]"))).toHaveLength(1);
+    expect(service.messages(key)).toContainEqual(original);
+    expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(["Docs"]);
+    store.close();
+  });
+
   it.each(["card", "chat", "named"])("starts extra reviewers after %s approval", async (approval) => {
     const store = await Store.open(":memory:");
     const service = makeService(store);

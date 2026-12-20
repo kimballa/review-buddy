@@ -64,6 +64,9 @@ const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
   shutdown: "Stopped",
 };
 
+// ReviewBuddy launches specialists itself so each launch goes through its limits and approvals.
+export const REVIEW_FEATURES = { multi_agent: false, multi_agent_v2: false };
+
 export class CodexAppServer {
   private readonly child: ChildProcessByStdio<Writable, Readable, null>;
   private readonly ready: Promise<unknown>;
@@ -84,7 +87,15 @@ export class CodexAppServer {
     const env = githubToken ? { ...process.env, GH_TOKEN: githubToken } : process.env;
     this.child = spawn(
       path,
-      ["app-server", "-c", `sandbox_workspace_write.network_access=${networkAccess}`],
+      [
+        "app-server",
+        "-c",
+        `sandbox_workspace_write.network_access=${networkAccess}`,
+        ...Object.entries(REVIEW_FEATURES).flatMap(([feature, enabled]) => [
+          "-c",
+          `features.${feature}=${enabled}`,
+        ]),
+      ],
       {
         cwd,
         env,

@@ -15,6 +15,8 @@ it.each(["recreate", "start", "metadata", "neither"] as const)(
       `
     const { createInterface } = require("node:readline");
     const assert = require("node:assert/strict");
+    assert.ok(process.argv.includes("features.multi_agent=false"));
+    assert.ok(process.argv.includes("features.multi_agent_v2=false"));
     const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
     const failsAt = ${JSON.stringify(failsAt)};
     const laterProjects = failsAt === "neither" || failsAt === "metadata"

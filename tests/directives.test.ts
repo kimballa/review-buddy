@@ -46,6 +46,23 @@ describe("parseDirectives questions", () => {
     expect(result.questions).toBeUndefined();
     expect(result.rejected).toBe(1);
   });
+
+  it("only interprets complete top-level Markdown fences", () => {
+    const example = fence("reviewbuddy-questions", '{"questions":["Example"]}');
+    const markdown = [
+      fence("reviewbuddy-questions", '{"questions":["Actual question"]}'),
+      example.replace(/^/gm, "> "),
+      "- Example in a list\n\n" + example.replace(/^/gm, "  "),
+      "````markdown\n" + example + "\n````",
+      "    " + example.replaceAll("\n", "\n    "),
+      '```reviewbuddy-questions\n{"questions":["Unfinished block"]}',
+    ].join("\n\n");
+    expect(parseDirectives(markdown)).toEqual({
+      proposals: [],
+      rejected: 0,
+      questions: { questions: ["Actual question"] },
+    });
+  });
 });
 
 describe("parseClassification recommendation", () => {

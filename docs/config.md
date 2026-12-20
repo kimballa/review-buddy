@@ -76,7 +76,8 @@ those settings independently when its own field is blank or omitted. Older `[age
 
 Set `reviewer_soft_limit` and `reviewer_hard_limit` under `[agent]`. The soft limit (default 3)
 controls automatic first-look launches and how many chat launches Auto permits before asking.
-The hard limit (default 8) caps launches per turn. Use nonnegative whole numbers with the soft
+The hard limit (default 8) caps ReviewBuddy-managed launches per turn. ReviewBuddy disables
+Codex's native child tools. Use nonnegative whole numbers with the soft
 limit at or below the hard limit. A hard limit of `0` disables specialist launches. Click
 **Start reviewers** on the card or reply **Start reviewers** to approve additional reviewers.
 
