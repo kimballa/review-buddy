@@ -1172,6 +1172,10 @@ body.resizing {
   margin-bottom: 4px;
 }
 
+:root[data-theme="light"] .card.bottom-line .card-title {
+  color: var(--text);
+}
+
 .card.proposal {
   border-color: var(--accent-3);
   background: color-mix(in srgb, var(--accent-3) 7%, transparent);
@@ -1179,12 +1183,6 @@ body.resizing {
 
 .card.proposal .card-title {
   color: var(--accent-3);
-}
-
-.card.bottom-line .recommendation {
-  font-size: 15px;
-  font-weight: 600;
-  margin-bottom: 2px;
 }
 
 :root[data-theme="dark"] .card.questions {

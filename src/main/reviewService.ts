@@ -10,7 +10,7 @@ import { MIN_LIST_WIDTH } from "../shared/layout";
 import type { UserTagCheck } from "../shared/userTags";
 import type { SettingsResult } from "../shared/settings";
 import type { Rect } from "../shared/windowBounds";
-import { ADDITIONAL_REVIEWERS_LANG, parseDirectives } from "../shared/directives";
+import { ADDITIONAL_REVIEWERS_LANG, classificationReason, parseDirectives } from "../shared/directives";
 import type { ParsedDirectives } from "../shared/directives";
 import { parsePrInput, prKey } from "../shared/prInput";
 import type { PrInputResult } from "../shared/prInput";
@@ -1809,11 +1809,12 @@ export class ReviewService {
           `${key} reclassified ${SECTION_TITLES[pr.section]} → ${SECTION_TITLES[classification.section]}: ${classification.reason}`,
         );
         const time: string = this.now().toLocaleString();
+        const { detail } = classificationReason(classification.reason);
         this.deps.store.addMessage(
           key,
           "activity",
-          `Reclassified → **${SECTION_TITLES[classification.section]}** at ${time}; latest update by ` +
-            `${pr.headAuthor || pr.author || "unknown"}. ${classification.reason}`,
+          `Reclassified: ${SECTION_TITLES[pr.section]} → **${SECTION_TITLES[classification.section]}** at ${time}; latest update by ` +
+            `${pr.headAuthor || pr.author || "unknown"}.${detail ? " " + detail : ""}`,
         );
       }
     }

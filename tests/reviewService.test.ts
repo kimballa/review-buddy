@@ -535,6 +535,14 @@ describe("ReviewService", () => {
 
     const reopened = await Store.open(path);
     const recovered = makeService(reopened);
+    const transitions = () =>
+      recovered
+        .messages(key)
+        .filter(
+          ({ role, body }) =>
+            role === "activity" && body.startsWith("Reclassified: Needs review → **Quick glance** at "),
+        );
+    expect(transitions()).toHaveLength(0);
     expect(reopened.getPr(key)).toEqual(prior);
     expect(reopened.listPendingProposals()).toEqual(pending);
     expect(recovered.messages(key).some(({ body }) => body.startsWith("Combined reviewer findings"))).toBe(
@@ -546,6 +554,7 @@ describe("ReviewService", () => {
     recovered.startReviewers(key, request.id);
     await recovered.turns.whenIdle(key);
     expect(reopened.getPr(key)).toMatchObject({ section: "quickGlance", summary: "Revised summary" });
+    expect(transitions()).toHaveLength(1);
     expect(reopened.listPendingProposals().filter(({ key }) => key === "poll_interval_seconds")).toHaveLength(
       1,
     );
@@ -657,8 +666,11 @@ describe("ReviewService", () => {
     expect(
       store
         .listMessages("o/r#7")
-        .some((message) => message.body.startsWith("Reclassified → **Needs review**")),
-    ).toBe(true);
+        .filter(
+          ({ role, body }) =>
+            role === "activity" && body.startsWith("Reclassified: Untriaged → **Needs review**"),
+        ),
+    ).toHaveLength(1);
     expect(await service.addPr("7")).toMatchObject({ ok: false });
   });
 
@@ -686,6 +698,13 @@ describe("ReviewService", () => {
     });
     const bodies: string[] = store.listMessages("o/r#7").map((message) => message.body);
     expect(bodies).toContain("1 of your threads resolved");
+    const transitions = bodies.filter((body) =>
+      body.startsWith("Reclassified: Needs review → **Quick glance** at "),
+    );
+    expect(transitions).toHaveLength(1);
+    expect(transitions[0]).toContain(
+      ". small corrections implement your feedback; one thread needs a check.",
+    );
   });
 
   it("posts a confirmed comment with gh and records it, and refuses empty or failed ones", async () => {

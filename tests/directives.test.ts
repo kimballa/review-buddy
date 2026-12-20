@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { parseClassification, parseDirectives, parseQuestions } from "../src/shared/directives";
+import {
+  classificationReason,
+  displayReclassification,
+  parseClassification,
+  parseDirectives,
+  parseQuestions,
+} from "../src/shared/directives";
 
 describe("parseQuestions", () => {
   it("keeps trimmed string questions in order", () => {
@@ -58,4 +64,25 @@ describe("parseClassification recommendation", () => {
     });
     expect(parseClassification(`{${base}}`)?.recommendation).toBeUndefined();
   });
+});
+
+it("recognizes prior classifications without changing links in the reason", () => {
+  const detail = "Follow up in [the helper](https://example.com/quickGlance.ts).";
+  expect(classificationReason(`Was waitingOnAuthor: ${detail}`)).toEqual({
+    previous: "Waiting on author",
+    detail,
+  });
+});
+
+it.each([
+  ["kimballa", "Approve", "Approve"],
+  ["Jane Doe", "quickGlance", "Quick glance"],
+  ["Jane A. Doe", "needsReview", "Needs review"],
+])("keeps the saved prior recommendation in the explanation for %s", (author, prior, title) => {
+  const detail = "Follow up in [the helper](https://example.com/quickGlance.ts).";
+  expect(
+    displayReclassification(
+      `Reclassified → **Needs review** at 6:15 PM; latest update by ${author}. Was ${prior}: ${detail}`,
+    ),
+  ).toBe(`Reclassified: **Needs review** at 6:15 PM; latest update by ${author}. Was ${title}: ${detail}`);
 });

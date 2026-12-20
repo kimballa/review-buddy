@@ -2,7 +2,7 @@
 
 import { isPollInterval } from "./settings";
 import { toSectionId } from "./sections";
-import { RECOMMENDATIONS } from "./types";
+import { RECOMMENDATIONS, RECOMMENDATION_TITLES, SECTION_TITLES } from "./types";
 import type { ProposableConfigKey, Recommendation, SectionId } from "./types";
 
 /** Fence language for a classification directive. */
@@ -88,6 +88,32 @@ export function parseClassification(body: string): ClassificationDirective | und
     summary: asString(record.summary),
     ...(recommendation && { recommendation }),
   };
+}
+
+const CLASSIFICATION_TITLES = { ...SECTION_TITLES, ...RECOMMENDATION_TITLES };
+
+/** Separates an agent's previous classification from its reasoning for display. */
+export function classificationReason(reason: string): { previous?: string; detail: string } {
+  const match = /^\s*Was [`*]*([^:`*]+?)[`*]*:\s*/i.exec(reason);
+  const previous = match
+    ? Object.entries(CLASSIFICATION_TITLES).find(([id, title]) =>
+        [id.toLowerCase(), title.toLowerCase()].includes(match[1].trim().toLowerCase()),
+      )?.[1]
+    : undefined;
+  return { previous, detail: previous && match ? reason.slice(match[0].length) : reason };
+}
+
+/** Formats saved activity messages that recorded only the destination section. */
+export function displayReclassification(body: string): string {
+  const legacy = /^Reclassified → (?=\*\*)/;
+  if (!legacy.test(body)) return body;
+
+  const summary = body.replace(legacy, "Reclassified: ");
+  const header = /^Reclassified: \*\*[^*]+\*\* at .+?; latest update by .+?\. (?=Was )/i.exec(summary);
+  if (!header) return summary;
+
+  const { previous, detail } = classificationReason(summary.slice(header[0].length));
+  return previous ? `${header[0]}Was ${previous}:${detail ? " " + detail : ""}` : summary;
 }
 
 /**

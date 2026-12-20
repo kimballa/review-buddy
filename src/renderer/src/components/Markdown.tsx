@@ -12,6 +12,7 @@ import {
   CLASSIFICATION_LANG,
   PROPOSAL_LANG,
   QUESTIONS_LANG,
+  classificationReason,
   parseAdditionalReviewers,
   parseClassification,
   parseProposal,
@@ -79,15 +80,15 @@ function DirectiveCard({ lang, body }: { lang: string; body: string }): ReactEle
   if (lang === CLASSIFICATION_LANG) {
     const directive = parseClassification(body);
     if (!directive) return null;
+    const { previous, detail } = classificationReason(directive.reason);
+    const title = directive.recommendation
+      ? `Recommendation: ${previous ? previous + " → " : ""}${RECOMMENDATION_TITLES[directive.recommendation]}`
+      : `Classified → ${SECTION_TITLES[directive.section]}`;
+    const reason = !directive.recommendation && previous ? `Was ${previous}: ${detail}` : detail;
     return (
       <div className="card bottom-line">
-        <div className="card-title">
-          {directive.recommendation ? "⟐ Whole PR" : "⟐ Classified"} → {SECTION_TITLES[directive.section]}
-        </div>
-        {directive.recommendation && (
-          <div className="recommendation">{RECOMMENDATION_TITLES[directive.recommendation]}</div>
-        )}
-        {directive.tag && <span className="chip">{directive.tag}</span>} {directive.reason}
+        <div className="card-title">⟐ {title}</div>
+        {directive.tag && <span className="chip">{directive.tag}</span>} {reason}
       </div>
     );
   }
