@@ -26,7 +26,7 @@ export type TurnRunner = (prKey: string, job: TurnJob) => Promise<void>;
 type QueuedMessage = Pick<ConversationMessage, "id" | "body">;
 
 interface PrQueueState {
-  running?: TurnJob["kind"];
+  running?: TurnJob;
   firstLookPending: boolean;
   followUpPending: boolean;
   newRevision: boolean;
@@ -35,6 +35,7 @@ interface PrQueueState {
   activeChat: QueuedMessage[];
   chatPaused: boolean;
   paused: boolean;
+  stopping?: boolean;
   reviewerSelectionRequest?: number;
   reviewerRequests: Set<number>;
   idleWaiters: Array<() => void>;
@@ -107,7 +108,7 @@ export class TurnQueue {
    */
   requestFollowUp(prKey: string, note?: string, newRevision = false): void {
     const state: PrQueueState = this.state(prKey);
-    if (!note && state.running === "followUp") return;
+    if (!note && state.running?.kind === "followUp") return;
     const collapsed: boolean = state.followUpPending;
     state.followUpPending = true;
     state.newRevision ||= newRevision;
@@ -155,11 +156,16 @@ export class TurnQueue {
     return requests;
   }
 
-  /** Restore the original IDs and order without immediately retrying a failed prerequisite. */
-  pauseChat(prKey: string): void {
+  /** Restore the original IDs and order of chat messages that have yet to reach the agent. */
+  restoreChat(prKey: string): void {
     const state = this.state(prKey);
-    state.messages.unshift(...state.activeChat);
-    state.chatPaused = true;
+    state.messages.unshift(...state.activeChat.splice(0));
+  }
+
+  /** Hold chat after a failed prerequisite until the user retries it. */
+  pauseChat(prKey: string): void {
+    this.restoreChat(prKey);
+    this.state(prKey).chatPaused = true;
   }
 
   retryChat(prKey: string): boolean {
@@ -172,7 +178,9 @@ export class TurnQueue {
   }
 
   pause(prKey: string): void {
-    this.state(prKey).paused = true;
+    const state = this.state(prKey);
+    state.paused = true;
+    state.stopping = !!state.running;
   }
 
   resume(prKey: string): void {
@@ -183,7 +191,10 @@ export class TurnQueue {
   }
 
   requestReviewerSelection(prKey: string, requestId: number): void {
-    this.state(prKey).reviewerSelectionRequest = requestId;
+    const state = this.state(prKey);
+    const running = state.running;
+    if (!state.stopping && running?.kind === "reviewerSelection" && running.requestId === requestId) return;
+    state.reviewerSelectionRequest = requestId;
     this.pump(prKey);
   }
 
@@ -206,6 +217,7 @@ export class TurnQueue {
       pendingFollowUp: state?.followUpPending ?? false,
       queuedMessageIds: state?.messages.map((message) => message.id) ?? [],
       ...(state?.paused && { paused: true }),
+      ...(state?.stopping && { stopping: true }),
     };
   }
 
@@ -269,8 +281,9 @@ export class TurnQueue {
       return { kind: "followUp", activity: state.activity.splice(0), newRevision };
     }
     if (state.reviewerSelectionRequest !== undefined) {
-      // Keep this request pending until the running selection settles so retries coalesce.
-      return { kind: "reviewerSelection", requestId: state.reviewerSelectionRequest };
+      const requestId = state.reviewerSelectionRequest;
+      state.reviewerSelectionRequest = undefined;
+      return { kind: "reviewerSelection", requestId };
     }
     const requestId = state.reviewerRequests.values().next().value;
     if (requestId !== undefined) {
@@ -292,7 +305,7 @@ export class TurnQueue {
       this.onChange(prKey);
       return;
     }
-    state.running = job.kind;
+    state.running = job;
     this.onChange(prKey);
     const detail: string =
       job.kind === "chat" && job.messages.length > 1 ? ` (${job.messages.length} messages)` : "";
@@ -301,9 +314,7 @@ export class TurnQueue {
       .catch((error: unknown) => log.error("agent", `${prKey} turn crashed`, error))
       .finally(() => {
         state.activeChat = [];
-        if (job.kind === "reviewerSelection" && state.reviewerSelectionRequest === job.requestId) {
-          state.reviewerSelectionRequest = undefined;
-        }
+        state.stopping = false;
         state.running = undefined;
         this.pump(prKey);
       });

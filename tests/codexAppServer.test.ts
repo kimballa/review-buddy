@@ -1,12 +1,14 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { CodexAgent } from "../src/main/agents/codexAgent";
 import type { AgentConversation, AgentToolCall, NativeReviewerEvent } from "../src/main/agents/agent";
+import { USER_STOPPED_TURN } from "../src/main/agents/agent";
 import { parseConfig } from "../src/main/config";
 import { Store } from "../src/main/store";
 import { MAX_TOOL_PAYLOAD_BYTES } from "../src/main/toolPayload";
+import { TurnQueue } from "../src/main/turnQueue";
 
 function nativeAgentPolicyReplies(reply = "(id, result) => send({ id, result })"): string {
   return `
@@ -974,6 +976,99 @@ it("blocks a new turn after a failed interrupt until Codex reports the thread id
     rmSync(cwd, { recursive: true, force: true });
   }
 }, 10_000);
+
+it("keeps resumed messages queued while a stopped Codex turn is still active", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-stop-resume-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+    let starts = 0;
+    require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params} = JSON.parse(line);
+      const idle = fs.existsSync("release");
+      if (method === "initialize") send({id, result: {}});
+      ${nativeAgentPolicyReplies()}
+      if (method === "thread/resume" || method === "thread/read") {
+        if (method === "thread/read") fs.writeFileSync("checked", "");
+        send({id, result: {
+          thread: {id: "parent", status: {type: starts === 0 || idle ? "idle" : "active"}},
+          activePermissionProfile: {id: "reviewbuddy"}, approvalsReviewer: "user",
+        }});
+      }
+      if (method === "turn/interrupt") send({id, error: {code: -1, message: "interrupt failed"}});
+      if (method === "turn/start") {
+        const turnId = "turn-" + ++starts;
+        if (starts > 1) {
+          assert.ok(idle, "a second prompt reached Codex before it was idle");
+          fs.writeFileSync("resumed", params.input[0].text);
+        }
+        send({id, result: {turn: {id: turnId}}});
+        if (starts === 1) {
+          send({method: "item/completed", params: {threadId: "parent", turnId, item: {
+            type: "reasoning", summary: ["started"],
+          }}});
+        } else {
+          send({method: "turn/completed", params: {threadId: "parent", turn: {id: turnId, status: "completed"}}});
+        }
+      }
+    });
+    `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  const parent = new AbortController();
+  const key = "o/r#7";
+  let started = false;
+  let stopError: unknown;
+  const queue = new TurnQueue(async (prKey, job) => {
+    if (job.kind !== "chat") throw new Error("Expected chat");
+    await agent
+      .runTurn(
+        {
+          prKey,
+          threadId: "parent",
+          history: [],
+          model: "fixture",
+          reasoning: "low",
+          ...(job.messages[0] === "Stop me" && {
+            signal: parent.signal,
+            onReasoning: () => {
+              started = true;
+            },
+          }),
+        },
+        job.messages.join("\n"),
+      )
+      .catch((error: unknown) => {
+        if (job.messages[0] !== "Stop me") throw error;
+        stopError = error;
+      });
+  });
+  try {
+    queue.submitMessage(key, { id: 1, body: "Stop me" });
+    await vi.waitFor(() => expect(started).toBe(true));
+    queue.submitMessage(key, { id: 2, body: "First queued question" });
+    queue.pause(key);
+    parent.abort(USER_STOPPED_TURN);
+    queue.resume(key);
+    queue.submitMessage(key, { id: 3, body: "Second queued question" });
+    await vi.waitFor(() => expect(existsSync(join(cwd, "checked"))).toBe(true), { timeout: 7_000 });
+    expect(queue.activity(key)).toMatchObject({ stopping: true, queuedMessageIds: [2, 3] });
+    expect(existsSync(join(cwd, "resumed"))).toBe(false);
+    writeFileSync(join(cwd, "release"), "");
+    await queue.whenIdle(key);
+    expect(stopError).toMatchObject({ message: "Review turn cancelled." });
+    expect(queue.activity(key).queuedMessageIds).toEqual([]);
+    expect(readFileSync(join(cwd, "resumed"), "utf8")).toMatch(
+      /^First queued question\nSecond queued question\n\n/,
+    );
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 12_000);
 
 it.each(["agents enabled", "managed v2"] as const)(
   "refuses to start or resume a review when Codex reports %s",

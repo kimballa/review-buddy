@@ -3,6 +3,8 @@
 import type { ConversationMessage, ToolCallDetails } from "../../shared/types";
 import type { AgentTurnSettings } from "../config";
 
+export const USER_STOPPED_TURN = new Error("Stopped by user.");
+
 /** Conversation context handed to an agent for one turn. */
 export interface AgentConversation {
   /** PR key the conversation is about. */

@@ -10,7 +10,7 @@ import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { errorText, log } from "../log";
 import { renderToolPreview } from "../toolPayload";
-import { ReviewThreadResumeError } from "./agent";
+import { ReviewThreadResumeError, USER_STOPPED_TURN } from "./agent";
 import type { AgentConversation, AgentReply, AgentToolCall, NativeReviewerEvent } from "./agent";
 import { requestedReads } from "./codexPermissions";
 
@@ -46,6 +46,7 @@ type PendingReadApproval = {
 };
 
 const INTERRUPT_CONFIRMATION_MS = 5_000;
+const INTERRUPTED_THREAD_POLL_MS = 1_000;
 
 function fields(value: unknown): RecordValue {
   return value && typeof value === "object" ? (value as RecordValue) : {};
@@ -330,6 +331,17 @@ export class CodexAppServer {
       });
     });
     let confirmation: ReturnType<typeof setTimeout> | undefined;
+    const confirmStoppedTurn = async (turnId: string): Promise<void> => {
+      const result = await this.request("thread/read", { threadId: id }).catch(() => undefined);
+      if (this.unconfirmedTurns.get(id) !== turnId) return;
+      const status = fields(fields(fields(result).thread).status).type;
+      if (status === "idle" || status === "notLoaded") {
+        this.unconfirmedTurns.delete(id);
+        this.turns.get(id)?.reject(new Error("Review turn cancelled."));
+        return;
+      }
+      confirmation = setTimeout(() => void confirmStoppedTurn(turnId), INTERRUPTED_THREAD_POLL_MS);
+    };
     const interrupt = (): void => {
       const turn = this.turns.get(id);
       if (!turn) return;
@@ -340,12 +352,17 @@ export class CodexAppServer {
         this.finish(turn);
         return;
       }
-      this.unconfirmedTurns.set(id, turn.id);
+      const turnId = turn.id;
+      this.unconfirmedTurns.set(id, turnId);
       // An interrupt acknowledgment is not a terminal event. Keep the turn reserved while waiting.
       confirmation = setTimeout(() => {
-        turn.reject(new Error("Review turn cancelled before Codex confirmed it ended."));
+        if (signal?.reason === USER_STOPPED_TURN) {
+          void confirmStoppedTurn(turnId);
+        } else {
+          turn.reject(new Error("Review turn cancelled before Codex confirmed it ended."));
+        }
       }, INTERRUPT_CONFIRMATION_MS);
-      void this.request("turn/interrupt", { threadId: id, turnId: turn.id }).catch(() => undefined);
+      void this.request("turn/interrupt", { threadId: id, turnId }).catch(() => undefined);
     };
     signal?.addEventListener("abort", interrupt, { once: true });
     const start = this.request("turn/start", {

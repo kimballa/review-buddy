@@ -192,6 +192,8 @@ export interface AgentActivity {
   queuedMessageIds: number[];
   runningReviewers?: string[];
   paused?: boolean;
+  /** True while a turn is still settling after Stop. */
+  stopping?: boolean;
   /** IDs of active turns, keyed by conversation ID (empty for the main conversation). */
   stoppableTurns?: Record<string, number>;
 }

@@ -532,8 +532,10 @@ describe("ReviewService", () => {
 
     store.setAgentThreadId(key, "");
     try {
+      service.turns.pause(key);
       service.sendMessage(key, "Retry reviewer selection");
       await vi.waitFor(() => expect(attempts).toHaveLength(2));
+      expect(service.turns.activity(key).paused).toBeUndefined();
       expect(attempts[1]).toMatchObject({ threadId: "", prompt: expect.stringContaining(patchText.trim()) });
       service.sendMessage(key, "Retry reviewer selection");
       service.sendMessage(key, "Retry reviewer selection");
@@ -928,6 +930,7 @@ describe("ReviewService", () => {
     const forged = store.addMessage(key, "agent", request.body);
     expect(service.startReviewers(key, forged.id).ok).toBe(false);
     expect(service.startReviewers("o/r#8", request.id).ok).toBe(false);
+    if (approval !== "card") service.turns.pause(key);
     if (approval === "card") {
       expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
       expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
@@ -2040,6 +2043,73 @@ describe("chat review controls", () => {
     expect(run.mock.calls[2][1]).toContain("Unrelated question");
     expect(store.pendingChatReview(key)).toBeUndefined();
     expect(service.turns.activity(key).queuedMessageIds).toEqual([]);
+    store.close();
+  });
+
+  it("restores an unsent chat batch in order when Stop interrupts triage recovery", async () => {
+    const { store, service } = await setup();
+    let finishFirst!: (reply: AgentReply) => void;
+    const first = new Promise<AgentReply>((resolve) => {
+      finishFirst = resolve;
+    });
+    let finishRecovery!: (reply: AgentReply) => void;
+    const recovery = new Promise<AgentReply>((resolve) => {
+      finishRecovery = resolve;
+    });
+    const run = vi.spyOn(agent, "runTurn").mockReturnValueOnce(first).mockReturnValueOnce(recovery);
+    const interrupted = ["First queued question", "Second queued question", "Third queued question"];
+    service.sendMessage(key, "In progress");
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    const id = store.beginChatReview(key, pr.head, "original patch");
+    store.addMessage(key, "agent", "Prior report", { reviewer: "Docs", reviewerRequestId: id });
+    service.sendMessage(key, interrupted[0]);
+    service.sendMessage(key, interrupted[1]);
+    finishFirst({ text: "First answer", threadId: store.getAgentThreadId(key) });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    expect(run.mock.calls[1][1]).toContain("Recover interrupted triage");
+    service.sendMessage(key, interrupted[2]);
+    service.stopTurn(key, "", service.snapshot().activity[key].stoppableTurns![""]);
+    const ids = service
+      .messages(key)
+      .filter(({ body }) => interrupted.includes(body))
+      .map(({ id }) => id);
+    expect(service.turns.activity(key).queuedMessageIds).toEqual(ids);
+    finishRecovery({ text: "Stopped reply", threadId: "" });
+    await service.turns.whenIdle(key);
+    expect(service.turns.activity(key).queuedMessageIds).toEqual(ids);
+    expect(store.pendingChatReview(key)?.id).toBe(id);
+
+    service.resumeTurns(key);
+    await service.turns.whenIdle(key);
+    expect(run).toHaveBeenCalledTimes(4);
+    const prompt = run.mock.calls[3][1];
+    expect(prompt).toContain(interrupted[0]);
+    expect(prompt.indexOf(interrupted[0])).toBeLessThan(prompt.indexOf(interrupted[1]));
+    expect(prompt.indexOf(interrupted[1])).toBeLessThan(prompt.indexOf(interrupted[2]));
+    expect(service.turns.activity(key).queuedMessageIds).toEqual([]);
+    store.close();
+  });
+
+  it("resumes stopped triage when Retry specialist triage is sent", async () => {
+    const { store, service } = await setup();
+    const id = store.beginChatReview(key, pr.head, "original patch");
+    store.addMessage(key, "agent", "Prior report", { reviewer: "Docs", reviewerRequestId: id });
+    let finish!: (reply: AgentReply) => void;
+    const stopped = new Promise<AgentReply>((resolve) => {
+      finish = resolve;
+    });
+    const run = vi.spyOn(agent, "runTurn").mockReturnValueOnce(stopped);
+    service.sendMessage(key, "Retry specialist triage");
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    service.stopTurn(key, "", service.snapshot().activity[key].stoppableTurns![""]);
+    finish({ text: "Stopped reply", threadId: "" });
+    await service.turns.whenIdle(key);
+    expect(service.turns.activity(key).paused).toBe(true);
+
+    service.sendMessage(key, "Retry specialist triage");
+    await service.turns.whenIdle(key);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(store.pendingChatReview(key)).toBeUndefined();
     store.close();
   });
 

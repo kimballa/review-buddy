@@ -526,7 +526,7 @@ export function ConversationPane({
     !reviewerId && activity
       ? `${queuedCount > 0 ? ` · ${queuedCount} message(s) queued` : ""}${activity.pendingFollowUp ? " · follow-up pending" : ""}`
       : "";
-  const workingText = `${reviewer || agentName} is ${paused ? "stopping" : "working"}${queueStatus}`;
+  const workingText = `${reviewer || agentName} is ${!reviewerId && activity?.stopping ? "stopping" : "working"}${queueStatus}`;
 
   return (
     <section className="content" aria-label={`Conversation for ${pr.key}`} onKeyDown={typeInComposer}>
@@ -792,7 +792,7 @@ export function ConversationPane({
                 <button className="btn primary magenta" onClick={send} disabled={!!reviewer || !draft.trim()}>
                   Send
                 </button>
-                {paused && !running ? (
+                {paused ? (
                   <button className="btn" onClick={() => void window.reviewBuddy.resumeTurns(pr.key)}>
                     Resume
                   </button>

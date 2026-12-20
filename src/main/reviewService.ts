@@ -37,7 +37,7 @@ import type {
   TrackedPr,
 } from "../shared/types";
 import type { AgentConversation, AgentReply, NativeReviewerEvent, ReviewAgent } from "./agents/agent";
-import { ReviewThreadResumeError } from "./agents/agent";
+import { ReviewThreadResumeError, USER_STOPPED_TURN } from "./agents/agent";
 import {
   applyConfigChange,
   applySettings,
@@ -90,7 +90,6 @@ export interface ReviewServiceDeps {
 
 /** GitHub's limit on the length of a comment. */
 const MAX_COMMENT_CHARS: number = 65536;
-const TURN_STOPPED = new Error("Stopped by user.");
 
 function short(sha: string): string {
   return sha.slice(0, 7);
@@ -729,7 +728,10 @@ export class ReviewService {
       const retry = store.reviewerSelectionRetry(key);
       if (retry?.requestId !== undefined || (retry?.head === pr.lastReviewedSha && retry.patchHash)) {
         const id = retry.requestId ?? store.queueReviewerSelectionRetry(key, body);
-        if (id !== undefined) this.queue.requestReviewerSelection(key, id);
+        if (id !== undefined) {
+          this.queue.requestReviewerSelection(key, id);
+          this.queue.resume(key);
+        }
         return;
       }
       store.addMessage(
@@ -748,6 +750,7 @@ export class ReviewService {
       if (pending) {
         store.addMessage(key, "user", body);
         this.queue.requestReviewers(key, pending.id);
+        this.queue.resume(key);
       } else {
         store.addMessage(key, "system", "Specialist triage has no saved work to retry.");
         onChange(key);
@@ -758,7 +761,9 @@ export class ReviewService {
     if (named) {
       const result = this.startNamedReviewer(pr, named, body);
       if (result) {
-        if (!result.ok) {
+        if (result.ok) {
+          this.queue.resume(key);
+        } else {
           this.deps.store.addMessage(key, "system", result.error);
           this.deps.onChange(key);
         }
@@ -778,7 +783,9 @@ export class ReviewService {
                 ? "Choose which reviewers to start using their card."
                 : "There are no additional reviewers to start.",
             };
-      if (!result.ok) {
+      if (result.ok) {
+        this.queue.resume(key);
+      } else {
         this.deps.store.addMessage(key, "system", result.error);
         this.deps.onChange(key);
       }
@@ -795,16 +802,17 @@ export class ReviewService {
     if (conversationId) {
       const reviewer = wave.reviewers.get(conversationId);
       if (reviewer?.id !== turnId || reviewer.controller.signal.aborted) return;
-      reviewer.controller.abort(TURN_STOPPED);
+      reviewer.controller.abort(USER_STOPPED_TURN);
       this.deps.store.addMessage(key, "activity", "Stopped by you.", {
         reviewer: conversationId.slice("reviewer:".length),
       });
     } else {
       if (wave.id !== turnId) return;
       this.queue.pause(key);
-      wave.parent.abort(TURN_STOPPED);
-      wave.specialists.abort(TURN_STOPPED);
-      this.deps.store.addMessage(key, "activity", "ReviewBuddy stopped. Queued work is paused.");
+      if (wave.recovering) this.queue.restoreChat(key);
+      wave.parent.abort(USER_STOPPED_TURN);
+      wave.specialists.abort(USER_STOPPED_TURN);
+      this.deps.store.addMessage(key, "activity", "Stop requested. Queued work is paused.");
     }
     this.deps.onChange(key);
   }
@@ -1316,17 +1324,16 @@ export class ReviewService {
     const { store } = this.deps;
     const reviewerCatchUpAttempted = job.kind === "reviewers" && this.reviewerCatchUps.delete(job.requestId);
     let followUpActivity = job.kind === "followUp" ? job.activity : [];
-    let recovering = false;
     try {
       const pending = store.pendingChatReview(key);
       if (pending) {
-        recovering = true;
+        wave.recovering = true;
         if (job.kind === "followUp" && followUpActivity.length) {
           store.deferFollowUp(key, followUpActivity, job.newRevision);
           followUpActivity = [];
         }
         await this.recoverChatReview(pr, pending);
-        recovering = false;
+        wave.recovering = false;
         if (job.kind !== "followUp") this.resumeDeferredFollowUp(key);
         if (job.kind !== "reviewerSelection") {
           const requestId = store.reviewerSelectionRetry(key)?.requestId;
@@ -1495,15 +1502,15 @@ export class ReviewService {
           store.changeReviewerRequest(key, job.requestId, "running", "retry");
         }
       }
-      if (wave.parent.signal.reason === TURN_STOPPED) return;
+      if (wave.parent.signal.reason === USER_STOPPED_TURN) return;
       const message: string = error instanceof Error ? error.message : String(error);
       log.error("agent", `${key} ${this.deps.agent.name} turn failed`, error);
       let failure = `${this.deps.agent.name} could not run: ${message}`;
-      if (recovering && job.kind === "chat") {
+      if (wave.recovering && job.kind === "chat") {
         this.queue.pauseChat(key);
         failure =
           "Specialist triage recovery failed. Your messages are queued. Send “Retry chat” to try again.";
-      } else if (recovering) {
+      } else if (wave.recovering) {
         failure = "Specialist triage recovery failed. Send “Retry specialist triage” to try again.";
       } else if (job.kind === "reviewerSelection") {
         store.finishReviewerSelectionAttempt(key, job.requestId);

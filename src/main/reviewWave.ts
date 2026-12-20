@@ -13,6 +13,7 @@ export class ReviewWave {
   readonly pending = new Set<Promise<unknown>>();
   readonly reviewers = new Map<string, { id: number; controller: AbortController }>();
   parentRunning = false;
+  recovering = false;
   snapshot?: Promise<ReviewSnapshot>;
   requestId?: number;
   stoppedTracking = false;
