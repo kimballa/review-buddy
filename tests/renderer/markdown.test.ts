@@ -38,6 +38,13 @@ describe("classification cards", () => {
     expect(html).toContain("Classified → Quick glance");
     expect(html).toContain("Was Waiting on author: The author replied.");
   });
+
+  it("renders a directive quoted as evidence as ordinary code", () => {
+    const source = ["> ```reviewbuddy-questions", '> {"questions":["Quoted example"]}', "> ```"].join("\n");
+    const html = renderToStaticMarkup(createElement(Markdown, { source, onPostQuestions() {} }));
+    expect(html).toContain("Quoted example");
+    expect(html).not.toContain("Post as comment");
+  });
 });
 
 describe("bulk issue Markdown", () => {

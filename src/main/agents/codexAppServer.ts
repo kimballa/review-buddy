@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { errorText, log } from "../log";
+import { ReviewThreadResumeError } from "./agent";
 import type { AgentConversation, AgentReply, NativeReviewerEvent } from "./agent";
 
 type RecordValue = Record<string, unknown>;
@@ -23,6 +24,7 @@ type Route = {
 type Turn = {
   tools?: AgentConversation["tools"];
   id?: string;
+  cancelled?: boolean;
   onReasoning?: (summary: string) => void;
   pendingReasoning: Map<string, string[]>;
   replies: Map<string, string>;
@@ -30,6 +32,8 @@ type Turn = {
   resolve: (text: string) => void;
   reject: Reject;
 };
+
+const INTERRUPT_CONFIRMATION_MS = 5_000;
 
 function fields(value: unknown): RecordValue {
   return value && typeof value === "object" ? (value as RecordValue) : {};
@@ -64,12 +68,16 @@ const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
   shutdown: "Stopped",
 };
 
+// ReviewBuddy launches specialists itself so each launch goes through its limits and approvals.
+export const REVIEW_FEATURES = { multi_agent: false, multi_agent_v2: false };
+
 export class CodexAppServer {
   private readonly child: ChildProcessByStdio<Writable, Readable, null>;
   private readonly ready: Promise<unknown>;
   private projectId: Promise<string | undefined> | undefined;
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: Reject }>();
   private readonly turns = new Map<string, Turn>();
+  private readonly unconfirmedInterrupts = new Map<string, string>();
   private readonly routes = new Map<string, Route>();
   private nextId = 0;
   closed = false;
@@ -84,7 +92,15 @@ export class CodexAppServer {
     const env = githubToken ? { ...process.env, GH_TOKEN: githubToken } : process.env;
     this.child = spawn(
       path,
-      ["app-server", "-c", `sandbox_workspace_write.network_access=${networkAccess}`],
+      [
+        "app-server",
+        "-c",
+        `sandbox_workspace_write.network_access=${networkAccess}`,
+        ...Object.entries(REVIEW_FEATURES).flatMap(([feature, enabled]) => [
+          "-c",
+          `features.${feature}=${enabled}`,
+        ]),
+      ],
       {
         cwd,
         env,
@@ -116,6 +132,7 @@ export class CodexAppServer {
     for (const { reject } of this.turns.values()) reject(error);
     this.pending.clear();
     this.turns.clear();
+    this.unconfirmedInterrupts.clear();
     for (const [threadId, route] of this.routes) {
       if (route.child && (!route.status || route.status === "Running")) {
         this.reportChild(route, { threadId, status: "Interrupted" });
@@ -136,18 +153,28 @@ export class CodexAppServer {
   ): Promise<AgentReply> {
     await this.ready;
     signal?.throwIfAborted();
+    if (this.turns.has(threadId)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
     // Start directly in the existing runtime directory, including for read-only turns.
     const params = { ...options, cwd: this.cwd };
     const result = fields(
       await (threadId
-        ? this.request("thread/resume", { ...params, threadId, excludeTurns: true })
+        ? this.resumeThread(threadId, params)
         : this.startThread({ ...params, dynamicTools: tools?.specs })),
     );
     signal?.throwIfAborted();
-    const id = fields(result.thread).id;
+    const thread = fields(result.thread);
+    const id = thread.id;
     if (typeof id !== "string") throw new Error("Codex App Server did not return a thread ID.");
-    this.routes.set(id, { report, child: false });
     if (this.turns.has(id)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
+    const status = fields(thread.status).type;
+    if (
+      status === "active" ||
+      (this.unconfirmedInterrupts.has(id) && status !== "idle" && status !== "notLoaded")
+    ) {
+      throw new Error("Codex is still finishing the previous turn. Try again once it is idle.");
+    }
+    this.unconfirmedInterrupts.delete(id);
+    this.routes.set(id, { report, child: false });
     const final = new Promise<string>((resolve, reject) => {
       this.turns.set(id, {
         replies: new Map(),
@@ -159,11 +186,21 @@ export class CodexAppServer {
         tools,
       });
     });
+    let confirmation: ReturnType<typeof setTimeout> | undefined;
     const interrupt = (): void => {
       const turn = this.turns.get(id);
-      if (!turn?.id) return;
-      const cancelled = () => turn.reject(new Error("Review turn cancelled."));
-      void this.request("turn/interrupt", { threadId: id, turnId: turn.id }).then(cancelled, cancelled);
+      if (!turn?.id || turn.cancelled) return;
+      turn.cancelled = true;
+      if (turn.completed.has(turn.id)) {
+        this.finish(turn);
+        return;
+      }
+      this.unconfirmedInterrupts.set(id, turn.id);
+      // An interrupt acknowledgment is not a terminal event. Keep the turn reserved while waiting.
+      confirmation = setTimeout(() => {
+        turn.reject(new Error("Review turn cancelled before Codex confirmed it ended."));
+      }, INTERRUPT_CONFIRMATION_MS);
+      void this.request("turn/interrupt", { threadId: id, turnId: turn.id }).catch(() => undefined);
     };
     signal?.addEventListener("abort", interrupt, { once: true });
     const start = this.request("turn/start", {
@@ -187,10 +224,31 @@ export class CodexAppServer {
     });
     try {
       const [, text] = await Promise.all([start, final]);
+      if (signal?.aborted) throw new Error("Review turn cancelled.");
       return { text, threadId: id };
     } finally {
+      clearTimeout(confirmation);
       signal?.removeEventListener("abort", interrupt);
       this.turns.delete(id);
+    }
+  }
+
+  private async resumeThread(threadId: string, params: RecordValue): Promise<unknown> {
+    try {
+      return await this.request("thread/resume", { ...params, threadId, excludeTurns: true });
+    } catch (error: unknown) {
+      if (error instanceof AppServerError && error.code === -32600) {
+        if (error.message === `no rollout found for thread id ${threadId}`) {
+          throw new ReviewThreadResumeError("missing", threadId);
+        }
+        if (
+          error.message ===
+          `session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`
+        ) {
+          throw new ReviewThreadResumeError("archived", threadId);
+        }
+      }
+      throw error;
     }
   }
 
@@ -329,6 +387,7 @@ export class CodexAppServer {
       if (
         !turn?.tools ||
         !turn.id ||
+        turn.cancelled ||
         params.turnId !== turn.id ||
         turn.completed.has(turn.id) ||
         typeof params.tool !== "string" ||
@@ -424,7 +483,9 @@ export class CodexAppServer {
     if (!turn.id) return;
     const completed = turn.completed.get(turn.id);
     if (!completed) return;
-    if (completed.status === "completed") {
+    if (turn.cancelled) {
+      turn.reject(new Error("Review turn cancelled."));
+    } else if (completed.status === "completed") {
       turn.resolve(turn.replies.get(turn.id) ?? "");
     } else {
       const reason = fields(completed.error).message;
@@ -526,6 +587,9 @@ export class CodexAppServer {
     }
     if (method === "turn/completed") {
       const completed = fields(params.turn);
+      if (typeof completed.id === "string" && this.unconfirmedInterrupts.get(id) === completed.id) {
+        this.unconfirmedInterrupts.delete(id);
+      }
       const succeeded = completed.status === "completed";
       if (turn && typeof completed.id === "string" && (!turn.id || completed.id === turn.id)) {
         turn.completed.set(completed.id, completed);

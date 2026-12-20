@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { CodexAgent } from "../src/main/agents/codexAgent";
 import type { NativeReviewerEvent } from "../src/main/agents/agent";
 import { parseConfig } from "../src/main/config";
@@ -15,6 +15,8 @@ it.each(["recreate", "start", "metadata", "neither"] as const)(
       `
     const { createInterface } = require("node:readline");
     const assert = require("node:assert/strict");
+    assert.ok(process.argv.includes("features.multi_agent=false"));
+    assert.ok(process.argv.includes("features.multi_agent_v2=false"));
     const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
     const failsAt = ${JSON.stringify(failsAt)};
     const laterProjects = failsAt === "neither" || failsAt === "metadata"
@@ -366,49 +368,106 @@ it("registers dynamic tools and limits calls to the active turn", async () => {
   }
 });
 
-it("interrupts the active Codex turn when its parent cancels", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "rb-interrupt-"));
-  writeFileSync(
-    join(cwd, "app-server"),
-    `
+it.each(["acknowledged", "rejected"] as const)(
+  "waits for the cancelled turn when its interrupt is %s",
+  async (result) => {
+    const cwd = mkdtempSync(join(tmpdir(), "rb-interrupt-"));
+    writeFileSync(
+      join(cwd, "app-server"),
+      `
+ const fs=require("node:fs");
+ const interruptResult=${JSON.stringify(result)};
  const send=m=>process.stdout.write(JSON.stringify(m)+"\\n");
+ let starts=0;
  require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const {id,method,params}=JSON.parse(line);
  if(method==="initialize")send({id,result:{}});
  if(method==="project/create")send({id,error:{code:-1,message:"unsupported"}});
  if(method==="thread/start")send({id,result:{thread:{id:"specialist"}}});
+ if(method==="thread/resume")send({id,result:{thread:{id:"specialist",status:{type:"idle"}}}});
  if(method==="turn/start"){
+ if(++starts>1){
+ if(!params.outputSchema || !fs.existsSync("release")) throw new Error("Selector started before cancellation");
+ const turn={id:"next",status:"completed"};
+ send({id,result:{turn}});
+ send({method:"turn/completed",params:{threadId:"specialist",turn}});
+ return;
+ }
  send({id,result:{turn:{id:"review"}}});
  send({method:"item/completed",params:{threadId:"specialist",turnId:"review",item:{type:"reasoning",summary:["started"]}}});
  }
  if(method==="turn/interrupt"){
- require("node:fs").writeFileSync("interrupted",JSON.stringify(params));
- send({id,result:{}});
+ fs.writeFileSync("interrupted",JSON.stringify(params));
+ if(interruptResult==="rejected")send({id,error:{code:-32600,message:"Interrupt unavailable"}});
+ else send({id,result:{}});
+ send({method:"turn/completed",params:{threadId:"specialist",turn:{id:"older",status:"interrupted"}}});
+ const timer=setInterval(()=>{
+ if(!fs.existsSync("release"))return;
+ clearInterval(timer);
+ send({method:"turn/completed",params:{threadId:"specialist",turn:{id:"review",status:"interrupted"}}});
+ },5);
  }
  });
  `,
-  );
-  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
-  const parent = new AbortController();
-  try {
-    await expect(
-      agent.runTurn(
-        {
-          prKey: "o/r#7",
-          threadId: "",
-          history: [],
-          signal: parent.signal,
-          onReasoning: () => parent.abort(),
-        },
-        "review",
-      ),
-    ).rejects.toThrow("cancelled");
-    expect(JSON.parse(readFileSync(join(cwd, "interrupted"), "utf8"))).toEqual({
-      threadId: "specialist",
-      turnId: "review",
-    });
-  } finally {
-    agent.close();
-    rmSync(cwd, { recursive: true, force: true });
-  }
-});
+    );
+    const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+    const parent = new AbortController();
+    const conversation = { prKey: "o/r#7", threadId: "", history: [] };
+    try {
+      const outcome = agent
+        .runTurn({ ...conversation, signal: parent.signal, onReasoning: () => parent.abort() }, "review")
+        .catch((error: unknown) => error);
+      await vi.waitFor(() =>
+        expect(JSON.parse(readFileSync(join(cwd, "interrupted"), "utf8"))).toEqual({
+          threadId: "specialist",
+          turnId: "review",
+        }),
+      );
+      const retry = { ...conversation, threadId: "specialist", reviewerNames: ["Docs"] };
+      await expect(agent.runTurn(retry, "choose reviewers")).rejects.toThrow("active ReviewBuddy turn");
+      writeFileSync(join(cwd, "release"), "");
+      await expect(outcome).resolves.toEqual(expect.objectContaining({ message: "Review turn cancelled." }));
+      await expect(agent.runTurn(retry, "choose reviewers")).resolves.toMatchObject({
+        threadId: "specialist",
+      });
+    } finally {
+      agent.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each(["missing", "archived", "active"] as const)(
+  "handles an %s Codex thread before starting a turn",
+  async (status) => {
+    const cwd = mkdtempSync(join(tmpdir(), "rb-resume-"));
+    writeFileSync(
+      join(cwd, "app-server"),
+      `
+ const status=${JSON.stringify(status)};
+ const send=m=>process.stdout.write(JSON.stringify(m)+"\\n");
+ require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+ const {id,method,params}=JSON.parse(line);
+ if(method==="initialize")send({id,result:{}});
+ if(method==="thread/resume"){
+ const threadId=params.threadId;
+ if(status==="active")send({id,result:{thread:{id:threadId,status:{type:"active"}}}});
+ else send({id,error:{code:-32600,message:status==="missing"
+ ? "no rollout found for thread id "+threadId
+ : "session "+threadId+" is archived. Run \`codex unarchive "+threadId+"\` to unarchive it first."}});
+ }
+ if(method==="turn/start")throw new Error("Unexpected turn");
+ });
+ `,
+    );
+    const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+    try {
+      const retry = agent.runTurn({ prKey: "o/r#7", threadId: "saved", history: [] }, "retry");
+      if (status === "active") await expect(retry).rejects.toThrow("still finishing the previous turn");
+      else await expect(retry).rejects.toMatchObject({ reason: status, threadId: "saved" });
+    } finally {
+      agent.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);

@@ -5,6 +5,8 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
 import { migrate } from "./migrations";
+import type { ReviewSnapshot } from "./reviewWave";
+import type { PromptContext } from "./skills";
 import { emptyOrder, moveInOrder } from "../shared/sections";
 import type { SectionOrder } from "../shared/sections";
 import { SECTION_IDS } from "../shared/types";
@@ -19,6 +21,7 @@ import type {
   PrState,
   ProposableConfigKey,
   ProposalStatus,
+  Reviewer,
   ReviewerRequestStatus,
   SectionId,
   TrackedPr,
@@ -70,6 +73,24 @@ const COLUMN_FOR_FIELD: Readonly<Record<keyof PrUpdate, string>> = {
 };
 
 type Row = Record<string, SQLInputValue>;
+
+interface AutomaticReviewPlan {
+  reviewers: Reviewer[];
+  context: PromptContext;
+  snapshot: ReviewSnapshot;
+}
+
+export interface PendingChatReview {
+  id: number;
+  head: string;
+  context: string;
+  automaticPlan?: AutomaticReviewPlan;
+}
+
+interface DeferredFollowUp {
+  activity: string[];
+  newRevision: boolean;
+}
 
 function rowToPr(row: Row, userTags: string[]): TrackedPr {
   return {
@@ -223,7 +244,11 @@ export class Store {
   stopTracking(key: string): void {
     this.transaction(() => {
       const row = this.db
-        .prepare("UPDATE prs SET tracked = 0 WHERE key = ? AND tracked = 1 RETURNING section,position")
+        .prepare(
+          `UPDATE prs SET tracked=0, deferred_follow_up=NULL, reviewer_selection_retry_sha='',
+             reviewer_selection_retry_patch='', reviewer_selection_retry_request_id=NULL
+           WHERE key=? AND tracked=1 RETURNING section,position`,
+        )
         .get(key);
       if (!row) return;
       this.db
@@ -528,7 +553,70 @@ export class Store {
     }
   }
 
-  beginChatReview(key: string, head: string, context: string): number {
+  canRetryReviewerSelection(key: string): boolean {
+    return !!this.db
+      .prepare(
+        "SELECT 1 FROM prs WHERE key=? AND tracked=1 AND reviewer_selection_retry_sha<>'' AND reviewer_selection_retry_sha=last_reviewed_sha",
+      )
+      .get(key);
+  }
+
+  reviewerSelectionRetry(key: string): { head: string; patchHash: string; requestId?: number } | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT reviewer_selection_retry_sha AS head, reviewer_selection_retry_patch AS patch_hash,
+                reviewer_selection_retry_request_id AS request_id
+           FROM prs WHERE key=? AND tracked=1 AND reviewer_selection_retry_sha<>''`,
+      )
+      .get(key);
+    if (!row) return undefined;
+    return {
+      head: String(row.head),
+      patchHash: String(row.patch_hash),
+      ...(row.request_id != null && { requestId: Number(row.request_id) }),
+    };
+  }
+
+  setReviewerSelectionRetry(key: string, head: string, patchHash = ""): void {
+    this.db
+      .prepare(
+        `UPDATE prs SET reviewer_selection_retry_sha=?, reviewer_selection_retry_patch=?,
+           reviewer_selection_retry_request_id=NULL WHERE key=?`,
+      )
+      .run(head, patchHash, key);
+  }
+
+  queueReviewerSelectionRetry(key: string, body: string): number | undefined {
+    return this.transaction(() => {
+      const retry = this.reviewerSelectionRetry(key);
+      if (!retry?.patchHash || retry.requestId !== undefined || !this.canRetryReviewerSelection(key)) return;
+      const { id } = this.addMessage(key, "user", body);
+      this.db.prepare("UPDATE prs SET reviewer_selection_retry_request_id=? WHERE key=?").run(id, key);
+      return id;
+    });
+  }
+
+  finishReviewerSelectionAttempt(key: string, id: number, superseded = false): void {
+    const clearFailure = superseded
+      ? "reviewer_selection_retry_sha='', reviewer_selection_retry_patch='', "
+      : "";
+    this.db
+      .prepare(
+        `UPDATE prs SET ${clearFailure}reviewer_selection_retry_request_id=NULL WHERE key=? AND reviewer_selection_retry_request_id=?`,
+      )
+      .run(key, id);
+  }
+
+  unfinishedReviewerSelections(): Array<{ key: string; id: number }> {
+    return this.db
+      .prepare(
+        "SELECT key, reviewer_selection_retry_request_id AS id FROM prs WHERE tracked=1 AND reviewer_selection_retry_request_id IS NOT NULL",
+      )
+      .all()
+      .map((row) => ({ key: String(row.key), id: Number(row.id) }));
+  }
+
+  beginChatReview(key: string, head: string, context: string, automaticPlan?: AutomaticReviewPlan): number {
     return this.transaction(() => {
       const request = this.addMessage(
         key,
@@ -536,21 +624,68 @@ export class Store {
         "Reviewing " + head.slice(0, 7) + " with specialists.",
       );
       this.db
-        .prepare("INSERT INTO pending_chat_reviews(pr_key,request_id,head_sha,context) VALUES(?,?,?,?)")
-        .run(key, request.id, head, context);
+        .prepare(
+          "INSERT INTO pending_chat_reviews(pr_key,request_id,head_sha,context,automatic_plan) VALUES(?,?,?,?,?)",
+        )
+        .run(key, request.id, head, context, automaticPlan ? JSON.stringify(automaticPlan) : null);
       return request.id;
     });
   }
 
-  pendingChatReview(key: string): { id: number; head: string; context: string } | undefined {
+  pendingChatReview(key: string): PendingChatReview | undefined {
     const row = this.db.prepare("SELECT * FROM pending_chat_reviews WHERE pr_key=?").get(key);
     return row
-      ? { id: Number(row.request_id), head: String(row.head_sha), context: String(row.context) }
+      ? {
+          id: Number(row.request_id),
+          head: String(row.head_sha),
+          context: String(row.context),
+          ...(row.automatic_plan && {
+            automaticPlan: JSON.parse(String(row.automatic_plan)) as AutomaticReviewPlan,
+          }),
+        }
       : undefined;
+  }
+
+  updateAutomaticReviewPlan(
+    key: string,
+    id: number,
+    previous: AutomaticReviewPlan,
+    reviewers: Reviewer[],
+  ): void {
+    const updated = this.db
+      .prepare(
+        "UPDATE pending_chat_reviews SET automatic_plan=? WHERE pr_key=? AND request_id=? AND automatic_plan=?",
+      )
+      .run(JSON.stringify({ ...previous, reviewers }), key, id, JSON.stringify(previous));
+    if (!updated.changes) throw new Error("The saved specialist plan changed. Try again.");
   }
 
   finishChatReview(key: string, id: number): void {
     this.db.prepare("DELETE FROM pending_chat_reviews WHERE pr_key=? AND request_id=?").run(key, id);
+  }
+
+  deferredFollowUp(key: string): DeferredFollowUp | undefined {
+    const row = this.db.prepare("SELECT deferred_follow_up FROM prs WHERE key=?").get(key);
+    return row?.deferred_follow_up
+      ? (JSON.parse(String(row.deferred_follow_up)) as DeferredFollowUp)
+      : undefined;
+  }
+
+  deferFollowUp(key: string, activity: string[], newRevision: boolean): void {
+    this.transaction(() => {
+      const previous = this.deferredFollowUp(key);
+      const next: DeferredFollowUp = {
+        activity: [...(previous?.activity ?? []), ...activity],
+        newRevision: !!previous?.newRevision || newRevision,
+      };
+      this.db.prepare("UPDATE prs SET deferred_follow_up=? WHERE key=?").run(JSON.stringify(next), key);
+    });
+  }
+
+  finishDeferredFollowUp(key: string, review: DeferredFollowUp): void {
+    this.db
+      .prepare("UPDATE prs SET deferred_follow_up=NULL WHERE key=? AND deferred_follow_up=?")
+      .run(key, JSON.stringify(review));
   }
 
   /** Lists approved requests with unfinished review work. */

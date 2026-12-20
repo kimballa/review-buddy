@@ -11,14 +11,16 @@
 
 import { createHash } from "node:crypto";
 import { seedPrompts } from "../src/main/skills";
-import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConversation, AgentReply, ReviewAgent } from "../src/main/agents/agent";
+import { ReviewThreadResumeError } from "../src/main/agents/agent";
 import { FakeAgent } from "../src/main/agents/fakeAgent";
 import { ConfigFile, defaultConfig } from "../src/main/config";
 import { GhCliClient } from "../src/main/github";
+import { log } from "../src/main/log";
 import { ReviewService } from "../src/main/reviewService";
 import { Store } from "../src/main/store";
 
@@ -174,6 +176,30 @@ function agentMessages(store: Store, key: string): number {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("ReviewService", () => {
+  it("keeps same-section tags in the app while logging only the PR key and section", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    const tag = "Private review text";
+    const info = vi.spyOn(log, "info").mockImplementation(() => undefined);
+    agent.runTurn = async (conversation) => ({
+      threadId: conversation.threadId,
+      text: "```reviewbuddy-classification\n" + JSON.stringify({ section: "needsReview", tag }) + "\n```",
+    });
+    try {
+      service.sendMessage(key, "Refresh the tag");
+      await service.turns.whenIdle(key);
+      expect(store.getPr(key)?.triageTag).toBe(tag);
+      expect(info).toHaveBeenCalledWith("agent", `${key} classification kept it in Needs review`);
+      expect(info.mock.calls.flat().join("\n")).not.toContain(tag);
+    } finally {
+      info.mockRestore();
+      store.close();
+    }
+  });
+
   it("keeps the template sent, rereads edits and only seeds missing prompts", async () => {
     const store = await Store.open(":memory:");
     const service = makeService(store);
@@ -415,6 +441,405 @@ describe("ReviewService", () => {
     expect(messages.some((m) => m.role === "system" && m.reviewer === "Security")).toBe(true);
     expect(agent.prompts.at(-1)).toContain("block writes");
     store.close();
+  });
+
+  it("retries failed specialist selection without rerunning the saved first look", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    service.saveReviewers(
+      ["Docs", "API"].map((name) => ({
+        repo: "",
+        name,
+        trigger: "as needed",
+        instruction: `Review ${name}`,
+      })),
+    );
+    service.currentConfig.reviewerSoftLimit = 1;
+    const run = agent.runTurn.bind(agent);
+    const attempts: Array<{ threadId: string; prompt: string }> = [];
+    let finishSelection!: () => void;
+    const selection = new Promise<void>((resolve) => {
+      finishSelection = resolve;
+    });
+    agent.runTurn = async (conversation, prompt) => {
+      if (conversation.reviewerNames) {
+        attempts.push({ threadId: conversation.threadId, prompt });
+        if (attempts.length === 1)
+          return { threadId: "discarded-selection", text: "Invalid selector output" };
+        await selection;
+      }
+      return run(conversation, prompt);
+    };
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    const original = service.messages(key).find(({ role }) => role === "agent");
+    expect(original).toBeDefined();
+    expect(store.getPr(key)?.lastReviewedSha).toBe(pr.head);
+    expect(store.getAgentThreadId(key)).not.toBe("discarded-selection");
+    expect(service.messages(key).at(-1)?.body).toContain("Retry reviewer selection");
+    expect(service.messages(key).some(({ body }) => body.includes("could not run"))).toBe(false);
+
+    store.setAgentThreadId(key, "");
+    try {
+      service.sendMessage(key, "Retry reviewer selection");
+      await vi.waitFor(() => expect(attempts).toHaveLength(2));
+      expect(attempts[1]).toMatchObject({ threadId: "", prompt: expect.stringContaining(patchText.trim()) });
+      service.sendMessage(key, "Retry reviewer selection");
+      service.sendMessage(key, "Retry reviewer selection");
+    } finally {
+      finishSelection();
+    }
+    await service.turns.whenIdle(key);
+    service.sendMessage(key, "Retry reviewer selection");
+    await service.turns.whenIdle(key);
+    expect(attempts).toHaveLength(2);
+    expect(agent.prompts.filter((prompt) => prompt.startsWith("[skill:first-look]"))).toHaveLength(1);
+    expect(service.messages(key)).toContainEqual(original);
+    expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(["Docs"]);
+    const cards = service.messages(key).filter(({ reviewerRequest }) => reviewerRequest === "pending");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].body).toContain('{"reviewers":["API"]}');
+    expect(store.canRetryReviewerSelection(key)).toBe(false);
+    store.close();
+  });
+
+  it("resumes an accepted reviewer selection retry after an app restart", async () => {
+    const file = join(dir, "reviews.sqlite");
+    const store = await Store.open(file);
+    const service = makeService(store);
+    const key = "o/r#7";
+    const command = "Retry reviewer selection";
+    const roster = [{ repo: "", name: "Docs", trigger: "as needed", instruction: "Review docs" }];
+    service.saveReviewers(roster);
+    const run = agent.runTurn.bind(agent);
+    let selections = 0;
+    agent.runTurn = async (conversation, prompt) => {
+      if (!conversation.reviewerNames) return run(conversation, prompt);
+      if (++selections === 1) return { threadId: conversation.threadId, text: "Invalid output" };
+      return new Promise((_, reject) => {
+        conversation.signal!.addEventListener("abort", () => reject(new Error("App closed")), { once: true });
+      });
+    };
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    service.sendMessage(key, command);
+    await vi.waitFor(() => expect(selections).toBe(2));
+    const saved = service
+      .messages(key)
+      .find((message) => message.role === "user" && message.body === command);
+    expect(saved).toBeDefined();
+    expect(store.reviewerSelectionRetry(key)?.requestId).toBe(saved?.id);
+    service.close();
+    await service.turns.whenIdle(key);
+    store.close();
+
+    agent = new RecordingAgent();
+    const reopened = await Store.open(file);
+    const restarted = makeService(reopened);
+    restarted.saveReviewers(roster);
+    try {
+      restarted.startPolling();
+      await restarted.turns.whenIdle(key);
+      expect(agent.contexts.filter(({ reviewerNames }) => reviewerNames)).toHaveLength(1);
+      expect(restarted.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(["Docs"]);
+      expect(restarted.messages(key).filter(({ role, body }) => role === "user" && body === command)).toEqual(
+        [saved],
+      );
+      expect(reopened.reviewerSelectionRetry(key)).toBeUndefined();
+    } finally {
+      restarted.close();
+      await restarted.pollPr(key);
+      reopened.close();
+    }
+  });
+
+  it("requeues a saved selection retry after a newer push cancels it and the follow-up fails", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    const command = "Retry reviewer selection";
+    service.saveReviewers([{ repo: "", name: "Docs", trigger: "as needed", instruction: "Review docs" }]);
+    const run = agent.runTurn.bind(agent);
+    let selections = 0;
+    agent.runTurn = async (conversation, prompt) => {
+      if (prompt.startsWith("[skill:follow-up]")) throw new Error("Follow-up unavailable");
+      if (!conversation.reviewerNames) return run(conversation, prompt);
+      if (++selections === 1) return { threadId: conversation.threadId, text: "Invalid output" };
+      return new Promise((_, reject) => {
+        conversation.signal!.addEventListener("abort", () => reject(new Error("Selection cancelled")), {
+          once: true,
+        });
+      });
+    };
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    service.sendMessage(key, command);
+    await vi.waitFor(() => expect(selections).toBe(2));
+    const acceptedId = store.reviewerSelectionRetry(key)?.requestId;
+
+    vi.useFakeTimers();
+    try {
+      pr.head = "bbbbbbb2";
+      await service.pollPr(key);
+      await vi.advanceTimersByTimeAsync(90_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await service.turns.whenIdle(key);
+    expect(service.messages(key).at(-1)?.body).toContain("Follow-up unavailable");
+    expect(store.reviewerSelectionRetry(key)?.requestId).toBe(acceptedId);
+    expect(acceptedId).toBeDefined();
+
+    service.sendMessage(key, command);
+    await service.turns.whenIdle(key);
+    expect(service.messages(key).at(-1)?.body).toContain("Reviewer selection retry was superseded");
+    expect(
+      service.messages(key).filter(({ role, body }) => role === "user" && body === command),
+    ).toHaveLength(1);
+    expect(store.reviewerSelectionRetry(key)).toBeUndefined();
+    expect(selections).toBe(2);
+    store.close();
+  });
+
+  it("reports a selection retry superseded by a changed diff at the same head", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    service.saveReviewers([{ repo: "", name: "Docs", trigger: "as needed", instruction: "Review docs" }]);
+    const run = agent.runTurn.bind(agent);
+    let selections = 0;
+    agent.runTurn = async (conversation, prompt) => {
+      if (!conversation.reviewerNames) return run(conversation, prompt);
+      selections++;
+      return { threadId: conversation.threadId, text: "Invalid output" };
+    };
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+
+    patchText = "diff --git a/x b/x\n+retargeted base\n";
+    service.sendMessage(key, "Retry reviewer selection");
+    await service.turns.whenIdle(key);
+    expect(selections).toBe(1);
+    expect(service.messages(key).at(-1)?.body).toContain("Reviewer selection retry was superseded");
+    expect(store.reviewerSelectionRetry(key)).toBeUndefined();
+    store.close();
+  });
+
+  it.each(["missing", "archived"] as const)("handles a %s selector thread on retry", async (reason) => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    service.saveReviewers([{ repo: "", name: "Docs", trigger: "as needed", instruction: "Review docs" }]);
+    const run = agent.runTurn.bind(agent);
+    const selections: Array<{ threadId: string; prompt: string }> = [];
+    agent.runTurn = async (conversation, prompt) => {
+      if (conversation.reviewerNames) {
+        selections.push({ threadId: conversation.threadId, prompt });
+        if (selections.length === 1) return { threadId: conversation.threadId, text: "Invalid output" };
+        if (selections.length === 2) throw new ReviewThreadResumeError(reason, conversation.threadId);
+      }
+      return run(conversation, prompt);
+    };
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    const threadId = store.getAgentThreadId(key);
+
+    service.sendMessage(key, "Retry reviewer selection");
+    await service.turns.whenIdle(key);
+    if (reason === "missing") {
+      expect(selections).toHaveLength(3);
+      expect(selections[2]).toMatchObject({
+        threadId: "",
+        prompt: expect.stringContaining(patchText.trim()),
+      });
+      expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(["Docs"]);
+    } else {
+      expect(selections).toHaveLength(2);
+      expect(service.messages(key).at(-1)?.body).toContain(`codex unarchive ${threadId}`);
+      expect(store.getAgentThreadId(key)).toBe(threadId);
+      expect(store.reviewerSelectionRetry(key)?.requestId).toBeUndefined();
+      expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual([]);
+    }
+    store.close();
+  });
+
+  it("recovers automatic specialist triage from saved reports without selecting or launching again", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    service.saveReviewers([{ repo: "", name: "Docs", trigger: "as needed", instruction: "Review docs" }]);
+    const run = agent.runTurn.bind(agent);
+    let failSelection = true;
+    agent.runTurn = async (conversation, prompt) => {
+      if (conversation.reviewerNames && failSelection) {
+        failSelection = false;
+        return { threadId: conversation.threadId, text: "Invalid selector output" };
+      }
+      if (prompt.startsWith("Fold the specialist feedback")) throw new Error("Synthesis failed");
+      return run(conversation, prompt);
+    };
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+
+    service.sendMessage(key, "Retry reviewer selection");
+    await service.turns.whenIdle(key);
+    expect(service.messages(key).at(-1)?.body).toContain("Retry specialist triage");
+    expect(store.canRetryReviewerSelection(key)).toBe(false);
+    expect(store.pendingChatReview(key)?.head).toBe(pr.head);
+
+    service.sendMessage(key, "Retry reviewer selection");
+    service.sendMessage(key, "Retry specialist triage");
+    await service.turns.whenIdle(key);
+    expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(["Docs"]);
+    const recovery = agent.prompts.find((prompt) => prompt.startsWith("Recover interrupted triage"));
+    expect(recovery).toContain(patchText.trim());
+    expect(recovery).toContain("backfill");
+    expect(store.pendingChatReview(key)).toBeUndefined();
+    store.close();
+  });
+
+  it("launches the saved automatic selection after a prompt error before the first launch", async () => {
+    const file = join(dir, "reviews.sqlite");
+    const store = await Store.open(file);
+    const service = makeService(store);
+    const key = "o/r#7";
+    const selected = ["Docs", "API"];
+    service.saveReviewers(
+      selected.map((name) => ({ repo: "", name, trigger: "as needed", instruction: `Review ${name}` })),
+    );
+    const promptFile = join(dir, "specialist-review.md");
+    rmSync(promptFile);
+    mkdirSync(promptFile);
+    const reviewedPatch = patchText.trim();
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual([]);
+    expect(service.messages(key).at(-1)?.body).toContain("Retry specialist triage");
+    expect(store.canRetryReviewerSelection(key)).toBe(false);
+    expect(store.pendingChatReview(key)?.automaticPlan?.reviewers.map(({ name }) => name)).toEqual(selected);
+    service.close();
+    store.close();
+
+    rmSync(promptFile, { recursive: true });
+    patchText = "A different live patch";
+    agent = new RecordingAgent();
+    const reopened = await Store.open(file);
+    const restarted = makeService(reopened);
+    restarted.saveReviewers(
+      selected.map((name) => ({
+        repo: "",
+        name,
+        trigger: "as needed",
+        instruction: `Updated ${name} review`,
+      })),
+    );
+    restarted.sendMessage(key, "Retry specialist triage");
+    await restarted.turns.whenIdle(key);
+    expect(restarted.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(selected);
+    expect(agent.contexts.some(({ reviewerNames }) => reviewerNames)).toBe(false);
+    const specialistPrompts = agent.prompts.filter((prompt) => prompt.startsWith("[skill:specialist]"));
+    expect(specialistPrompts).toHaveLength(selected.length);
+    for (const [index, prompt] of specialistPrompts.entries()) {
+      expect(prompt).toContain(reviewedPatch);
+      expect(prompt).toContain(`Updated ${selected[index]} review`);
+    }
+    expect(reopened.pendingChatReview(key)).toBeUndefined();
+    reopened.close();
+  });
+
+  it("requires approval for saved reviewers above the current soft limit and skips removed reviewers", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    const roster = ["Docs", "API"].map((name) => ({
+      repo: "",
+      name,
+      trigger: "as needed",
+      instruction: `Review ${name}`,
+    }));
+    service.saveReviewers(roster);
+    const promptFile = join(dir, "specialist-review.md");
+    rmSync(promptFile);
+    mkdirSync(promptFile);
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    expect(store.pendingChatReview(key)?.automaticPlan?.reviewers).toHaveLength(2);
+
+    rmSync(promptFile, { recursive: true });
+    seedPrompts(dir);
+    service.saveReviewers([roster[0]]);
+    service.currentConfig.reviewerSoftLimit = 0;
+    service.sendMessage(key, "Retry specialist triage");
+    await service.turns.whenIdle(key);
+
+    expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual([]);
+    const cards = service.messages(key).filter(({ reviewerRequest }) => reviewerRequest === "pending");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].body).toContain('{"reviewers":["Docs"]}');
+    expect(store.pendingChatReview(key)).toBeUndefined();
+    expect(service.startReviewers(key, cards[0].id)).toEqual({ ok: true });
+    await service.turns.whenIdle(key);
+    expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(["Docs"]);
+    store.close();
+  });
+
+  it("preserves a same-head comment follow-up while specialist triage recovery fails", async () => {
+    const file = join(dir, "reviews.sqlite");
+    const store = await Store.open(file);
+    const service = makeService(store);
+    const key = "o/r#7";
+    service.saveReviewers([{ repo: "", name: "Docs", trigger: "as needed", instruction: "Review docs" }]);
+    const run = agent.runTurn.bind(agent);
+    agent.runTurn = async (conversation, prompt) => {
+      if (
+        prompt.startsWith("Fold the specialist feedback") ||
+        prompt.startsWith("Recover interrupted triage")
+      )
+        throw new Error("Synthesis unavailable");
+      return run(conversation, prompt);
+    };
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+
+    const oldCommentCount = store.getCommentCount(key);
+    pr.comments = 1;
+    await service.pollPr(key);
+    await service.turns.whenIdle(key);
+    expect(store.getCommentCount(key)).toBe(oldCommentCount + 1);
+    expect(service.messages(key).at(-1)?.body).toContain("Specialist triage recovery failed");
+    expect(agent.prompts.some((prompt) => prompt.startsWith("[skill:follow-up]"))).toBe(false);
+    expect(store.deferredFollowUp(key)?.activity).toEqual(["1 new comment"]);
+    service.close();
+    store.close();
+
+    agent = new RecordingAgent();
+    const reopened = await Store.open(file);
+    const restarted = makeService(reopened);
+    const runAfterRestart = agent.runTurn.bind(agent);
+    let followUpAttempts = 0;
+    agent.runTurn = async (conversation, prompt) => {
+      if (prompt.startsWith("[skill:follow-up]") && ++followUpAttempts === 1) {
+        expect(prompt).toContain("1 new comment");
+        throw new Error("Codex temporarily unavailable");
+      }
+      return runAfterRestart(conversation, prompt);
+    };
+    restarted.sendMessage(key, "Retry specialist triage");
+    await restarted.turns.whenIdle(key);
+    expect(reopened.pendingChatReview(key)).toBeUndefined();
+    expect(reopened.deferredFollowUp(key)?.activity).toEqual(["1 new comment"]);
+    await restarted.syncPr(key);
+    await restarted.turns.whenIdle(key);
+    expect(followUpAttempts).toBe(2);
+    expect(agent.prompts).toEqual([
+      expect.stringContaining("Recover interrupted triage"),
+      expect.stringContaining("[skill:follow-up]"),
+    ]);
+    expect(agent.prompts[1]).toContain("1 new comment");
+    expect(restarted.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(["Docs"]);
+    expect(reopened.deferredFollowUp(key)).toBeUndefined();
+    reopened.close();
   });
 
   it.each(["card", "chat", "named"])("starts extra reviewers after %s approval", async (approval) => {
@@ -1186,6 +1611,7 @@ it("stops tracking across restarts and restores local history when added again",
   await service.turns.whenIdle(key);
   service.saveIssue(key, { body: "Keep this" });
   service.addUserTag(key, "keep");
+  store.deferFollowUp(key, ["Canceled GitHub activity"], false);
   const messages = service.messages(key);
   const poll = service.pollPr(key);
   service.stopTracking(key);
@@ -1204,6 +1630,7 @@ it("stops tracking across restarts and restores local history when added again",
   expect(second.snapshot().prs).toMatchObject([{ key, userTags: ["keep"] }]);
   expect(second.issues(key)).toMatchObject([{ body: "Keep this" }]);
   expect(second.messages(key)).toEqual(messages);
+  expect(reopened.deferredFollowUp(key)).toBeUndefined();
   reopened.close();
 });
 

@@ -1,5 +1,6 @@
 // Parses the structured `reviewbuddy-*` fenced blocks that agents embed in markdown replies.
 
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { isPollInterval } from "./settings";
 import { toSectionId } from "./sections";
 import { RECOMMENDATIONS, RECOMMENDATION_TITLES, SECTION_TITLES } from "./types";
@@ -60,7 +61,22 @@ export interface ParsedDirectives {
   rejected: number;
 }
 
-const FENCE_PATTERN: RegExp = /```(reviewbuddy-[a-z-]+)[^\n]*\n([\s\S]*?)```/g;
+/** Returns complete top-level directive fences and their source positions. */
+export function directiveBlocks(markdown: string): Array<{ lang: string; body: string; offset: number }> {
+  if (!markdown.includes("reviewbuddy-")) return [];
+  return fromMarkdown(markdown).children.flatMap((node) => {
+    if (node.type !== "code" || !node.lang?.startsWith("reviewbuddy-")) return [];
+    const offset = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (offset === undefined || end === undefined) return [];
+    const source = markdown.slice(offset, end);
+    const opener = /^ {0,3}(`{3,}|~{3,})/.exec(source)?.[1];
+    const lastLine = source.slice(Math.max(source.lastIndexOf("\n"), source.lastIndexOf("\r")) + 1);
+    const closer = /^ {0,3}(`+|~+)[ \t]*$/.exec(lastLine)?.[1];
+    if (!opener || !closer?.startsWith(opener)) return [];
+    return [{ lang: node.lang, body: node.value, offset }];
+  });
+}
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -195,8 +211,7 @@ export function validateProposal(data: unknown): ProposalDirective | undefined {
  */
 export function parseDirectives(markdown: string): ParsedDirectives {
   const result: ParsedDirectives = { proposals: [], rejected: 0 };
-  for (const match of markdown.matchAll(FENCE_PATTERN)) {
-    const [, lang, body] = match;
+  for (const { lang, body } of directiveBlocks(markdown)) {
     if (lang === CLASSIFICATION_LANG) {
       const classification: ClassificationDirective | undefined = parseClassification(body);
       if (classification) result.classification = classification;

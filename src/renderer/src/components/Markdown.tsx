@@ -12,6 +12,7 @@ import {
   CLASSIFICATION_LANG,
   PROPOSAL_LANG,
   QUESTIONS_LANG,
+  directiveBlocks,
   classificationReason,
   parseAdditionalReviewers,
   parseClassification,
@@ -68,6 +69,7 @@ interface ReviewerRequestAction {
 const DirectiveActionsContext = createContext<{
   postQuestions?: (markdown: string) => void;
   reviewerRequest?: ReviewerRequestAction;
+  directiveOffsets?: ReadonlySet<number>;
 }>({});
 
 /** Renders the questions as a numbered Markdown list for copying and posting. */
@@ -202,22 +204,26 @@ function textOf(children: ReactNode): string {
   return "";
 }
 
-const components: Components = {
-  pre: ({ children }) => <>{children}</>,
-  code: ({ className, children }) => {
-    const lang: string | undefined = /language-([\w-]+)/.exec(className ?? "")?.[1];
-    const code: string = textOf(children).replace(/\n$/, "");
-    if (!lang && !code.includes("\n")) return <code>{children}</code>;
-    if (
-      lang === CLASSIFICATION_LANG ||
+const MarkdownCode: NonNullable<Components["code"]> = ({ className, children, node }) => {
+  const { directiveOffsets } = useContext(DirectiveActionsContext);
+  const lang: string | undefined = /language-([\w-]+)/.exec(className ?? "")?.[1];
+  const code = textOf(children).replace(/\n$/, "");
+  if (!lang && !code.includes("\n")) return <code>{children}</code>;
+  if (
+    (lang === CLASSIFICATION_LANG ||
       lang === PROPOSAL_LANG ||
       lang === QUESTIONS_LANG ||
-      lang === ADDITIONAL_REVIEWERS_LANG
-    ) {
-      return <DirectiveCard lang={lang} body={code} />;
-    }
-    return <CodeBlock code={code} lang={lang ?? "text"} />;
-  },
+      lang === ADDITIONAL_REVIEWERS_LANG) &&
+    directiveOffsets?.has(node?.position?.start.offset ?? -1)
+  ) {
+    return <DirectiveCard lang={lang} body={code} />;
+  }
+  return <CodeBlock code={code} lang={lang ?? "text"} />;
+};
+
+const components: Components = {
+  pre: ({ children }) => <>{children}</>,
+  code: MarkdownCode,
   // Agent output never loads images: remote URLs could leak data, so show the alt text instead.
   img: ({ alt }) => <span className="mono">[image{alt ? `: ${alt}` : ""}]</span>,
   // Links open in the default browser (the main process accepts only https://github.com URLs).
@@ -308,8 +314,14 @@ export function Markdown({
     if (skills?.size) list.push(remarkSkillRefs(skills) as unknown as Pluggable);
     return list;
   }, [fileIndex, skills]);
+  const directiveOffsets = useMemo(
+    () => new Set(directiveBlocks(source).map(({ offset }) => offset)),
+    [source],
+  );
   return (
-    <DirectiveActionsContext.Provider value={{ postQuestions: onPostQuestions, reviewerRequest }}>
+    <DirectiveActionsContext.Provider
+      value={{ postQuestions: onPostQuestions, reviewerRequest, directiveOffsets }}
+    >
       <div className="md">
         <ReactMarkdown remarkPlugins={plugins} components={components} urlTransform={urlTransform}>
           {source}
