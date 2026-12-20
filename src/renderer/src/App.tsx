@@ -5,6 +5,7 @@ import type { CSSProperties, ReactElement } from "react";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth } from "../../shared/layout";
 import { SECTION_IDS } from "../../shared/types";
 import type {
+  Issue,
   AppSnapshot,
   ConversationMessage,
   PrState,
@@ -14,6 +15,7 @@ import type {
 } from "../../shared/types";
 import { AddPrDialog } from "./components/AddPrDialog";
 import { ConfigDialog } from "./components/ConfigDialog";
+import { PermissionDialog } from "./components/Issues";
 import { ConversationPane } from "./components/ConversationPane";
 import { GhAuthBanner } from "./components/GhAuthBanner";
 import { PaneDivider } from "./components/PaneDivider";
@@ -33,6 +35,7 @@ interface Conversation {
   key: string;
   /** Messages oldest first. */
   messages: ConversationMessage[];
+  issues: Issue[];
 }
 
 const THEME_OPTIONS: Array<{ value: ThemePreference; label: string }> = [
@@ -91,13 +94,14 @@ function EmptyState({
 export function App(): ReactElement {
   const [snapshot, setSnapshot] = useState<AppSnapshot | undefined>(undefined);
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
-  const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [] });
+  const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [], issues: [] });
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
   const [repoFilter, setRepoFilter] = useState<string>("all");
   const [showConfig, setShowConfig] = useState(false);
   const [showAgents, setShowAgents] = useState(false);
   const [mine, setMine] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [attachments, setAttachments] = useState<Record<string, Issue | undefined>>({});
   const [commentEditors, setCommentEditors] = useState<Map<string, string>>(() => new Map());
   const [adding, setAdding] = useState<boolean>(false);
   const [showProposals, setShowProposals] = useState<boolean>(false);
@@ -129,7 +133,12 @@ export function App(): ReactElement {
   const selectedRef = useRef<string | undefined>(undefined);
 
   const loadMessages = useCallback((key: string | undefined): void => {
-    if (key) void window.reviewBuddy.getMessages(key).then((messages) => setConversation({ key, messages }));
+    if (key)
+      void Promise.all([window.reviewBuddy.getMessages(key), window.reviewBuddy.getIssues(key)]).then(
+        ([messages, issues]) => {
+          if (selectedRef.current === key) setConversation({ key, messages, issues });
+        },
+      );
   }, []);
 
   useEffect(() => {
@@ -246,6 +255,17 @@ export function App(): ReactElement {
           show done
         </label>
         <span className="spacer" />
+        <Tooltip content="Allow issue changes and reviewer launches up to the soft limit. Editing user findings beyond status still requires approval.">
+          <label className="auto-mode">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={snapshot.autoApprove}
+              onChange={(e) => void window.reviewBuddy.setAutoApprove(e.target.checked)}
+            />
+            Auto
+          </label>
+        </Tooltip>
         <Tooltip content={proposalCount ? "Settings · " + proposalCount + " pending proposals" : "Settings"}>
           <button className="btn icon" aria-label="Settings" popoverTarget="settings">
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
@@ -333,7 +353,12 @@ export function App(): ReactElement {
         />
         {selected ? (
           <ConversationPane
+            key={selected.key}
             pr={selected}
+            issues={conversation.key === selected.key ? conversation.issues : []}
+            attachment={attachments[selected.key]}
+            attach={(issue) => setAttachments((current) => ({ ...current, [selected.key]: issue }))}
+            onClose={() => setSelectedKey("")}
             messages={messages}
             activity={snapshot.activity[selected.key]}
             agentName={agentName}
@@ -352,6 +377,7 @@ export function App(): ReactElement {
           />
         )}
       </div>
+      {snapshot.permission && <PermissionDialog key={snapshot.permission.id} request={snapshot.permission} />}
       {[...commentEditors].map(([key, body]) => (
         <PostCommentDialog
           key={key}

@@ -11,6 +11,7 @@ import { SECTION_IDS } from "../shared/types";
 import { checkUserTag } from "../shared/userTags";
 import type { UserTagCheck } from "../shared/userTags";
 import type {
+  Issue,
   CiStatus,
   ConfigProposal,
   ConversationMessage,
@@ -129,6 +130,27 @@ function rowToProposal(row: Row): ConfigProposal {
 
 /** Persistent app state in one SQLite database. */
 export class Store {
+  listIssues(key: string): Issue[] {
+    return this.db
+      .prepare("SELECT id,source,data FROM issues WHERE pr_key=? ORDER BY id")
+      .all(key)
+      .map((row) => ({ ...JSON.parse(String(row.data)), id: Number(row.id), source: String(row.source) }));
+  }
+  createIssue(key: string, source: string, data: Omit<Issue, "id" | "source">): Issue {
+    const result = this.db
+      .prepare("INSERT INTO issues(pr_key,source,data) VALUES(?,?,?)")
+      .run(key, source, JSON.stringify(data));
+    return { ...data, id: Number(result.lastInsertRowid), source };
+  }
+  editIssue(key: string, previous: Issue, data: Omit<Issue, "id" | "source">): Issue {
+    const { id, source, ...old } = previous;
+    const result = this.db
+      .prepare("UPDATE issues SET data=? WHERE pr_key=? AND id=? AND data=?")
+      .run(JSON.stringify(data), key, id, JSON.stringify(old));
+    if (!result.changes) throw new Error("Issue changed. Refresh and try again.");
+    return { ...data, id, source };
+  }
+
   private constructor(
     private readonly db: DatabaseSync,
     private readonly now: () => Date,
@@ -168,7 +190,9 @@ export class Store {
    * @returns PRs sorted by section display order, then position.
    */
   listPrs(): TrackedPr[] {
-    const rows: Row[] = this.db.prepare("SELECT * FROM prs ORDER BY position").all() as Row[];
+    const rows: Row[] = this.db
+      .prepare("SELECT * FROM prs WHERE tracked = 1 ORDER BY position")
+      .all() as Row[];
     const tags: Map<string, string[]> = new Map();
     for (const tag of this.db
       .prepare("SELECT pr_key, tag FROM pr_tags ORDER BY created_at, rowid")
@@ -190,9 +214,36 @@ export class Store {
    * @returns The PR, or undefined when not tracked.
    */
   getPr(key: string): TrackedPr | undefined {
-    const row: Row | undefined = this.db.prepare("SELECT * FROM prs WHERE key = ?").get(key) as
-      Row | undefined;
+    const row: Row | undefined = this.db
+      .prepare("SELECT * FROM prs WHERE key = ? AND tracked = 1")
+      .get(key) as Row | undefined;
     return row ? rowToPr(row, this.userTags(key)) : undefined;
+  }
+
+  stopTracking(key: string): void {
+    this.transaction(() => {
+      const row = this.db
+        .prepare("UPDATE prs SET tracked = 0 WHERE key = ? AND tracked = 1 RETURNING section,position")
+        .get(key);
+      if (!row) return;
+      this.db
+        .prepare("UPDATE prs SET position = position - 1 WHERE tracked = 1 AND section = ? AND position > ?")
+        .run(row.section, row.position);
+      this.db
+        .prepare(
+          "UPDATE messages SET reviewer_request = 'retry' WHERE pr_key = ? AND reviewer_request IN ('queued', 'running')",
+        )
+        .run(key);
+      this.db.prepare("DELETE FROM pending_chat_reviews WHERE pr_key=?").run(key);
+    });
+  }
+
+  /** Reuse the original key, including legacy repository casing, and its local history. */
+  restorePr(key: string): TrackedPr | undefined {
+    const restored = this.db
+      .prepare("UPDATE prs SET tracked = 1 WHERE key = ? COLLATE NOCASE AND tracked = 0 RETURNING key")
+      .get(key);
+    return restored ? this.getPr(String(restored.key)) : undefined;
   }
 
   private userTags(key: string): string[] {
@@ -257,7 +308,9 @@ export class Store {
     const key: string = `${pr.repo}#${pr.number}`;
     const now: string = this.timestamp();
     const row: Row = this.db
-      .prepare("SELECT COALESCE(MAX(position) + 1, 0) AS next FROM prs WHERE section = 'untriaged'")
+      .prepare(
+        "SELECT COALESCE(MAX(position) + 1, 0) AS next FROM prs WHERE tracked = 1 AND section = 'untriaged'",
+      )
       .get() as Row;
     this.db
       .prepare(
@@ -475,10 +528,37 @@ export class Store {
     }
   }
 
+  beginChatReview(key: string, head: string, context: string): number {
+    return this.transaction(() => {
+      const request = this.addMessage(
+        key,
+        "activity",
+        "Reviewing " + head.slice(0, 7) + " with specialists.",
+      );
+      this.db
+        .prepare("INSERT INTO pending_chat_reviews(pr_key,request_id,head_sha,context) VALUES(?,?,?,?)")
+        .run(key, request.id, head, context);
+      return request.id;
+    });
+  }
+
+  pendingChatReview(key: string): { id: number; head: string; context: string } | undefined {
+    const row = this.db.prepare("SELECT * FROM pending_chat_reviews WHERE pr_key=?").get(key);
+    return row
+      ? { id: Number(row.request_id), head: String(row.head_sha), context: String(row.context) }
+      : undefined;
+  }
+
+  finishChatReview(key: string, id: number): void {
+    this.db.prepare("DELETE FROM pending_chat_reviews WHERE pr_key=? AND request_id=?").run(key, id);
+  }
+
   /** Lists approved requests with unfinished review work. */
   unfinishedReviewerRequests(): Array<{ prKey: string; id: number }> {
     return this.db
-      .prepare("SELECT pr_key, id FROM messages WHERE reviewer_request IN ('queued', 'running') ORDER BY id")
+      .prepare(
+        "SELECT pr_key, request_id AS id FROM pending_chat_reviews WHERE pr_key IN (SELECT key FROM prs WHERE tracked=1) UNION ALL SELECT pr_key, id FROM messages WHERE reviewer_request IN ('queued', 'running')",
+      )
       .all()
       .map((row) => ({ prKey: String(row.pr_key), id: Number(row.id) }));
   }
@@ -525,7 +605,11 @@ export class Store {
    */
   listPendingProposals(): ConfigProposal[] {
     return (
-      this.db.prepare("SELECT * FROM proposals WHERE status = 'pending' ORDER BY id").all() as Row[]
+      this.db
+        .prepare(
+          "SELECT * FROM proposals WHERE status = 'pending' AND pr_key NOT IN (SELECT key FROM prs WHERE tracked = 0) ORDER BY id",
+        )
+        .all() as Row[]
     ).map(rowToProposal);
   }
 

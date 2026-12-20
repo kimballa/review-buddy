@@ -16,6 +16,7 @@ import { dirname } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { REPO_PATTERN } from "../shared/prInput";
+import { isPollInterval, MAX_POLL_SECONDS, MIN_POLL_SECONDS } from "../shared/settings";
 import type { AgentSandboxMode, RepositorySettings, SettingsFields, SettingsView } from "../shared/settings";
 import { isCursorPreference, toThemePreference } from "../shared/theme";
 import type { CursorPreference, ProposableConfigKey, Reviewer, ThemePreference } from "../shared/types";
@@ -64,6 +65,8 @@ export interface ToolsConfig {
 /** Parsed preferences with defaults applied. */
 export interface AppConfig {
   reviewAgents: Reviewer[];
+  reviewerSoftLimit: number;
+  reviewerHardLimit: number;
   /** `owner/name` used when a bare PR number is added; empty when unset. */
   defaultRepo: string;
   /** Theme preference. */
@@ -95,6 +98,24 @@ export interface AppConfig {
 
 const DEFAULT_POLL_SECONDS: number = 90;
 
+function reviewerLimits(
+  soft: unknown,
+  hard: unknown,
+): Pick<AppConfig, "reviewerSoftLimit" | "reviewerHardLimit"> {
+  if (
+    typeof soft !== "number" ||
+    typeof hard !== "number" ||
+    !Number.isSafeInteger(soft) ||
+    !Number.isSafeInteger(hard) ||
+    soft < 0 ||
+    hard < soft
+  )
+    throw new Error(
+      "Reviewer limits must be nonnegative whole numbers with the soft limit at or below the hard limit.",
+    );
+  return { reviewerSoftLimit: soft, reviewerHardLimit: hard };
+}
+
 /**
  * Returns the configuration used when no file exists.
  *
@@ -103,6 +124,8 @@ const DEFAULT_POLL_SECONDS: number = 90;
 export function defaultConfig(): AppConfig {
   return {
     reviewAgents: [],
+    reviewerSoftLimit: 3,
+    reviewerHardLimit: 8,
     defaultRepo: "",
     theme: "system",
     cursor: "bar",
@@ -182,13 +205,23 @@ export function parseConfig(text: string): AppConfig {
   const listWidth: number | undefined = wholeNumber(window.list_width);
   return {
     reviewAgents: parseReviewers(data),
+    ...reviewerLimits(
+      agent.reviewer_soft_limit ??
+        Math.min(
+          defaults.reviewerSoftLimit,
+          typeof agent.reviewer_hard_limit === "number"
+            ? agent.reviewer_hard_limit
+            : defaults.reviewerHardLimit,
+        ),
+      agent.reviewer_hard_limit ?? defaults.reviewerHardLimit,
+    ),
     defaultRepo,
     theme: toThemePreference(data.theme),
     cursor: isCursorPreference(data.cursor) ? data.cursor : defaults.cursor,
     showDone: typeof data.show_done === "boolean" ? data.show_done : defaults.showDone,
     pollIntervalSeconds:
       typeof poll === "number" && Number.isFinite(poll)
-        ? Math.max(15, Math.round(poll))
+        ? Math.min(MAX_POLL_SECONDS, Math.max(MIN_POLL_SECONDS, Math.round(poll)))
         : DEFAULT_POLL_SECONDS,
     repositories,
     unassignedPersonalCodePaths: hasDefaultScope ? [] : legacyPaths,
@@ -284,6 +317,9 @@ ${windowBoundsToml(config.window)}maximized = ${config.window.maximized}
 [agent]
 # "codex" (Codex SDK, uses your ~/.codex login) or "fake" (canned replies, no credentials).
 kind = ${tomlValue(config.agent.kind)}
+# Per turn. Auto asks beyond the soft limit. Nothing above the hard limit starts.
+reviewer_soft_limit = ${config.reviewerSoftLimit}
+reviewer_hard_limit = ${config.reviewerHardLimit}
 # Codex sandbox: "read-only" (default), "workspace-write", or "danger-full-access".
 # ReviewBuddy fetches patches itself, so the agent needs neither writes nor network by default.
 sandbox_mode = ${tomlValue(config.agent.sandboxMode)}
@@ -321,7 +357,7 @@ export function applyConfigChange(
     case "default_repo":
       return { ...config, defaultRepo: String(value) };
     case "poll_interval_seconds":
-      return { ...config, pollIntervalSeconds: Math.max(15, Number(value)) };
+      return applySettings(config, { pollIntervalSeconds: value });
     case "personal_code_paths": {
       if (!repo || !REPO_PATTERN.test(repo)) throw new Error("The proposal needs an originating repository.");
       const key = repo.toLowerCase();
@@ -352,6 +388,8 @@ export function settingsView(config: AppConfig, trackedRepos: string[]): Setting
     prefersReducedMotion: config.prefersReducedMotion ?? null,
     defaultRepo: config.defaultRepo,
     pollIntervalSeconds: config.pollIntervalSeconds,
+    reviewerSoftLimit: config.reviewerSoftLimit,
+    reviewerHardLimit: config.reviewerHardLimit,
     reviewerLogin: config.reviewerLogin,
     model: agent.model,
     reasoningEffort: agent.reasoningEffort,
@@ -377,6 +415,8 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
     "prefersReducedMotion",
     "defaultRepo",
     "pollIntervalSeconds",
+    "reviewerSoftLimit",
+    "reviewerHardLimit",
     "reviewerLogin",
     "model",
     "reasoningEffort",
@@ -410,14 +450,8 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
   ) {
     throw new Error("Choose a valid motion preference.");
   }
-  if (
-    pollIntervalSeconds !== undefined &&
-    (typeof pollIntervalSeconds !== "number" ||
-      !Number.isInteger(pollIntervalSeconds) ||
-      pollIntervalSeconds < 15 ||
-      pollIntervalSeconds > 2_147_483)
-  ) {
-    throw new Error("Enter a whole poll interval between 15 and 2,147,483 seconds.");
+  if (pollIntervalSeconds !== undefined && !isPollInterval(pollIntervalSeconds)) {
+    throw new Error("Enter a whole poll interval between 15 and 86,400 seconds (24 hours).");
   }
   if (
     sandboxMode !== undefined &&
@@ -472,6 +506,10 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
       prefersReducedMotion === undefined ? config.prefersReducedMotion : (prefersReducedMotion ?? undefined),
     defaultRepo,
     pollIntervalSeconds: pollIntervalSeconds ?? config.pollIntervalSeconds,
+    ...reviewerLimits(
+      fields.reviewerSoftLimit === undefined ? config.reviewerSoftLimit : fields.reviewerSoftLimit,
+      fields.reviewerHardLimit === undefined ? config.reviewerHardLimit : fields.reviewerHardLimit,
+    ),
     reviewerLogin: editedText("reviewerLogin", "Reviewer login", config.reviewerLogin),
     repositories,
     agent: {

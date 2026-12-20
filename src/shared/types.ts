@@ -124,7 +124,7 @@ export interface ConversationMessage {
   template?: string;
   launch?: string;
   reviewerRequest?: ReviewerRequestStatus;
-  /** Originating approval card for a persisted reviewer outcome. */
+  /** Originating approval card or chat review request for a persisted outcome. */
   reviewerRequestId?: number;
   /** Fingerprint of the PR revision and patch supplied to a specialist. */
   reviewerDiff?: string;
@@ -211,6 +211,8 @@ export interface ConfigView {
 
 /** Everything the renderer needs to draw the queue. */
 export interface AppSnapshot {
+  autoApprove: boolean;
+  permission?: ToolPermission;
   /** All tracked PRs, sorted by section then position. */
   prs: TrackedPr[];
   /** Pending config proposals. */
@@ -238,4 +240,25 @@ export interface Reviewer {
   instruction: string;
   model: string;
   reasoning: string;
+}
+
+export interface IssueFields {
+  body: string;
+  file?: string;
+  line?: number;
+  endLine?: number;
+  priority?: string;
+  code?: string;
+}
+export interface Issue extends IssueFields {
+  id: number;
+  source: string;
+  status: "open" | "resolved";
+}
+export interface ToolPermission {
+  id: number;
+  key: string;
+  agent: string;
+  tool: string;
+  detail: string;
 }

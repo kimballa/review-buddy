@@ -1,5 +1,6 @@
 // Parses the structured `reviewbuddy-*` fenced blocks that agents embed in markdown replies.
 
+import { isPollInterval } from "./settings";
 import { toSectionId } from "./sections";
 import { RECOMMENDATIONS } from "./types";
 import type { ProposableConfigKey, Recommendation, SectionId } from "./types";
@@ -131,7 +132,10 @@ export function parseAdditionalReviewers(body: string): string[] | undefined {
  * @returns The directive, or undefined when the key or value type is not allowed.
  */
 export function parseProposal(body: string): ProposalDirective | undefined {
-  const data: unknown = safeJson(body);
+  return validateProposal(safeJson(body));
+}
+
+export function validateProposal(data: unknown): ProposalDirective | undefined {
   if (typeof data !== "object" || data === null) return undefined;
   const record: Record<string, unknown> = data as Record<string, unknown>;
   const reason: string = asString(record.reason);
@@ -143,8 +147,8 @@ export function parseProposal(body: string): ProposalDirective | undefined {
       }
       return undefined;
     case "poll_interval_seconds":
-      if (typeof value === "number" && Number.isFinite(value) && value >= 15) {
-        return { key: "poll_interval_seconds", value: Math.round(value), reason };
+      if (isPollInterval(value)) {
+        return { key: "poll_interval_seconds", value, reason };
       }
       return undefined;
     case "default_repo":

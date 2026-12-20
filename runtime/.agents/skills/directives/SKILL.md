@@ -25,7 +25,7 @@ question. ReviewBuddy shows them as a card; only the reviewer can post them, aft
 ```
 
 Additional reviewers are shown when [reviewer selection](../select-reviewers/SKILL.md) exceeds
-the three automatic starts. ReviewBuddy builds this card from the selection and starts its listed
+the configured automatic reviewer limit. ReviewBuddy builds this card from the selection and starts its listed
 reviewers only after the user approves.
 
 ```reviewbuddy-additional-reviewers

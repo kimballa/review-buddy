@@ -231,9 +231,33 @@ function registerIpc(service: ReviewService): void {
     return result;
   });
   ipcMain.handle(IPC.addPr, (_event, input: unknown) => service.addPr(String(input ?? "")));
+  ipcMain.handle(IPC.stopTracking, (_event, key: unknown) => {
+    if (typeof key === "string") service.stopTracking(key);
+  });
   ipcMain.handle(IPC.movePr, (_event, key: unknown, section: unknown, index: unknown) => {
     const target = toSectionId(section);
     if (typeof key === "string" && target && typeof index === "number") service.movePr(key, target, index);
+  });
+  ipcMain.handle(IPC.getIssues, (_event, key: unknown) =>
+    typeof key === "string" ? service.issues(key) : [],
+  );
+  ipcMain.handle(IPC.saveIssue, (_event, key: unknown, value: unknown, id: unknown) =>
+    typeof key === "string" && (id === undefined || (typeof id === "number" && Number.isSafeInteger(id)))
+      ? service.saveIssue(key, value, id)
+      : { ok: false, error: "Invalid issue." },
+  );
+  ipcMain.handle(IPC.setAutoApprove, (event, value: unknown) => {
+    if (event.senderFrame === mainWindow?.webContents.mainFrame && typeof value === "boolean")
+      service.setAutoApprove(value);
+  });
+  ipcMain.handle(IPC.decideTool, (event, id: unknown, allow: unknown) => {
+    if (
+      event.senderFrame === mainWindow?.webContents.mainFrame &&
+      typeof id === "number" &&
+      Number.isSafeInteger(id) &&
+      typeof allow === "boolean"
+    )
+      service.decideTool(id, allow);
   });
   ipcMain.handle(IPC.getMessages, (_event, key: unknown) => service.messages(String(key)));
   ipcMain.handle(IPC.addUserTag, (_event, key: unknown, tag: unknown) =>

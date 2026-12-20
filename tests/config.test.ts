@@ -38,6 +38,14 @@ describe("resolveAppPaths", () => {
 });
 
 describe("config TOML", () => {
+  it("caps file intervals at one day and rejects oversized edits and saved proposals", () => {
+    const config = defaultConfig();
+    expect(parseConfig("poll_interval_seconds = 2592000").pollIntervalSeconds).toBe(86400);
+    expect(applyConfigChange(config, "poll_interval_seconds", 86400).pollIntervalSeconds).toBe(86400);
+    expect(() => applySettings(config, { pollIntervalSeconds: 86401 })).toThrow("24 hours");
+    expect(() => applyConfigChange(config, "poll_interval_seconds", 2592000)).toThrow("24 hours");
+  });
+
   it("applies defaults and validates values", () => {
     const config: AppConfig = parseConfig(
       'theme = "neon"\npoll_interval_seconds = 3\n[agent]\nkind = "fake"\n[repos."O/R"]\npersonal_code_paths = ["a/", 4]\n',
@@ -222,4 +230,13 @@ it("keeps config files private and omits TOML values from parse errors", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it("round trips reviewer limits and rejects conflicting or fractional values", () => {
+  const config = parseConfig("[agent]\nreviewer_soft_limit=0\nreviewer_hard_limit=4");
+  expect(settingsView(config, [])).toMatchObject({ reviewerSoftLimit: 0, reviewerHardLimit: 4 });
+  const changed = applySettings(config, { reviewerSoftLimit: 2, reviewerHardLimit: 3 });
+  expect(parseConfig(renderConfig(changed))).toEqual(changed);
+  expect(() => applySettings(config, { reviewerSoftLimit: 5 })).toThrow("Reviewer limits");
+  expect(() => parseConfig("[agent]\nreviewer_soft_limit=1.2")).toThrow("Reviewer limits");
 });

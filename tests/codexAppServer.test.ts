@@ -321,3 +321,94 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
     }
   },
 );
+
+it("registers dynamic tools and limits calls to the active turn", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-tools-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+ const send=m=>process.stdout.write(JSON.stringify(m)+"\\n");
+ const threadId="thread",turnId="turn";
+ const call=(id,turnId)=>send({id,method:"item/tool/call",params:{threadId,turnId,tool:"ListIssues",arguments:{}}});
+ require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+ const {id,method,params,result}=JSON.parse(line);
+ if(method==="initialize")send({id,result:{}});
+ if(method==="project/create")send({id,error:{code:-1,message:"unsupported"}});
+ if(method==="thread/start")send({id,result:{thread:{id:params.dynamicTools[0].name==="ListIssues"?threadId:null}}});
+ if(method==="turn/start"){
+ send({id,result:{turn:{id:turnId}}});
+ setImmediate(()=>call("old","stale"));
+ }
+ if(id==="old"&&!result.success)call("current",turnId);
+ if(id==="current"){
+ send({method:"item/completed",params:{threadId,turnId,item:{type:"agentMessage",text:result.contentItems[0].text}}});
+ send({method:"turn/completed",params:{threadId,turn:{id:turnId,status:"completed"}}});
+ }
+ });
+ `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  let calls = 0;
+  try {
+    const reply = await agent.runTurn(
+      {
+        prKey: "o/r#7",
+        threadId: "",
+        history: [],
+        tools: { specs: [{ name: "ListIssues" }], call: async () => [++calls] },
+      },
+      "review",
+    );
+    expect(reply.text).toBe("[1]");
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it("interrupts the active Codex turn when its parent cancels", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-interrupt-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+ const send=m=>process.stdout.write(JSON.stringify(m)+"\\n");
+ require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+ const {id,method,params}=JSON.parse(line);
+ if(method==="initialize")send({id,result:{}});
+ if(method==="project/create")send({id,error:{code:-1,message:"unsupported"}});
+ if(method==="thread/start")send({id,result:{thread:{id:"specialist"}}});
+ if(method==="turn/start"){
+ send({id,result:{turn:{id:"review"}}});
+ send({method:"item/completed",params:{threadId:"specialist",turnId:"review",item:{type:"reasoning",summary:["started"]}}});
+ }
+ if(method==="turn/interrupt"){
+ require("node:fs").writeFileSync("interrupted",JSON.stringify(params));
+ send({id,result:{}});
+ }
+ });
+ `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  const parent = new AbortController();
+  try {
+    await expect(
+      agent.runTurn(
+        {
+          prKey: "o/r#7",
+          threadId: "",
+          history: [],
+          signal: parent.signal,
+          onReasoning: () => parent.abort(),
+        },
+        "review",
+      ),
+    ).rejects.toThrow("cancelled");
+    expect(JSON.parse(readFileSync(join(cwd, "interrupted"), "utf8"))).toEqual({
+      threadId: "specialist",
+      turnId: "review",
+    });
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

@@ -25,6 +25,7 @@ import { Store } from "../src/main/store";
 interface FakePrState {
   state: "OPEN" | "MERGED" | "CLOSED";
   head: string;
+  comments?: number;
   threads: Array<{ isResolved: boolean; author: string }>;
   checks: Array<{ __typename: "CheckRun"; name: string; status: string; conclusion: string | null }>;
 }
@@ -74,7 +75,7 @@ function graphql(args: string[]): string {
           body: "Adds a status column so orders can track payment.",
           author: { login: "mira" },
           headRefOid: pr.head,
-          comments: { totalCount: 0 },
+          comments: { totalCount: pr.comments ?? 0 },
           reviewThreads: {
             nodes: pr.threads.map((thread) => ({
               isResolved: thread.isResolved,
@@ -922,5 +923,548 @@ describe("ReviewService", () => {
     await service.recheckGhAuth();
     expect(service.snapshot().ghAuth).toMatchObject({ problem: "none", episode: 3 });
     expect(calls.some((args: string[]) => args[1] === "graphql")).toBe(true);
+  });
+});
+
+it("scopes issues to their PR, preserves attribution and rejects stale edits", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = "o/r#7";
+  await service.addPr("7");
+  await service.addPr("8");
+  await Promise.all([service.turns.whenIdle(key), service.turns.whenIdle("o/r#8")]);
+  expect(service.saveIssue(key, { body: "Problem", status: "resolved" }).ok).toBe(false);
+  expect(service.saveIssue(key, { body: "Problem", file: "file.ts", line: 8, endLine: 7 }).ok).toBe(false);
+  expect(service.saveIssue(key, { body: "Problem", file: "file.ts", line: 8, endLine: 9 }).ok).toBe(true);
+  const [first] = service.issues(key);
+  expect(first).toMatchObject({ status: "open", source: "User" });
+  expect(service.saveIssue("o/r#8", { status: "resolved" }, first.id).ok).toBe(false);
+  expect(service.saveIssue(key, { status: "resolved" }, first.id).ok).toBe(true);
+  expect(() => store.editIssue(key, first, { body: "stale", status: "open" })).toThrow("changed");
+  expect(service.saveIssue(key, { status: "open" }, first.id).ok).toBe(true);
+  expect(service.issues(key)).toEqual([first]);
+  store.close();
+});
+
+it("authorizes a chat reviewer and triages its feedback within the same turn", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = "o/r#7";
+  await service.addPr("7");
+  await service.turns.whenIdle(key);
+  service.saveReviewers([
+    {
+      name: "Security",
+      trigger: "credentials",
+      repo: "o/r",
+      instruction: "check access",
+      model: "",
+      reasoning: "",
+    },
+  ]);
+  const run = agent.runTurn.bind(agent);
+  const results: unknown[] = [];
+  agent.runTurn = async (context, prompt) => {
+    const call = context.tools!.call;
+    if (prompt.startsWith("[skill:specialist]")) {
+      results.push(await call("StartReviewer", { name: "Security" }).catch((e) => e.message));
+      return run(context, prompt);
+    }
+    results.push(await call("StartReviewer", { name: "Unknown" }).catch((e) => e.message));
+    results.push(await call("StartReviewer", { name: "Security" }));
+    results.push(await call("CreateIssue", { body: "denied" }).catch((e) => e.message));
+    service.setAutoApprove(true);
+    const issue = (await call("CreateIssue", {
+      body: "Lock",
+      source: "Security",
+      priority: "P2",
+      code: "C-3",
+      file: "db.ts",
+      line: 3,
+    })) as { id: number };
+    await call("EditIssue", { id: issue.id, priority: "P1", status: "resolved", line: null });
+    results.push(await call("ListIssues", {}));
+    return { text: "Reviewed", threadId: context.threadId };
+  };
+  service.sendMessage(key, "btw i also want a security review");
+  await vi.waitFor(() =>
+    expect(service.snapshot().permission).toMatchObject({ key, tool: "StartReviewer", detail: "Security" }),
+  );
+  const id = service.snapshot().permission!.id;
+  service.decideTool(id, true);
+  await vi.waitFor(() => expect(service.snapshot().permission?.tool).toBe("CreateIssue"));
+  service.decideTool(id, true);
+  service.decideTool(service.snapshot().permission!.id, false);
+  await service.turns.whenIdle(key);
+  expect(results).toEqual([
+    expect.stringContaining("Unknown"),
+    expect.stringContaining("unavailable"),
+    expect.objectContaining({ name: "Security", feedback: expect.stringContaining("backfill") }),
+    expect.stringContaining("denied"),
+    [
+      expect.objectContaining({
+        source: "Security",
+        priority: "P1",
+        code: "C-3",
+        status: "resolved",
+      }),
+    ],
+  ]);
+  expect(service.issues(key)[0]).not.toHaveProperty("line");
+  expect(service.snapshot().permission).toBeUndefined();
+  expect(service.messages(key).at(-1)?.body).toBe("Reviewed");
+  store.close();
+});
+
+it("can run a one-off review without a pending card or saved reviewer", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = "o/r#7";
+  await service.addPr("7");
+  await service.turns.whenIdle(key);
+  service.setAutoApprove(true);
+  const run = agent.runTurn.bind(agent);
+  agent.runTurn = async (context, prompt) => {
+    if (prompt.startsWith("[skill:chat]"))
+      await context.tools!.call("StartReviewer", { name: "Security", focus: "Check session expiry." });
+    if (prompt.startsWith("[skill:specialist]"))
+      await context.tools!.call("CreateIssue", { body: "Expired session" });
+    return run(context, prompt);
+  };
+  service.sendMessage(key, "Start the security reviewer");
+  await service.turns.whenIdle(key);
+  expect(agent.prompts.some((prompt) => prompt.includes("Check session expiry."))).toBe(true);
+  expect(service.issues(key)).toMatchObject([
+    { source: "Security", body: "Expired session", status: "open" },
+  ]);
+  expect(service.currentConfig.reviewAgents).toEqual([]);
+  store.close();
+});
+
+it("stops tracking across restarts and restores local history when added again", async () => {
+  const path = join(dir, "tracking.sqlite");
+  const store = await Store.open(path);
+  const service = makeService(store);
+  const key = "o/r#7";
+  await service.addPr("7");
+  await service.turns.whenIdle(key);
+  service.saveIssue(key, { body: "Keep this" });
+  service.addUserTag(key, "keep");
+  const messages = service.messages(key);
+  const poll = service.pollPr(key);
+  service.stopTracking(key);
+  await poll;
+  expect(service.snapshot().prs).toHaveLength(0);
+  store.close();
+
+  const reopened = await Store.open(path);
+  const second = makeService(reopened);
+  const before = calls.length;
+  await second.pollAll();
+  await second.pollPr(key);
+  expect(calls).toHaveLength(before);
+  expect(await second.addPr("O/R#7")).toEqual({ ok: true, key });
+  await second.turns.whenIdle(key);
+  expect(second.snapshot().prs).toMatchObject([{ key, userTags: ["keep"] }]);
+  expect(second.issues(key)).toMatchObject([{ body: "Keep this" }]);
+  expect(second.messages(key)).toEqual(messages);
+  reopened.close();
+});
+
+it.each(["chat", "followUp", "reviewers"])(
+  "restores the whole patch and specialist context on the first %s without a thread",
+  async (kind) => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    store.addMessage(key, "agent", "Prior specialist finding.", { reviewer: "Audit" });
+    store.setAgentThreadId(key, "");
+    patchText = "diff --git a/full b/full\n+whole replacement patch";
+    if (kind === "followUp") {
+      pr.head = "bbbbbbb2";
+      await service.pollPr(key);
+    } else if (kind === "reviewers") {
+      service.saveReviewers([{ repo: "", name: "Docs", trigger: "docs", instruction: "Check docs." }]);
+      const request = store.addMessage(
+        key,
+        "agent",
+        '```reviewbuddy-additional-reviewers\n{"reviewers":["Docs"]}\n```',
+        { reviewerRequest: "pending" },
+      );
+      expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
+    } else service.sendMessage(key, "Check the patch.");
+    await service.turns.whenIdle(key);
+    const prompt = agent.prompts.at(-1)!;
+    expect(prompt).toContain("whole replacement patch");
+    expect(prompt).toContain("Adds a status column");
+    expect(prompt).toContain("Prior specialist finding.");
+    expect(prompt).toContain("Audit");
+    expect(store.getAgentThreadId(key)).toBeTruthy();
+    service.sendMessage(key, "And now?");
+    await service.turns.whenIdle(key);
+    expect(agent.prompts.at(-1)).not.toContain("whole replacement patch");
+    store.close();
+  },
+);
+
+describe("chat review controls", () => {
+  const key = "o/r#7";
+  async function setup() {
+    const store = await Store.open(join(dir, "review.sqlite"));
+    const service = makeService(store);
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    service.setAutoApprove(true);
+    return { store, service };
+  }
+
+  it("drops pending work when tracking resumes before cancellation settles", async () => {
+    const { store, service } = await setup();
+    let finish!: (value: AgentReply) => void;
+    const stalled = new Promise<AgentReply>((resolve) => {
+      finish = resolve;
+    });
+    const run = vi.spyOn(agent, "runTurn").mockReturnValueOnce(stalled);
+    service.sendMessage(key, "in progress");
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    service.sendMessage(key, "obsolete chat");
+    service.turns.requestFollowUp(key, "obsolete activity", true);
+    service.turns.requestFirstLook(key);
+    service.turns.requestReviewers(key, 123);
+    store.beginChatReview(key, pr.head, "old patch");
+    service.stopTracking(key);
+    await service.addPr(key);
+    expect(store.pendingChatReview(key)).toBeUndefined();
+    expect(service.turns.activity(key)).toEqual({
+      running: true,
+      pendingFollowUp: false,
+      queuedMessageIds: [],
+    });
+    service.sendMessage(key, "fresh chat");
+    expect(run).toHaveBeenCalledTimes(1);
+    finish({ threadId: "", text: "late answer" });
+    await service.turns.whenIdle(key);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1][1]).toContain("fresh chat");
+    expect(run.mock.calls[1][1]).not.toContain("obsolete chat");
+    expect(service.messages(key).some((m) => m.body === "late answer")).toBe(false);
+    store.close();
+  });
+
+  it("selects specialists after restoring an interrupted first look with new comments", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    service.saveReviewers([
+      {
+        name: "Security",
+        trigger: "always",
+        repo: "o/r",
+        instruction: "check access",
+        model: "",
+        reasoning: "",
+      },
+    ]);
+    let finish!: (reply: AgentReply) => void;
+    const stalled = new Promise<AgentReply>((resolve) => {
+      finish = resolve;
+    });
+    const run = vi.spyOn(agent, "runTurn").mockReturnValueOnce(stalled);
+    await service.addPr(key);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    service.stopTracking(key);
+    pr.comments = 1;
+    await service.addPr(key);
+    finish({ threadId: "", text: "cancelled" });
+    await service.turns.whenIdle(key);
+
+    expect(service.messages(key).some((m) => m.body === "1 new comment")).toBe(true);
+    expect(agent.prompts[0]).toMatch(/^\[skill:first-look\]/);
+    expect(agent.prompts[1]).toContain("Security");
+    expect(agent.prompts[2]).toContain("check access");
+    expect(agent.prompts).toHaveLength(4);
+    expect(store.getPr(key)?.lastReviewedSha).toBe(pr.head);
+    store.close();
+  });
+
+  it("ignores a stale poll after restoration and reviews same-head activity once", async () => {
+    const { store, service } = await setup();
+    const before = agent.prompts.length;
+    const old = await new GhCliClient(stubGh).fetchPr({ repo: "o/r", number: 7 }, "reviewer");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetch = vi.spyOn(GhCliClient.prototype, "fetchPr").mockImplementationOnce(async () => {
+      await gate;
+      return { ...old, headSha: "obsolete" };
+    });
+    const poll = service.pollPr(key);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    service.stopTracking(key);
+    pr.comments = 2;
+    pr.threads[0].isResolved = true;
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    release();
+    await poll;
+    fetch.mockRestore();
+    expect(store.getPr(key)).toMatchObject({ headSha: pr.head, threadsUnresolved: 0 });
+    await service.pollPr(key);
+    await service.turns.whenIdle(key);
+    expect(agent.prompts).toHaveLength(before + 1);
+    expect(agent.prompts.at(-1)).toContain("2 new comments");
+    expect(agent.prompts.at(-1)).toContain("1 of your threads resolved");
+    store.close();
+  });
+
+  it("retains chat after failed triage until an explicit retry", async () => {
+    const { store, service } = await setup();
+    const id = store.beginChatReview(key, pr.head, "original patch");
+    store.addMessage(key, "agent", "prior report", { reviewer: "Docs", reviewerRequestId: id });
+    const run = vi.spyOn(agent, "runTurn").mockRejectedValueOnce(new Error("offline"));
+    service.sendMessage(key, "Unrelated question");
+    await service.turns.whenIdle(key);
+    const messages = service.messages(key);
+    expect(messages.at(-1)?.body).toContain("Retry chat");
+    expect(service.turns.activity(key).queuedMessageIds).toEqual([
+      messages.find((m) => m.body === "Unrelated question")?.id,
+    ]);
+    expect(run).toHaveBeenCalledTimes(1);
+    service.sendMessage(key, "Retry chat");
+    await service.turns.whenIdle(key);
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(run.mock.calls[1][1]).toContain("prior report");
+    expect(run.mock.calls[2][1]).toContain("Unrelated question");
+    expect(store.pendingChatReview(key)).toBeUndefined();
+    expect(service.turns.activity(key).queuedMessageIds).toEqual([]);
+    store.close();
+  });
+
+  it("queues only valid config suggestions and waits for approval even in Auto", async () => {
+    const { store, service } = await setup();
+    const proposal = { key: "personal_code_paths", value: ["src/orders/"], reason: "Reviewer owns orders" };
+    const before = service.snapshot().proposals.length;
+    const errors: string[] = [];
+    agent.runTurn = async ({ tools, threadId }) => {
+      const propose = (args: object) => tools!.call("ProposeConfigChange", args);
+      for (const invalid of [
+        { key: "network_access", value: true },
+        { key: "poll_interval_seconds", value: 1 },
+        { key: "poll_interval_seconds", value: 86401 },
+        { reason: "" },
+        { value: "src/" },
+      ]) {
+        await propose({ ...proposal, ...invalid }).catch((e) => errors.push(e.message));
+      }
+      await propose(proposal);
+      return { threadId, text: "Check Proposals." };
+    };
+    service.sendMessage(key, "I own src/orders/. Remember that.");
+    await service.turns.whenIdle(key);
+    expect(errors).toHaveLength(5);
+    const pending = service.snapshot().proposals;
+    expect(pending).toHaveLength(before + 1);
+    const saved = pending.at(-1)!;
+    expect(saved).toMatchObject({ ...proposal, prKey: key, status: "pending" });
+    expect(service.currentConfig.repositories["o/r"]).toBeUndefined();
+    expect(service.decideProposal(saved.id, true)).toEqual({ ok: true });
+    expect(service.currentConfig.repositories["o/r"].personalCodePaths).toEqual(proposal.value);
+    store.close();
+  });
+
+  it("requires approval before changing user content even alongside resolution", async () => {
+    const { store, service } = await setup();
+    service.saveIssue(key, { body: "Original finding" });
+    const [{ id }] = service.issues(key);
+    const results: string[] = [];
+    agent.runTurn = async ({ tools, threadId }) => {
+      const edit = (args: object) => tools!.call("EditIssue", { id, ...args });
+      await edit({ status: "resolved" });
+      await edit({ body: "Rewrite", status: "open" }).catch((e) => results.push(e.message));
+      await edit({ source: "ReviewBuddy" }).catch((e) => results.push(e.message));
+      await edit({ priority: "P1" });
+      return { threadId, text: "edited" };
+    };
+    service.sendMessage(key, "Review issues");
+    await vi.waitFor(() => expect(service.snapshot().permission?.tool).toBe("EditIssue"));
+    const request = service.snapshot().permission!;
+    expect(JSON.parse(request.detail)).toMatchObject({
+      before: { body: "Original finding", status: "resolved" },
+      after: { body: "Rewrite", status: "open" },
+    });
+    service.decideTool(request.id, false);
+    await vi.waitFor(() => expect(service.snapshot().permission?.detail).toContain("P1"));
+    service.decideTool(service.snapshot().permission!.id, true);
+    await service.turns.whenIdle(key);
+    expect(results).toEqual([expect.stringContaining("denied"), expect.stringContaining("source")]);
+    expect(service.issues(key)).toMatchObject([
+      { source: "User", body: "Original finding", status: "resolved", priority: "P1" },
+    ]);
+    store.close();
+  });
+
+  it("reserves concurrent launches, prompts above the soft limit and rejects duplicates and overflow", async () => {
+    const { store, service } = await setup();
+    service.currentConfig.reviewerSoftLimit = 1;
+    service.currentConfig.reviewerHardLimit = 2;
+    const run = agent.runTurn.bind(agent);
+    let errors: string[] = [];
+    agent.runTurn = async (c, p) => {
+      if (p.startsWith("[skill:chat]")) {
+        errors = await Promise.all(
+          ["Docs", "docs", "Tests", "Other"].map((name) =>
+            c.tools!.call("StartReviewer", { name, focus: "Check quality" }).then(
+              () => "",
+              (e) => e.message,
+            ),
+          ),
+        );
+      }
+      return run(c, p);
+    };
+    service.sendMessage(key, "Please review");
+    await vi.waitFor(() => expect(service.snapshot().permission?.detail).toContain("Tests"));
+    service.decideTool(service.snapshot().permission!.id, true);
+    await service.turns.whenIdle(key);
+    expect(errors).toEqual([
+      "",
+      expect.stringContaining("already"),
+      "",
+      expect.stringContaining("hard limit"),
+    ]);
+    expect(service.messages(key).flatMap((m) => m.launch ?? [])).toEqual(["Docs", "Tests"]);
+    store.close();
+  });
+
+  it("pins the patch across specialists and drains the old revision before new work", async () => {
+    const { store, service } = await setup();
+    const run = agent.runTurn.bind(agent);
+    const heads: string[] = [];
+    const order: string[] = [];
+    agent.runTurn = async (c, p) => {
+      if (p.startsWith("[skill:chat]") && p.includes("start pair")) {
+        for (const name of ["A", "B"]) {
+          const result = (await c.tools!.call("StartReviewer", { name, focus: "Inspect this patch" })) as {
+            head: string;
+          };
+          heads.push(result.head);
+          if (name === "A") {
+            pr.head = "bbbbbbb2";
+            patchText = "diff --git a/x b/x\n+replacement\n";
+            await service.pollPr(key);
+            service.sendMessage(key, "next message");
+          }
+        }
+        order.push("combined");
+      } else if (p.startsWith("[skill:follow-up]")) order.push("follow");
+      else if (p.startsWith("[skill:chat]")) order.push("next");
+      return run(c, p);
+    };
+    service.sendMessage(key, "start pair");
+    await service.turns.whenIdle(key);
+    expect(heads).toEqual(["aaaaaaa1", "aaaaaaa1"]);
+    expect(order).toEqual(["combined", "follow", "next"]);
+    expect(agent.prompts.filter((p) => p.startsWith("[skill:specialist]"))).toEqual([
+      expect.stringContaining("+changed"),
+      expect.stringContaining("+changed"),
+    ]);
+    expect(store.pendingChatReview(key)).toBeUndefined();
+    store.close();
+  });
+
+  it("excludes an approved card reviewer even while the chat turn owns the queue", async () => {
+    const { store, service } = await setup();
+    service.saveReviewers([{ repo: "", name: "API", trigger: "APIs", instruction: "Check endpoints." }]);
+    const request = store.addMessage(
+      key,
+      "agent",
+      '```reviewbuddy-additional-reviewers\n{"reviewers":["API"]}\n```',
+      { reviewerRequest: "pending" },
+    );
+    const run = agent.runTurn.bind(agent);
+    let error = "";
+    agent.runTurn = async (c, p) => {
+      if (p.startsWith("[skill:chat]")) {
+        service.startReviewers(key, request.id);
+        await c.tools!.call("StartReviewer", { name: "api" }).catch((e) => {
+          error = e.message;
+        });
+      }
+      return run(c, p);
+    };
+    service.sendMessage(key, "More review");
+    await service.turns.whenIdle(key);
+    expect(error).toContain("already");
+    expect(service.messages(key).flatMap((m) => m.launch ?? [])).toEqual(["API"]);
+    store.close();
+  });
+
+  it("recovers completed chat findings after restart with the original patch, without relaunching", async () => {
+    const { store, service } = await setup();
+    const run = agent.runTurn.bind(agent);
+    agent.runTurn = async (c, p) => {
+      if (!p.startsWith("[skill:chat]")) return run(c, p);
+      await c.tools!.call("StartReviewer", { name: "Database", focus: "Check locks" });
+      throw new Error("Simulated disconnect before triage");
+    };
+    service.sendMessage(key, "Review migrations");
+    await service.turns.whenIdle(key);
+    expect(store.pendingChatReview(key)?.head).toBe("aaaaaaa1");
+    store.movePr(key, "done", 0);
+    store.close();
+    agent = new RecordingAgent();
+    patchText = "different revision";
+    const reopened = await Store.open(join(dir, "review.sqlite"));
+    const restarted = makeService(reopened);
+    try {
+      restarted.startPolling();
+      await restarted.turns.whenIdle(key);
+      expect(agent.prompts).toEqual([expect.stringContaining("backfill")]);
+      expect(agent.prompts[0]).toContain("+changed");
+      expect(agent.prompts[0]).toContain("aaaaaaa1");
+      expect(reopened.pendingChatReview(key)).toBeUndefined();
+      expect(reopened.listMessages(key).flatMap((m) => m.launch ?? [])).toEqual(["Database"]);
+    } finally {
+      restarted.close();
+      reopened.close();
+    }
+  });
+
+  it("cancels a child and its outstanding permission on parent failure, rejecting late writes", async () => {
+    const { store, service } = await setup();
+    service.setAutoApprove(false);
+    let child: AgentConversation | undefined;
+    let childError = "";
+    let ready!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    agent.runTurn = async (c, p) => {
+      if (p.startsWith("[skill:specialist]")) {
+        child = c;
+        const edit = c.tools!.call("CreateIssue", { body: "Cancelled" });
+        ready();
+        await edit.catch((e) => {
+          childError = e.message;
+        });
+        return { threadId: "", text: "late" };
+      }
+      void c.tools!.call("StartReviewer", { name: "Docs", focus: "Check wording" }).catch(() => undefined);
+      await waiting;
+      throw new Error("Parent interrupted");
+    };
+    service.sendMessage(key, "Review");
+    await vi.waitFor(() => expect(service.snapshot().permission?.tool).toBe("StartReviewer"));
+    service.decideTool(service.snapshot().permission!.id, true);
+    await service.turns.whenIdle(key);
+    expect(child?.signal?.aborted).toBe(true);
+    expect(childError).toContain("denied");
+    expect(service.snapshot().permission).toBeUndefined();
+    await expect(child!.tools!.call("CreateIssue", { body: "late" })).rejects.toThrow();
+    expect(service.issues(key)).toEqual([]);
+    expect(service.messages(key).some((m) => m.body === "late")).toBe(false);
+    store.close();
   });
 });

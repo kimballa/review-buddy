@@ -365,6 +365,12 @@ export async function seedDemo(store: Store): Promise<void> {
   }
   const key = "kimballa/review-buddy#1412";
   const reviewer = "Migration Reviewer";
+  store.createIssue(key, reviewer, {
+    body: "The backfill runs in a single transaction. How many rows will it lock, and can we batch the updates?",
+    priority: "P1",
+    code: "C-3",
+    status: "open",
+  });
   store.addMessage(key, "activity", "Launching " + reviewer + "...", { launch: reviewer });
   store.addMessage(key, "activity", "ReviewBuddy requested a review.", {
     template: templateFor("specialist-review"),

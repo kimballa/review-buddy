@@ -14,7 +14,7 @@ type ThreadOptions = Parameters<CodexInstance["startThread"]>[0];
 /**
  * Agent backed by the local Codex App Server, with the SDK fallback when no CLI is on PATH.
  *
- * Turns run without approval prompts, so the sandbox is the safety boundary: by default it is
+ * Codex commands run without escalation prompts, so the sandbox is the safety boundary: by default it is
  * `read-only` with network off, because PR text may contain prompt injection and the prompt already
  * carries the patch. Writes and network are explicit config opt-ins; a configured `github_token` is
  * passed as `GH_TOKEN` so opted-in `gh` calls can use a read-only token instead of the user's login.
@@ -148,8 +148,14 @@ export class CodexAgent implements ReviewAgent {
         outputSchema,
         (event) => conversation.onNativeReviewer?.(event),
         conversation.onReasoning,
+        conversation.tools,
+        conversation.signal,
       );
     }
+    if (conversation.tools?.specs.length)
+      throw new Error(
+        "ReviewBuddy tools require Codex App Server. Install the Codex CLI on PATH or set [tools] codex_path in config.toml.",
+      );
     const codex = await this.client();
     const thread = conversation.threadId
       ? codex.resumeThread(conversation.threadId, this.threadOptions(conversation))

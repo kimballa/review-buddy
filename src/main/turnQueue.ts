@@ -27,8 +27,11 @@ interface PrQueueState {
   running: boolean;
   firstLookPending: boolean;
   followUpPending: boolean;
+  newRevision: boolean;
   activity: string[];
   messages: QueuedMessage[];
+  activeChat: QueuedMessage[];
+  chatPaused: boolean;
   reviewerRequests: Set<number>;
   idleWaiters: Array<() => void>;
 }
@@ -37,7 +40,8 @@ interface PrQueueState {
  * Schedules agent turns so each PR conversation runs at most one turn at a time.
  *
  * While a turn runs, new user messages queue and new GitHub activity is recorded as pending. When
- * the turn ends, queued messages run first as a single chat turn, then any pending activity runs
+ * the turn ends, a new revision takes priority so chat sees its patch. Otherwise queued messages
+ * run first as a single chat turn, then any pending activity runs
  * as a single follow-up turn covering everything since the last reviewed commit. Additional
  * reviewers run after the follow-up. A pending first look always runs first.
  */
@@ -64,8 +68,11 @@ export class TurnQueue {
         running: false,
         firstLookPending: false,
         followUpPending: false,
+        newRevision: false,
         activity: [],
         messages: [],
+        activeChat: [],
+        chatPaused: false,
         reviewerRequests: new Set(),
         idleWaiters: [],
       };
@@ -92,11 +99,13 @@ export class TurnQueue {
    *
    * @param prKey PR key.
    * @param note Short description of the activity, e.g. "2 new commits".
+   * @param newRevision Run before queued chat so it sees the latest patch.
    */
-  requestFollowUp(prKey: string, note: string): void {
+  requestFollowUp(prKey: string, note: string, newRevision = false): void {
     const state: PrQueueState = this.state(prKey);
     const collapsed: boolean = state.followUpPending;
     state.followUpPending = true;
+    state.newRevision ||= newRevision;
     state.activity.push(note);
     log.info(
       "agent",
@@ -115,11 +124,40 @@ export class TurnQueue {
    */
   submitMessage(prKey: string, message: QueuedMessage): void {
     const state: PrQueueState = this.state(prKey);
+    state.chatPaused = false;
     state.messages.push(message);
     if (state.running) {
       log.info("agent", `${prKey} message queued behind the running turn (${state.messages.length} queued)`);
     }
     this.pump(prKey);
+  }
+
+  /** Leave the running turn in place until it settles, even if tracking resumes immediately. */
+  cancelPending(prKey: string): Set<number> {
+    const state = this.state(prKey);
+    state.firstLookPending = state.followUpPending = state.newRevision = false;
+    state.messages = [];
+    state.activeChat = [];
+    state.chatPaused = false;
+    state.activity = [];
+    const requests = state.reviewerRequests;
+    state.reviewerRequests = new Set();
+    return requests;
+  }
+
+  /** Restore the original IDs and order without immediately retrying a failed prerequisite. */
+  pauseChat(prKey: string): void {
+    const state = this.state(prKey);
+    state.messages.unshift(...state.activeChat);
+    state.chatPaused = true;
+  }
+
+  retryChat(prKey: string): boolean {
+    const state = this.state(prKey);
+    if (!state.chatPaused) return false;
+    state.chatPaused = false;
+    this.pump(prKey);
+    return true;
   }
 
   /** Queues a previously approved reviewer request on the PR's main conversation. */
@@ -160,7 +198,9 @@ export class TurnQueue {
    * @returns Keys whose state is running, pending, or queued.
    */
   activeKeys(): string[] {
-    return [...this.states.keys()].filter((key: string) => this.hasWork(key));
+    return [...this.states.keys()].filter(
+      (key: string) => this.hasWork(key) || this.states.get(key)?.chatPaused,
+    );
   }
 
   /**
@@ -178,7 +218,7 @@ export class TurnQueue {
   private hasWorkPending(state: PrQueueState): boolean {
     return (
       state.firstLookPending ||
-      state.messages.length > 0 ||
+      (!state.chatPaused && state.messages.length > 0) ||
       state.reviewerRequests.size > 0 ||
       state.followUpPending
     );
@@ -189,11 +229,13 @@ export class TurnQueue {
       state.firstLookPending = false;
       return { kind: "firstLook" };
     }
-    if (state.messages.length > 0) {
-      return { kind: "chat", messages: state.messages.splice(0).map((message) => message.body) };
+    if (!state.chatPaused && state.messages.length > 0 && !state.newRevision) {
+      state.activeChat = state.messages.splice(0);
+      return { kind: "chat", messages: state.activeChat.map((message) => message.body) };
     }
     if (state.followUpPending) {
       state.followUpPending = false;
+      state.newRevision = false;
       return { kind: "followUp", activity: state.activity.splice(0) };
     }
     const requestId = state.reviewerRequests.values().next().value;
@@ -224,6 +266,7 @@ export class TurnQueue {
     void this.run(prKey, job)
       .catch((error: unknown) => log.error("agent", `${prKey} turn crashed`, error))
       .finally(() => {
+        state.activeChat = [];
         state.running = false;
         this.pump(prKey);
       });

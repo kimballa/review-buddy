@@ -66,7 +66,8 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
     run has completed yet. A running PR whose previous run failed breathes red.
   - Finished runs show steadily in their own color. Gray means no checks.
 - The `repo#N` text (and the full `owner/repo#N` in the conversation header) is a link that opens
-  the PR on GitHub in your default browser, as does ↗.
+  the PR on GitHub in your default browser, as does ↗. Click × below the arrow to stop tracking
+  the PR. Adding it again restores its conversation, tags, and local issues.
 - The right pane is a conversation with the agent: first look, follow-ups, your questions, and
   an activity feed (new commits, thread resolutions, CI results, agent handoffs, reclassifications).
   Code references in agent text, such as `service.py:38`, `src/foo.ts:120-135`, `path/x.py#L38`, or
@@ -115,8 +116,8 @@ If ReviewBuddy cannot find `codex`, each agent turn fails with a note in the con
 so; install it or set `[tools] codex_path` (find it with `which codex`) and restart ReviewBuddy.
 
 **Prompt-injection risk:** the agent reads PR descriptions, comments, and patches written by other
-people, and text in them can try to instruct it. Turns run without approval prompts, so the sandbox
-is the safety boundary. By default the agent is `read-only` with network off. ReviewBuddy fetches
+people, and text in them can try to instruct it. Codex commands run without escalation prompts. The Auto switch
+only affects ReviewBuddy tools and leaves the Codex sandbox unchanged. By default the agent is `read-only` with network off. ReviewBuddy fetches
 patches with `gh` itself and puts them in the prompt, so this costs little. A prompt-injected diff
 therefore cannot make the agent run your authenticated `gh` to post to GitHub.
 
@@ -141,12 +142,33 @@ directly in their runtime directory without creating a Git worktree.
 
 Use **Settings → Review agents** to add specialist reviewers. After the first look, ReviewBuddy
 chooses reviewers by trigger and incorporates their findings. Click a reviewer’s name or use the
-conversation menu to read their review. The menu also shows native Codex child threads and their
-status when ReviewBuddy runs through App Server.
+conversation menu to open their review in a tab. You can also ask for a specialist in chat,
+including a one-off review without configuring it first. The menu shows native Codex child threads
+and their status when ReviewBuddy runs through App Server.
+
+**Issues** tracks findings locally for each PR. Discuss attaches a finding to the main conversation
+(Cmd/Ctrl+Enter sends it). Post comment opens an editable GitHub draft for you to confirm.
+**Auto** lets agents change local issues and launch reviewers across PRs for this session.
+Changes to user-created issues always require approval except for status-only edits. The original
+author stays on the issue. GitHub posting always requires confirmation.
+
+Under **Edit config → Agent**, set the reviewer limits per turn. The soft limit (default 3)
+controls automatic first-look launches and how many chat launches Auto permits before asking.
+The hard limit (default 8) rejects additional launches. In TOML, set `reviewer_soft_limit` and
+`reviewer_hard_limit` under `[agent]`.
+
+Specialists in a turn share one patch. When a newer revision arrives, ReviewBuddy gives them
+60 seconds to finish and allows another 30 seconds for the main agent to wrap up. If chat triage
+is interrupted, ReviewBuddy keeps the patch context and completed reports until it can finish
+triage. Interrupted specialists can be requested again.
 
 When an agent has questions for the implementer, the card offers **Post as comment…**: an editable
 draft opens in a dialog, and **Post comment** sends it with `gh pr comment` under your account, only
 after you confirm.
+
+Tell ReviewBuddy about a lasting preference, such as “I own src/orders/.” It can use
+`ProposeConfigChange` to suggest personal code paths for that repository, a default repository,
+or a polling interval. Changes wait for your approval in **Proposals**, even in Auto mode.
 
 Agents return structured `reviewbuddy-classification`, `reviewbuddy-questions`, and
 `reviewbuddy-config-proposal` fenced JSON blocks. ReviewBuddy applies them (moves the PR, records a
