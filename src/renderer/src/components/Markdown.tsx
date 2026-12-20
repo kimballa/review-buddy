@@ -84,10 +84,11 @@ function DirectiveCard({ lang, body }: { lang: string; body: string }): ReactEle
     const title = directive.recommendation
       ? `Recommendation: ${previous ? previous + " → " : ""}${RECOMMENDATION_TITLES[directive.recommendation]}`
       : `Classified → ${SECTION_TITLES[directive.section]}`;
+    const reason = !directive.recommendation && previous ? `Was ${previous}: ${detail}` : detail;
     return (
       <div className="card bottom-line">
         <div className="card-title">⟐ {title}</div>
-        {directive.tag && <span className="chip">{directive.tag}</span>} {detail}
+        {directive.tag && <span className="chip">{directive.tag}</span>} {reason}
       </div>
     );
   }

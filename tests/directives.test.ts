@@ -66,17 +66,19 @@ describe("parseClassification recommendation", () => {
   });
 });
 
-it("uses display names for the prior classification in saved recommendations and activity", () => {
-  const reason = "Was needsReview: The remaining fix belongs in quickGlance.";
-  expect(classificationReason(reason)).toEqual({
-    previous: "Needs review",
-    detail: "The remaining fix belongs in Quick glance.",
+it("recognizes prior classifications without changing links in the reason", () => {
+  const detail = "Follow up in [the helper](https://example.com/quickGlance.ts).";
+  expect(classificationReason(`Was waitingOnAuthor: ${detail}`)).toEqual({
+    previous: "Waiting on author",
+    detail,
   });
+});
+
+it("shows only the recorded destination for saved reclassification activity", () => {
+  const detail = "Follow up in [the helper](https://example.com/quickGlance.ts).";
   expect(
     displayReclassification(
-      `Reclassified → **Quick glance** at 6:15 PM; latest update by kimballa. ${reason}`,
+      `Reclassified → **Needs review** at 6:15 PM; latest update by kimballa. Was approve: ${detail}`,
     ),
-  ).toBe(
-    "Reclassified: Needs review → **Quick glance** at 6:15 PM; latest update by kimballa. The remaining fix belongs in Quick glance.",
-  );
+  ).toBe(`Reclassified: **Needs review** at 6:15 PM; latest update by kimballa. ${detail}`);
 });

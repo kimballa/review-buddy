@@ -100,19 +100,15 @@ export function classificationReason(reason: string): { previous?: string; detai
         [id.toLowerCase(), title.toLowerCase()].includes(match[1].trim().toLowerCase()),
       )?.[1]
     : undefined;
-  const detail = (previous && match ? reason.slice(match[0].length) : reason).replace(
-    /\b(needsReview|quickGlance|waitingOnAuthor)\b/g,
-    (_, id: "needsReview" | "quickGlance" | "waitingOnAuthor") => SECTION_TITLES[id],
-  );
-  return { previous, detail };
+  return { previous, detail: previous && match ? reason.slice(match[0].length) : reason };
 }
 
-/** Restores the transition in saved activity messages that put the prior label in the reason. */
+/** Formats saved activity messages that recorded only the destination section. */
 export function displayReclassification(body: string): string {
   const match = /^Reclassified → (\*\*[^*]+\*\* at .+?; latest update by \S+?\.)(?: |$)/.exec(body);
   if (!match) return body;
-  const { previous, detail } = classificationReason(body.slice(match[0].length));
-  return `Reclassified: ${previous ? previous + " → " : ""}${match[1]}${detail ? " " + detail : ""}`;
+  const { detail } = classificationReason(body.slice(match[0].length));
+  return `Reclassified: ${match[1]}${detail ? " " + detail : ""}`;
 }
 
 /**
