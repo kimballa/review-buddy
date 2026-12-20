@@ -76,10 +76,11 @@ async function run() {
   handle("listSkills", () => []);
   handle("viewToolPermission", (id) => {
     viewAttempts.push(id);
-    if (viewAttempts.length === 1) throw new Error("Simulated acknowledgement failure");
+    if (viewAttempts.length === 1) return false;
     const request = requests.find((request) => request.id === id);
     request.needsAttention = false;
     window.webContents.send("rb:changed", {});
+    return true;
   });
   handle("decideTool", (id, allow) => decisions.push({ id, allow }));
 
@@ -102,8 +103,19 @@ async function run() {
   await waitFor(() => render(glowing), "unseen approvals should light the PR row");
   await render(() => document.fonts.ready.then(() => true));
 
-  await activatePr();
-  await waitFor(() => viewAttempts.length === 1, "activating the row should open the first card");
+  const foreground = new BrowserWindow({ width: 100, height: 100 });
+  foreground.focus();
+  await waitFor(() => foreground.isFocused(), "the second window should have native focus");
+  await render(() => document.querySelector(".row").click());
+  await waitFor(
+    () => render(() => document.querySelector(".permission h2")?.textContent === "Allow the first read?"),
+    "the background window should render the first card",
+  );
+  await delay(150);
+  assert.deepEqual(viewAttempts, [], "a background window must leave the approval unseen");
+  window.focus();
+  await waitFor(() => viewAttempts.length === 1, "focusing the window should observe the visible card");
+  foreground.destroy();
   assert.equal(await render(activeTab), "Docs");
   assert.equal(await render(focusedCard), "Allow the first read?");
   assert.equal(requests[0].needsAttention, true);

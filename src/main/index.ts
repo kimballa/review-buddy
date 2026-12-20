@@ -295,9 +295,10 @@ function registerIpc(service: ReviewService): void {
     return service.setAutoApprove(value);
   });
   ipcMain.handle(IPC.viewToolPermission, (event, id: unknown) => {
-    if (requestWindow(event) && typeof id === "number" && Number.isSafeInteger(id)) {
-      service.viewToolPermission(id);
-    }
+    if (!requestWindow(event)?.isFocused() || typeof id !== "number" || !Number.isSafeInteger(id))
+      return false;
+    service.viewToolPermission(id);
+    return true;
   });
   ipcMain.handle(IPC.decideTool, (event, id: unknown, allow: unknown) => {
     if (
@@ -329,9 +330,11 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.getPrFiles, (_event, key: unknown) =>
     typeof key === "string" ? service.prFiles(key) : null,
   );
-  ipcMain.handle(IPC.sendMessage, (_event, key: unknown, text: unknown) => {
-    service.sendMessage(String(key), String(text ?? ""));
-  });
+  ipcMain.handle(IPC.sendMessage, (_event, key: unknown, text: unknown) =>
+    typeof key === "string" && typeof text === "string"
+      ? service.sendMessage(key, text)
+      : { ok: false, error: "Invalid message." },
+  );
   ipcMain.handle(IPC.stopTurn, (_event, key: unknown, conversationId: unknown, turnId: unknown) => {
     if (
       typeof key === "string" &&
@@ -385,7 +388,11 @@ function registerIpc(service: ReviewService): void {
     if (failure) log.warn("app", `could not open skill ${name}: ${failure}`);
   });
   ipcMain.handle(IPC.openPrompts, () => shell.openPath(service.promptsDir));
-  ipcMain.handle(IPC.saveReviewers, (_event, value: unknown) => service.saveReviewers(value));
+  ipcMain.handle(IPC.saveReviewers, (_event, value: unknown, baseline: unknown) =>
+    Array.isArray(baseline)
+      ? service.saveReviewers(value, baseline)
+      : { ok: false, error: "Reopen Review agents before saving your changes." },
+  );
   ipcMain.handle(IPC.openConfigFile, () => shell.openPath(service.snapshot().config.configPath));
   ipcMain.handle(IPC.refreshPr, (_event, key: unknown) => service.syncPr(String(key)));
   ipcMain.handle(IPC.recheckGhAuth, () => service.recheckGhAuth());

@@ -11,14 +11,18 @@ export function ReviewersDialog({
   repos: string[];
   onClose: () => void;
 }): ReactElement {
-  const [rows, setRows] = useState(() => agents.map((agent, id) => ({ id, agent })));
-  const nextId = useRef(agents.length);
+  const [baseline] = useState(agents);
+  const [rows, setRows] = useState(() => baseline.map((agent, id) => ({ id, agent })));
+  const nextId = useRef(baseline.length);
   const [error, setError] = useState("");
   function change(index: number, field: keyof Reviewer, value: string): void {
     setRows(rows.map((row, i) => (i === index ? { ...row, agent: { ...row.agent, [field]: value } } : row)));
   }
   async function save(): Promise<void> {
-    const result = await window.reviewBuddy.saveReviewers(rows.map((row) => row.agent));
+    const result = await window.reviewBuddy.saveReviewers(
+      rows.map((row) => row.agent),
+      baseline,
+    );
     if (result.ok) onClose();
     else setError(result.error);
   }
@@ -45,7 +49,7 @@ export function ReviewersDialog({
         </datalist>
         <div className="reviewer-list">
           {rows.map(({ id, agent: row }, index) => (
-            <details key={id} open={id >= agents.length}>
+            <details key={id} open={id >= baseline.length}>
               <summary>
                 <strong>{row.name.trim() || "New reviewer"}</strong>
                 <span>{row.repo.trim() || "Global"}</span>
@@ -54,7 +58,7 @@ export function ReviewersDialog({
                 <label>
                   Name
                   <input
-                    autoFocus={id >= agents.length}
+                    autoFocus={id >= baseline.length}
                     placeholder="New migration reviewer"
                     value={row.name}
                     onChange={(e) => change(index, "name", e.target.value)}

@@ -2,6 +2,7 @@
 
 import { startTransition, useCallback, useEffect, useMemo, useOptimistic, useRef, useState } from "react";
 import type { CSSProperties, ReactElement } from "react";
+import { issueDiscussion } from "../../shared/issueDiscussion";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth } from "../../shared/layout";
 import { SECTION_IDS } from "../../shared/types";
 import type {
@@ -104,11 +105,13 @@ export function App(): ReactElement {
   const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [], issues: [] });
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
   const [repoFilter, setRepoFilter] = useState<string>("all");
+  const [showDoneFilter, setShowDoneFilter] = useState<boolean | undefined>(undefined);
   const [showConfig, setShowConfig] = useState(false);
   const [showAgents, setShowAgents] = useState(false);
   const [mine, setMine] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [attachments, setAttachments] = useState<Record<string, Issue | undefined>>({});
+  const sendingKeys = useRef(new Set<string>());
   const [commentEditors, setCommentEditors] = useState<
     Map<string, { body: string; location?: CommentLocation; prUrl: string }>
   >(() => new Map());
@@ -130,7 +133,7 @@ export function App(): ReactElement {
   useAppliedTheme(themeOverride ?? snapshot?.config.theme ?? "system");
   const reducedMotion: boolean = useReducedMotion(snapshot?.config.prefersReducedMotion ?? null);
 
-  const showDone: boolean = snapshot?.config.showDone ?? true;
+  const showDone: boolean = showDoneFilter ?? true;
   const available = (snapshot?.prs ?? []).filter((pr) => showDone || pr.section !== "done");
   const visible = available.filter(
     (pr) =>
@@ -159,6 +162,7 @@ export function App(): ReactElement {
     const load = (): void => {
       void window.reviewBuddy.getSnapshot().then((next: AppSnapshot) => {
         setSnapshot(next);
+        setShowDoneFilter((current) => current ?? next.config.showDone);
         // Remember the initial selection so completing it closes the pane without opening another PR.
         setSelectedKey(
           (current) =>
@@ -245,6 +249,33 @@ export function App(): ReactElement {
     });
   }
 
+  async function sendDraft(key: string): Promise<void> {
+    const draft = drafts[key];
+    const text = draft?.trim();
+    if (!text || sendingKeys.current.has(key)) return;
+    const attachment = attachments[key];
+    sendingKeys.current.add(key);
+    setSaveError("");
+    try {
+      const result = await window.reviewBuddy.sendMessage(
+        key,
+        attachment ? issueDiscussion(attachment, text) : text,
+      );
+      if (!result.ok) {
+        setSaveError(`${key}: ${result.error} Your draft was kept in this window.`);
+        return;
+      }
+      setDrafts((current) => (current[key] === draft ? { ...current, [key]: "" } : current));
+      setAttachments((current) => (current[key] === attachment ? { ...current, [key]: undefined } : current));
+    } catch {
+      setSaveError(
+        `Could not confirm that your message for ${key} was sent. Your draft was kept in this window.`,
+      );
+    } finally {
+      sendingKeys.current.delete(key);
+    }
+  }
+
   function changeAutoApprove(enabled: boolean): void {
     startTransition(async () => {
       if (!enabled) setOptimisticAutoApprove(false);
@@ -305,9 +336,11 @@ export function App(): ReactElement {
           <input
             type="checkbox"
             checked={showDone}
-            onChange={(event) =>
-              void window.reviewBuddy.setShowDone(event.target.checked).then(showSaveResult)
-            }
+            onChange={(event) => {
+              const checked = event.target.checked;
+              setShowDoneFilter(checked);
+              void window.reviewBuddy.setShowDone(checked).then(showSaveResult);
+            }}
           />
           show done
         </label>
@@ -451,6 +484,7 @@ export function App(): ReactElement {
             reducedMotion={reducedMotion}
             draft={drafts[selected.key] ?? ""}
             setDraft={(draft) => setDrafts((current) => ({ ...current, [selected.key]: draft }))}
+            onSend={() => void sendDraft(selected.key)}
             onPostComment={(body, location) =>
               setCommentEditors((editors) =>
                 editors.has(selected.key)

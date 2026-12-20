@@ -252,11 +252,16 @@ export class ReviewService {
     }
   }
 
-  saveReviewers(value: unknown): SaveResult {
-    const result = this.updateConfig(
-      (fresh) => ({ ...fresh, reviewAgents: validateReviewers(value) }),
-      "review agents",
-    );
+  saveReviewers(value: unknown, baseline: unknown = this.config.reviewAgents): SaveResult {
+    // TOML groups reviewers by repository, so compare order within each scope.
+    const rosterVersion = (roster: unknown): string =>
+      JSON.stringify(validateReviewers(roster).sort((a, b) => a.repo.localeCompare(b.repo)));
+    const result = this.updateConfig((fresh) => {
+      if (rosterVersion(fresh.reviewAgents) !== rosterVersion(baseline)) {
+        throw new Error("The review agents changed. Reopen Review agents before saving your changes.");
+      }
+      return { ...fresh, reviewAgents: validateReviewers(value) };
+    }, "review agents");
     if (result.ok) this.deps.onChange();
     return result;
   }
@@ -737,15 +742,17 @@ export class ReviewService {
    * Records a user message and schedules (or queues) the agent's reply.
    *
    * @param key PR key.
-   * @param text Message text; blank messages are ignored.
+   * @param text Message text.
+   * @returns Whether the message or chat command was accepted.
    */
-  sendMessage(key: string, text: string): void {
+  sendMessage(key: string, text: string): SaveResult {
     const body: string = text.trim();
     const pr = this.deps.store.getPr(key);
-    if (!body || !pr) return;
+    if (!pr) return { ok: false, error: "That PR is no longer tracked." };
+    if (!body) return { ok: false, error: "The message is empty." };
     if (/^retry chat$/i.test(body) && this.queue.retryChat(key)) {
       this.deps.store.setTurnsPaused(key, false);
-      return;
+      return { ok: true };
     }
     if (/^retry reviewer selection$/i.test(body)) {
       const { store, onChange } = this.deps;
@@ -756,7 +763,7 @@ export class ReviewService {
           this.queue.requestReviewerSelection(key, id);
           this.resumeTurns(key);
         }
-        return;
+        return { ok: true };
       }
       store.addMessage(
         key,
@@ -766,7 +773,7 @@ export class ReviewService {
           : "Reviewer selection has no outstanding failure for the reviewed revision.",
       );
       onChange(key);
-      return;
+      return { ok: true };
     }
     if (/^retry specialist triage$/i.test(body)) {
       const { store, onChange } = this.deps;
@@ -779,7 +786,7 @@ export class ReviewService {
         store.addMessage(key, "system", "Specialist triage has no saved work to retry.");
         onChange(key);
       }
-      return;
+      return { ok: true };
     }
     const named = /^start\s+(?:the\s+)?(.+?)\s+reviewer[.!]?$/i.exec(body)?.[1];
     if (named) {
@@ -791,7 +798,7 @@ export class ReviewService {
           this.deps.store.addMessage(key, "system", result.error);
           this.deps.onChange(key);
         }
-        return;
+        return { ok: true };
       }
     }
     if (/^(start|retry) reviewers$/i.test(body)) {
@@ -813,11 +820,12 @@ export class ReviewService {
         this.deps.store.addMessage(key, "system", result.error);
         this.deps.onChange(key);
       }
-      return;
+      return { ok: true };
     }
     log.info("agent", `${key} you sent a message (${body.length} chars)`);
     const message = this.deps.store.submitChat(key, body);
     this.queue.submitMessage(key, message);
+    return { ok: true };
   }
 
   stopTurn(key: string, conversationId: string, turnId: number): void {

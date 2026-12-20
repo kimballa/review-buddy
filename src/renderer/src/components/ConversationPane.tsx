@@ -16,7 +16,7 @@ import type {
 } from "../../../shared/types";
 import { ciIndicator } from "../../../shared/ciStatus";
 import { resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
-import { issueDiscussion, parseIssueDiscussion, type DiscussedIssue } from "../../../shared/issueDiscussion";
+import { parseIssueDiscussion, type DiscussedIssue } from "../../../shared/issueDiscussion";
 import { composerKeyAction } from "../../../shared/composerKeys";
 import type { ComposerKeyAction } from "../../../shared/composerKeys";
 import { PermissionCard } from "./PermissionCard";
@@ -60,6 +60,7 @@ export interface ConversationPaneProps {
   /** Current PR's unsent chat message. */
   draft: string;
   setDraft: (draft: string) => void;
+  onSend: () => void;
   onPostComment: (body: string, location?: CommentLocation) => void;
 }
 
@@ -341,6 +342,7 @@ export function ConversationPane({
   reducedMotion,
   draft,
   setDraft,
+  onSend,
   onPostComment,
 }: ConversationPaneProps): ReactElement {
   const requestedChat = approvalChat?.conversationId ?? "";
@@ -514,11 +516,7 @@ export function ConversationPane({
   }
 
   function send(): void {
-    const text: string = draft.trim();
-    if (!text || reviewer) return;
-    setDraft("");
-    attach();
-    void window.reviewBuddy.sendMessage(pr.key, attachment ? issueDiscussion(attachment, text) : text);
+    if (draft.trim() && !reviewer) onSend();
   }
 
   const queuedCount: number = activity?.queuedMessageIds.length ?? 0;

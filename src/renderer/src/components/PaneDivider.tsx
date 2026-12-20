@@ -1,6 +1,6 @@
 // Draggable, keyboard-operable divider that resizes the queue column.
 
-import { useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { KeyboardEvent, PointerEvent, ReactElement } from "react";
 
 /** Props for the pane divider. */
@@ -13,7 +13,7 @@ export interface PaneDividerProps {
   max: number;
   /** Width restored by double-click. */
   defaultWidth: number;
-  /** Shows a temporary width while adjusting, or clears it when the drag leaves the width unchanged. */
+  /** Shows a temporary width while adjusting, or clears it when the adjustment is canceled. */
   onResize: (width: number | undefined) => void;
   /** Saves the final width once an adjustment ends; the caller clamps it. */
   onCommit: (width: number) => void;
@@ -32,6 +32,17 @@ export function PaneDivider(props: PaneDividerProps): ReactElement {
   const drag = useRef<{ startX: number; startWidth: number; width: number } | undefined>(undefined);
   // Keyboard adjustments save once on key release so a held arrow key does not rewrite the config file.
   const keyWidth = useRef<number | undefined>(undefined);
+  const { onResize } = props;
+  const cancelKeyboardResize = useCallback((): void => {
+    if (keyWidth.current === undefined) return;
+    keyWidth.current = undefined;
+    onResize(undefined);
+  }, [onResize]);
+
+  useEffect(() => {
+    window.addEventListener("blur", cancelKeyboardResize);
+    return () => window.removeEventListener("blur", cancelKeyboardResize);
+  }, [cancelKeyboardResize]);
 
   function endDrag(): void {
     const state = drag.current;
@@ -71,6 +82,7 @@ export function PaneDivider(props: PaneDividerProps): ReactElement {
       onPointerUp={endDrag}
       onLostPointerCapture={endDrag}
       onDoubleClick={() => props.onCommit(props.defaultWidth)}
+      onBlur={cancelKeyboardResize}
       onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
         const step: number = event.shiftKey ? KEY_STEP * 4 : KEY_STEP;
         const base: number = keyWidth.current ?? props.width;
