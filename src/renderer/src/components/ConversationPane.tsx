@@ -789,6 +789,9 @@ export function ConversationPane({
                 }}
               />
               <div className="composer-actions">
+                <button className="btn primary magenta" onClick={send} disabled={!!reviewer || !draft.trim()}>
+                  Send
+                </button>
                 {paused && !running ? (
                   <button className="btn" onClick={() => void window.reviewBuddy.resumeTurns(pr.key)}>
                     Resume
@@ -805,9 +808,6 @@ export function ConversationPane({
                     Stop
                   </button>
                 )}
-                <button className="btn primary magenta" onClick={send} disabled={!!reviewer || !draft.trim()}>
-                  Send
-                </button>
               </div>
             </div>
           </div>
