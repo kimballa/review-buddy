@@ -131,13 +131,19 @@ export function App(): ReactElement {
     [],
   );
 
-  const viewReviewUpdate = useCallback((key: string, messageId: number): void => {
-    setReviewUpdate((current) =>
-      current?.key === key && current.messageId === messageId ? undefined : current,
-    );
-    void window.reviewBuddy.viewReviewUpdate(key, messageId).catch(() => {
-      setSaveError("Could not mark the review update as seen.");
-    });
+  const viewReviewUpdate = useCallback(async (key: string, messageId: number): Promise<boolean> => {
+    const error = "Could not mark the review update as seen.";
+    try {
+      if (!(await window.reviewBuddy.viewReviewUpdate(key, messageId))) return false;
+      setReviewUpdate((current) =>
+        current?.key === key && current.messageId === messageId ? undefined : current,
+      );
+      setSaveError((current) => (current === error ? "" : current));
+      return true;
+    } catch {
+      setSaveError(error);
+      return false;
+    }
   }, []);
 
   useAppliedTheme(themeOverride ?? snapshot?.config.theme ?? "system");

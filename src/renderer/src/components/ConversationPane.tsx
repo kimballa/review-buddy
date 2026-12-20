@@ -32,6 +32,7 @@ import { Tooltip } from "./Tooltip";
 
 /** Length of the `msg-enter` animation in app.css, plus a frame of slack for keeping the view pinned. */
 const ENTER_FOLLOW_MS: number = 220;
+const VIEW_RETRY_MS = 1000;
 
 /** Composer hint for the platform's newline chord. */
 const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "Ctrl+↵";
@@ -54,7 +55,7 @@ export interface ConversationPaneProps {
   approvalChat?: ApprovalChat;
   revealedApprovalRef: RefObject<ApprovalChat | undefined>;
   reviewUpdate?: { messageId: number };
-  onViewReviewUpdate: (key: string, messageId: number) => void;
+  onViewReviewUpdate: (key: string, messageId: number) => Promise<boolean>;
   /** Agent display name. */
   agentName: string;
   /** When true, new messages appear without animating in. */
@@ -470,10 +471,38 @@ export function ConversationPane({
   useLayoutEffect(() => {
     const reply = reviewUpdateRef.current;
     if (!revealReviewUpdate || !reviewUpdate || !reply) return;
-    followThread.current = false;
-    reply.scrollIntoView({ block: "start", behavior: "instant" });
-    reply.focus({ preventScroll: true });
-    if (reply.ownerDocument.activeElement === reply) onViewReviewUpdate(pr.key, reviewUpdate.messageId);
+    const doc = reply.ownerDocument;
+    let active = true;
+    let acknowledging = false;
+    let revealed = false;
+    let retry: number | undefined;
+    const reveal = (): void => {
+      if (acknowledging || doc.visibilityState !== "visible" || !doc.hasFocus()) return;
+      window.clearTimeout(retry);
+      if (!revealed || doc.activeElement !== reply) {
+        followThread.current = false;
+        reply.scrollIntoView({ block: "start", behavior: "instant" });
+        reply.focus({ preventScroll: true });
+        revealed = doc.activeElement === reply;
+      }
+      if (!revealed) return;
+      acknowledging = true;
+      void onViewReviewUpdate(pr.key, reviewUpdate.messageId).then((viewed) => {
+        if (!active || viewed) return;
+        acknowledging = false;
+        // Native focus can change between the renderer's check and the IPC call.
+        retry = window.setTimeout(reveal, VIEW_RETRY_MS);
+      });
+    };
+    reveal();
+    doc.addEventListener("visibilitychange", reveal);
+    window.addEventListener("focus", reveal);
+    return () => {
+      active = false;
+      window.clearTimeout(retry);
+      doc.removeEventListener("visibilitychange", reveal);
+      window.removeEventListener("focus", reveal);
+    };
   }, [onViewReviewUpdate, pr.key, revealReviewUpdate, reviewUpdate]);
 
   // Size the composer to its content; CSS caps it at 8 lines.

@@ -302,14 +302,16 @@ function registerIpc(service: ReviewService): void {
   });
   ipcMain.handle(IPC.viewReviewUpdate, (event, key: unknown, id: unknown) => {
     if (
-      requestWindow(event)?.isFocused() &&
-      typeof key === "string" &&
-      typeof id === "number" &&
-      Number.isSafeInteger(id) &&
-      id > 0
+      !requestWindow(event)?.isFocused() ||
+      typeof key !== "string" ||
+      typeof id !== "number" ||
+      !Number.isSafeInteger(id) ||
+      id <= 0
     ) {
-      service.viewReviewUpdate(key, id);
+      return false;
     }
+    service.viewReviewUpdate(key, id);
+    return true;
   });
   ipcMain.handle(IPC.decideTool, (event, id: unknown, allow: unknown) => {
     if (

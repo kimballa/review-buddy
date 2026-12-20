@@ -61,6 +61,9 @@ async function run() {
   const viewAttempts = [];
   const decisions = [];
   const viewedUpdates = [];
+  let declineNextReviewView = false;
+  let delayedReply;
+  let requestedDelayedReply = false;
   let reducedMotion = true;
   const reviewReplyId = 12;
   pr.reviewUpdateMessageId = reviewReplyId;
@@ -81,10 +84,19 @@ async function run() {
     prs: [pr, otherPr],
   }));
   handle("getMessages", async (key) => {
+    if (key === pr.key && delayedReply) {
+      requestedDelayedReply = true;
+      await delayedReply.promise;
+    }
     await delay(40);
     return key === pr.key ? messages : [];
   });
   handle("viewReviewUpdate", async (key, id) => {
+    if (!window.isFocused()) return false;
+    if (declineNextReviewView) {
+      declineNextReviewView = false;
+      return false;
+    }
     const replyFocused = await render(
       () =>
         document.activeElement?.matches(".thread [role=article]") &&
@@ -93,6 +105,7 @@ async function run() {
     viewedUpdates.push({ key, id, replyFocused });
     if (key === pr.key && id === pr.reviewUpdateMessageId) delete pr.reviewUpdateMessageId;
     window.webContents.send("rb:changed", {});
+    return true;
   });
   handle("getIssues", () => []);
   handle("getPrFiles", () => null);
@@ -132,8 +145,9 @@ async function run() {
 
   assert.equal(await render(() => !!document.querySelector(".row.review-updated")), false);
 
-  const foreground = new BrowserWindow({ width: 100, height: 100 });
-  foreground.focus();
+  const foreground = new BrowserWindow({ width: 100, height: 100, show: false });
+  await foreground.loadURL("about:blank");
+  foreground.show();
   await waitFor(() => foreground.isFocused(), "the second window should have native focus");
   await render(() => document.querySelector(".row").click());
   await waitFor(
@@ -142,14 +156,18 @@ async function run() {
   );
   await delay(150);
   assert.deepEqual(viewAttempts, [], "a background window must leave the approval unseen");
+  foreground.hide();
+  app.focus({ steal: true });
   window.focus();
   await waitFor(() => viewAttempts.length === 1, "focusing the window should observe the visible card");
-  foreground.destroy();
   assert.equal(await render(activeTab), "Docs");
   assert.equal(await render(focusedCard), "Allow the first read?");
   assert.equal(requests[0].needsAttention, true);
   await waitFor(() => !requests[0].needsAttention, "a visible card should retry a failed acknowledgement");
   assert.deepEqual(viewAttempts, [1, 1]);
+  foreground.destroy();
+  window.focus();
+  await waitFor(() => render(() => document.hasFocus()), "the approval window should retain focus");
   assert.ok(await render(glowing), "the PR should stay lit while other approvals are unseen");
 
   await activatePr();
@@ -265,16 +283,51 @@ async function run() {
   await waitFor(async () => !(await render(reviewUpdated)), "the focused reply should clear the border");
 
   await render(() => document.querySelectorAll(".row")[1].click());
+  await waitFor(
+    () => render(() => document.querySelector(".thread .msg.activity")?.textContent === "No activity yet."),
+    "the other PR should replace the loaded conversation",
+  );
+  delayedReply = Promise.withResolvers();
   pr.reviewUpdateMessageId = reviewReplyId;
   window.webContents.send("rb:changed", {});
   await waitFor(() => render(reviewUpdated), "the next update should light the unselected row");
   await render(() => document.querySelector(".row.review-updated").click());
+  await waitFor(() => requestedDelayedReply, "opening the PR should request the delayed review reply");
+  assert.equal(await render(() => document.querySelector(".thread [role=article]")), null);
+
+  const otherWindow = new BrowserWindow({ width: 100, height: 100, show: false });
+  await otherWindow.loadURL("about:blank");
+  otherWindow.show();
+  await waitFor(() => otherWindow.isFocused(), "another window should take native focus");
+  delayedReply.resolve();
+  await waitFor(
+    () =>
+      render(() =>
+        document.querySelector(".thread")?.textContent.includes("The recommendation changed here."),
+      ),
+    "the reply should load in the background window",
+  );
+  assert.equal(window.isFocused(), false);
+  assert.equal(viewedUpdates.length, 2, "a background window should leave the reply unread");
+  assert.ok(await render(reviewUpdated));
+
+  declineNextReviewView = true;
+  otherWindow.hide();
+  app.focus({ steal: true });
+  window.focus();
+  await waitFor(() => !declineNextReviewView, "returning to the window should attempt acknowledgement");
+  assert.ok(await render(reviewUpdated), "a declined acknowledgement should leave the border visible");
   await waitFor(
     () => viewedUpdates.length === 3,
-    "opening another PR should wait for its review reply to load",
+    "the focused window should retry without reactivating the PR",
   );
-  assert.ok(await render(targetInView), "the review reply should be visible after switching PRs");
+  assert.ok(await render(targetInView), "the review reply should be visible after switching windows");
   assert.equal(viewedUpdates[2].replyFocused, true);
+  await waitFor(
+    async () => !(await render(reviewUpdated)),
+    "the accepted acknowledgement should clear the border",
+  );
+  otherWindow.destroy();
 }
 
 async function waitFor(check, description) {
