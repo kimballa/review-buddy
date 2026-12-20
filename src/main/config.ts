@@ -7,14 +7,17 @@ import {
   fchmodSync,
   fstatSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { REPO_PATTERN } from "../shared/prInput";
@@ -553,6 +556,20 @@ function restrictConfigPermissions(fd: number): void {
   if (fstatSync(fd).mode & 0o077) fchmodSync(fd, 0o600);
 }
 
+/** Finds the file to replace while preserving links, including links to a file not created yet. */
+function configWritePath(path: string): string {
+  const visited = new Set<string>();
+  for (let candidate = path; ;) {
+    const directory = realpathSync.native(dirname(candidate));
+    const destination = join(directory, basename(candidate));
+    if (!lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) return destination;
+    if (visited.has(destination)) throw new Error("Config path contains a symbolic link loop.");
+    visited.add(destination);
+    const target = readlinkSync(destination);
+    candidate = isAbsolute(target) ? target : `${directory}${sep}${target}`;
+  }
+}
+
 /** Reads and writes the config file at a fixed path. */
 export class ConfigFile {
   /** Absolute path of the TOML file. */
@@ -637,10 +654,10 @@ export class ConfigFile {
    * @param config Configuration to persist.
    */
   save(config: AppConfig): void {
-    const directory = dirname(this.path);
-    mkdirSync(directory, { recursive: true });
+    mkdirSync(dirname(this.path), { recursive: true });
+    const destination = configWritePath(this.path);
     const contents = renderConfig(config);
-    const replacement = join(directory, `.reviewbuddy-config-${randomUUID()}.tmp`);
+    const replacement = join(dirname(destination), `.reviewbuddy-config-${randomUUID()}.tmp`);
     const fd = openSync(replacement, "wx", 0o600);
     try {
       try {
@@ -649,7 +666,7 @@ export class ConfigFile {
       } finally {
         closeSync(fd);
       }
-      renameSync(replacement, this.path);
+      renameSync(replacement, destination);
     } catch (error: unknown) {
       try {
         rmSync(replacement, { force: true });

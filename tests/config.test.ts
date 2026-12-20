@@ -7,11 +7,14 @@
 import {
   chmodSync,
   fsyncSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -190,6 +193,29 @@ describe("ConfigFile.update", () => {
       expect(() => file.save({ ...original, autoApprove: true })).toThrow("Simulated write failure");
       expect(readFileSync(path, "utf8")).toBe(contents);
       expect(readdirSync(dirname(path))).toEqual(["config.toml"]);
+    });
+  });
+
+  it.each(["existing", "missing"])("writes through relative and absolute links to a %s target", (state) => {
+    withFile((path) => {
+      const managed = join(dirname(path), "managed");
+      const link = join(managed, "current.toml");
+      const target = join(managed, "settings.toml");
+      mkdirSync(managed);
+      if (state === "existing") new ConfigFile(target).save({ ...defaultConfig(), autoApprove: true });
+      symlinkSync(target, link);
+      symlinkSync("managed/current.toml", path);
+
+      const file = new ConfigFile(path);
+      expect(file.load().autoApprove).toBe(state === "existing");
+      file.update((fresh) => ({ ...fresh, window: { ...fresh.window, x: 20 } }));
+      expect(readlinkSync(path)).toBe("managed/current.toml");
+      expect(readlinkSync(link)).toBe(target);
+      expect(new ConfigFile(target).read().window.x).toBe(20);
+      expect(statSync(target).mode & 0o777).toBe(0o600);
+
+      new ConfigFile(target).update((fresh) => ({ ...fresh, autoApprove: false }));
+      expect(file.read().autoApprove).toBe(false);
     });
   });
 });
