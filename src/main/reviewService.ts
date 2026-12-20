@@ -153,6 +153,7 @@ export class ReviewService {
   private readonly settingsDrafts = new Map<number, { revision: string; config: AppConfig }>();
   private savingSettings = false;
   private readonly queue: TurnQueue;
+  private readonly chatTitles = new AbortController();
   private readonly waves = new Map<string, ReviewWave>();
   private nextTurnId = 0;
   private readonly runningReviewers = new Map<string, Set<string>>();
@@ -767,6 +768,25 @@ export class ReviewService {
     return enabled;
   }
 
+  private async summarizeChat(message: ConversationMessage): Promise<void> {
+    const { agent, store, onChange } = this.deps;
+    const signal = AbortSignal.any([this.chatTitles.signal, AbortSignal.timeout(30_000)]);
+    try {
+      const summary = await agent.summarizeChat?.(message.body, signal);
+      if (signal.aborted || !summary) return;
+      const title = summary.trim();
+      if (
+        title &&
+        !/[\r\n]/.test(title) &&
+        Array.from(title).length <= 60 &&
+        store.setChatTitle(message.prKey, title)
+      )
+        onChange(message.prKey);
+    } catch {
+      if (!this.chatTitles.signal.aborted) log.warn("agent", "Could not summarize the chat title.");
+    }
+  }
+
   newChat(): string {
     const key = "chat:" + randomUUID();
     this.deps.store.createChat(key);
@@ -822,7 +842,10 @@ export class ReviewService {
       return { ok: true };
     }
     if (!pr) {
-      this.queue.submitMessage(key, this.deps.store.submitChat(key, body));
+      const { agent, store } = this.deps;
+      const message = store.submitChat(key, body);
+      this.queue.submitMessage(key, message);
+      if (agent.summarizeChat && store.isFirstChatMessage(key, message.id)) void this.summarizeChat(message);
       return { ok: true };
     }
     if (/^retry reviewer selection$/i.test(body)) {
@@ -1206,6 +1229,7 @@ export class ReviewService {
 
   /** Stops polling and releases the Codex App Server connection. */
   close(): void {
+    this.chatTitles.abort();
     this.stopPolling();
     for (const wave of this.waves.values()) wave.parent.abort();
     for (const tracking of this.trackingLifetimes.values()) tracking.abort();

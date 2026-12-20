@@ -86,6 +86,7 @@ export interface ReviewAgent {
   readonly name: string;
   close?(): void;
   listSkills?(refresh: boolean): Promise<Map<string, string | null>>;
+  summarizeChat?(message: string, signal: AbortSignal): Promise<string>;
   /**
    * Runs one turn.
    *

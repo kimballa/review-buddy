@@ -198,14 +198,28 @@ export class Store {
   listChats(): Chat[] {
     return this.db
       .prepare(
-        `SELECT key, (SELECT substr(body,1,60) FROM messages WHERE pr_key=chats.key AND role='user' ORDER BY id LIMIT 1) AS title FROM chats ORDER BY rowid DESC`,
+        `SELECT key, coalesce(title, (SELECT substr(body,1,60) FROM messages WHERE pr_key=chats.key AND role='user' ORDER BY id LIMIT 1)) AS title
+         FROM chats ORDER BY rowid DESC`,
       )
       .all()
       .map(({ key, title }) => ({
         detached: true,
         key: String(key),
-        title: String(title ?? "New conversation"),
+        title: String(title ?? "New conversation").split(/[\r\n]/, 1)[0],
       }));
+  }
+
+  isFirstChatMessage(key: string, id: number): boolean {
+    return (
+      this.db.prepare("SELECT id FROM messages WHERE pr_key=? AND role='user' ORDER BY id LIMIT 1").get(key)
+        ?.id === id
+    );
+  }
+
+  setChatTitle(key: string, title: string): boolean {
+    return (
+      this.db.prepare("UPDATE chats SET title=? WHERE key=? AND title IS NULL").run(title, key).changes > 0
+    );
   }
 
   hasChat(key: string): boolean {

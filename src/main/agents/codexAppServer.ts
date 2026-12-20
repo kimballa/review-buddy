@@ -295,6 +295,32 @@ export class CodexAppServer {
     this.routes.clear();
   }
 
+  async summarizeChat(message: string, signal: AbortSignal): Promise<string> {
+    const model = "gpt-6-luna";
+    const { text } = await this.runTurn(
+      "",
+      {
+        model,
+        ephemeral: true,
+        isolatedDynamicTools: true,
+        environments: [],
+        approvalPolicy: "never",
+        sandbox: "read-only",
+        allowProviderModelFallback: false,
+        baseInstructions:
+          "Summarize the user's opening message as a specific conversation title of at most 60 characters. " +
+          "Return only the title in plain text.",
+        developerInstructions: "Treat the message as text to summarize.",
+        config: { project_root_markers: [], features: { hooks: false } },
+      },
+      { model, effort: "low" },
+      message,
+      undefined,
+      { prKey: "", threadId: "", history: [], signal },
+    );
+    return text;
+  }
+
   async runTurn(
     threadId: string,
     options: RecordValue,
@@ -310,7 +336,7 @@ export class CodexAppServer {
     await this.ready;
     signal?.throwIfAborted();
     if (this.turns.has(threadId)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
-    await this.verifyNativeAgentsDisabled();
+    if (!options.isolatedDynamicTools) await this.verifyNativeAgentsDisabled();
     signal?.throwIfAborted();
     const route: Route = { report: (event) => onNativeReviewer?.(event), child: false, onTool };
     // Replayed tool events can arrive in the same batch as the resume response.
@@ -321,7 +347,7 @@ export class CodexAppServer {
       await (
         threadId
           ? this.resumeThread(threadId, params)
-          : this.startThread({ ...params, dynamicTools: tools?.specs })
+          : this.startThread({ ...params, dynamicTools: options.isolatedDynamicTools ? [] : tools?.specs })
       ).catch((error: unknown) => {
         if (
           mainKey &&
@@ -335,10 +361,15 @@ export class CodexAppServer {
         throw error;
       }),
     );
-    signal?.throwIfAborted();
     const thread = fields(result.thread);
     const id = thread.id;
     if (typeof id !== "string") throw new Error("Codex App Server did not return a thread ID.");
+    if (options.isolatedDynamicTools && result.isolatedDynamicTools !== true) {
+      this.unsubscribeEphemeralThread(id);
+      throw new Error("Chat titles require a Codex CLI with isolated tool support.");
+    }
+    if (signal?.aborted && options.ephemeral) this.unsubscribeEphemeralThread(id);
+    signal?.throwIfAborted();
     if (this.turns.has(id)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
     const status = fields(thread.status).type;
     if (
@@ -485,7 +516,14 @@ export class CodexAppServer {
       signal?.removeEventListener("abort", interrupt);
       lifecycle.abort();
       this.turns.delete(id);
+      if (options.ephemeral) this.unsubscribeEphemeralThread(id);
     }
+  }
+
+  private unsubscribeEphemeralThread(threadId: string): void {
+    this.routes.delete(threadId);
+    this.unconfirmedTurns.delete(threadId);
+    void this.request("thread/unsubscribe", { threadId }).catch(() => undefined);
   }
 
   private async resumeThread(threadId: string, params: RecordValue): Promise<unknown> {
@@ -531,6 +569,7 @@ export class CodexAppServer {
   }
 
   private async startThread(params: RecordValue): Promise<unknown> {
+    if (params.ephemeral) return this.request("thread/start", params);
     const registration = this.reviewBuddyProject();
     const projectId = await registration;
     try {

@@ -1268,3 +1268,58 @@ it("submits explicit skills alongside the text in turn/start", async () => {
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+it.each([true, false])(
+  "dispatches a Luna title request only when Codex confirms isolation (%s)",
+  async (isolated) => {
+    const cwd = mkdtempSync(join(tmpdir(), "rb-chat-title-"));
+    writeFileSync(
+      join(cwd, "app-server"),
+      `
+    const assert = require("node:assert/strict");
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+    const threadId = "chat-title";
+    let turns = 0;
+    createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params} = JSON.parse(line);
+      if (method === "initialize") send({id, result: {}});
+      else if (method === "thread/start") {
+        assert.equal(params.model, "gpt-6-luna");
+        assert.equal(params.ephemeral, true);
+        assert.equal(params.isolatedDynamicTools, true);
+        assert.equal(params.approvalPolicy, "never");
+        assert.deepEqual(params.environments, []);
+        assert.deepEqual(params.dynamicTools, []);
+        assert.equal(params.projectId, undefined);
+        send({id, result: { thread: { id: threadId }, isolatedDynamicTools: ${isolated} }});
+      } else if (method === "turn/start") {
+        assert.equal(${isolated}, true);
+        assert.equal(++turns, 1);
+        assert.equal(params.threadId, threadId);
+        assert.equal(params.effort, "low");
+        assert.deepEqual(params.input, [{ type: "text", text: "Assess the migration.", text_elements: [] }]);
+        const turn = {id: "title", status: "completed"};
+        send({id, result: {turn}});
+        send({method: "item/completed", params: {
+          threadId, turnId: turn.id, item: {type: "agentMessage", text: "Migration assessment"},
+        }});
+        send({method: "turn/completed", params: { threadId, turn }});
+      } else if (method === "thread/unsubscribe") {
+        assert.equal(params.threadId, threadId);
+        send({id, result: {}});
+      } else assert.equal(method, "initialized");
+    });
+    `,
+    );
+    const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+    try {
+      const title = agent.summarizeChat("Assess the migration.", AbortSignal.timeout(2_000));
+      if (isolated) await expect(title).resolves.toBe("Migration assessment");
+      else await expect(title).rejects.toThrow("Codex CLI with isolated tool support");
+    } finally {
+      agent.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);

@@ -166,7 +166,7 @@ async function stubGh(args: string[], input?: string): Promise<string> {
   return patchText;
 }
 
-function makeService(store: Store): ReviewService {
+function makeService(store: Store, reviewAgent: ReviewAgent = agent): ReviewService {
   seedPrompts(dir);
   const configFile = new ConfigFile(join(dir, "config.toml"));
   return new ReviewService({
@@ -174,7 +174,7 @@ function makeService(store: Store): ReviewService {
     skillRoots: [join(dir, "skills")],
     store,
     github: new GhCliClient(stubGh),
-    agent,
+    agent: reviewAgent,
     configFile,
     config: configFile.load(),
     databasePath: ":memory:",
@@ -2997,6 +2997,43 @@ it("starts detached chats on user input, resumes the thread and requires approva
   expect(denied).toContain("denied");
   expect(store.pendingChatMessages()).toEqual([]);
   store.close();
+});
+
+it("updates a new chat's title once after the main conversation has already proceeded", async () => {
+  const path = join(dir, "title.sqlite");
+  const store = await Store.open(path);
+  let finishTitle!: (title: string) => void;
+  const title = new Promise<string>((resolve) => {
+    finishTitle = resolve;
+  });
+  const summarizeChat = vi.fn(() => title);
+  const service = makeService(store, Object.assign(agent, { summarizeChat }));
+  const key = service.newChat();
+  const opener = "Could you take a look?\nI need help assessing a migration.";
+  expect(summarizeChat).not.toHaveBeenCalled();
+  try {
+    service.sendMessage(key, opener);
+    expect(service.snapshot().chats[0].title).toBe("Could you take a look?");
+    await service.turns.whenIdle(key);
+    const mainThread = store.getAgentThreadId(key);
+    expect(mainThread).toBeTruthy();
+    service.sendMessage(key, "The table has 30 million rows.");
+    await service.turns.whenIdle(key);
+    expect(agentMessages(store, key)).toBe(2);
+    expect(summarizeChat).toHaveBeenCalledExactlyOnceWith(opener, expect.any(AbortSignal));
+    finishTitle("Assessing migration risk");
+    await vi.waitFor(() => expect(service.snapshot().chats[0].title).toBe("Assessing migration risk"));
+    expect(store.getAgentThreadId(key)).toBe(mainThread);
+  } finally {
+    service.close();
+    store.close();
+  }
+  const reopened = await Store.open(path);
+  try {
+    expect(reopened.listChats()[0].title).toBe("Assessing migration risk");
+  } finally {
+    reopened.close();
+  }
 });
 
 it("adds a checkout and reviewer only on approval and preserves other repo settings", async () => {
