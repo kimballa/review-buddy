@@ -6,7 +6,7 @@ import { CodexAgent } from "../src/main/agents/codexAgent";
 import type { NativeReviewerEvent } from "../src/main/agents/agent";
 import { parseConfig } from "../src/main/config";
 
-it.each(["recreate", "start", "neither"] as const)(
+it.each(["recreate", "start", "metadata", "neither"] as const)(
   "recovers after deleting the project (failure at %s)",
   async (failsAt) => {
     const cwd = mkdtempSync(join(tmpdir(), "rb-app-server-"));
@@ -17,7 +17,7 @@ it.each(["recreate", "start", "neither"] as const)(
     const assert = require("node:assert/strict");
     const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
     const failsAt = ${JSON.stringify(failsAt)};
-    const laterProjects = failsAt === "neither"
+    const laterProjects = failsAt === "neither" || failsAt === "metadata"
       ? ["second", "second"]
       : [...(failsAt === "start" ? ["second"] : []), undefined, "third"];
     const expectedProjects = ["first", "first", "first", ...laterProjects];
@@ -61,6 +61,10 @@ it.each(["recreate", "start", "neither"] as const)(
           send({ id, error: { code: -32600, message: "project not found: " + params.projectId } });
           return;
         }
+        if (starts === 4 && failsAt === "metadata") {
+          send({ id, error: { code: -32603, message: "could not set client metadata" } });
+          return;
+        }
         send({ id, result: { thread: { id: "thread-" + starts } } });
       }
       if (method === "turn/start") {
@@ -77,9 +81,12 @@ it.each(["recreate", "start", "neither"] as const)(
       await expect(agent.runTurn(conversation, "Review")).resolves.toMatchObject({ threadId: "thread-1" });
       await expect(agent.runTurn(conversation, "Review")).rejects.toThrow("invalid model");
       const recoveredStart = failsAt === "start" ? 5 : 4;
-      await expect(agent.runTurn(conversation, "Review")).resolves.toMatchObject({
-        threadId: "thread-" + recoveredStart,
-      });
+      const recovered = agent.runTurn(conversation, "Review");
+      if (failsAt === "metadata") {
+        await expect(recovered).rejects.toThrow("could not set client metadata");
+      } else {
+        await expect(recovered).resolves.toMatchObject({ threadId: "thread-" + recoveredStart });
+      }
       await expect(agent.runTurn({ ...conversation, prKey: "o/r#8" }, "Review")).resolves.toMatchObject({
         threadId: "thread-" + (recoveredStart + 1),
       });

@@ -43,6 +43,15 @@ class AppServerError extends Error {
   }
 }
 
+function isMissingProject(error: unknown, projectId: string): boolean {
+  // Codex checks for the project before creating the thread, so this rejection is safe to retry.
+  return (
+    error instanceof AppServerError &&
+    error.code === -32600 &&
+    error.message === `project not found: ${projectId}`
+  );
+}
+
 const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
   pendingInit: "Running",
   started: "Running",
@@ -173,15 +182,7 @@ export class CodexAppServer {
     try {
       return await this.request("thread/start", { ...params, projectId });
     } catch (error: unknown) {
-      // Codex checks for the project before creating the thread, so this rejection is safe to retry.
-      if (
-        !projectId ||
-        !(error instanceof AppServerError) ||
-        error.code !== -32600 ||
-        error.message !== `project not found: ${projectId}`
-      ) {
-        throw error;
-      }
+      if (!projectId || !isMissingProject(error, projectId)) throw error;
     }
     if (this.projectId === registration) this.projectId = undefined;
     const replacement = this.reviewBuddyProject(projectId);
@@ -190,9 +191,8 @@ export class CodexAppServer {
       try {
         return await this.request("thread/start", { ...params, projectId: replacementId });
       } catch (error: unknown) {
+        if (!isMissingProject(error, replacementId)) throw error;
         if (this.projectId === replacement) this.projectId = undefined;
-        // A transport failure leaves the outcome unknown.
-        if (!(error instanceof AppServerError)) throw error;
       }
     }
     return this.request("thread/start", params);
