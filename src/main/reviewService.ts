@@ -454,7 +454,7 @@ export class ReviewService {
       const restored = this.deps.store.restorePr(key);
       if (restored) {
         this.deps.store.movePr(restored.key, restored.section, restored.position);
-        this.processSnapshot(restored, snap);
+        this.processSnapshot(restored, snap, "restore");
         return { ok: true, key: restored.key };
       }
       this.deps.store.insertPr({
@@ -953,10 +953,10 @@ export class ReviewService {
     }
     if (!current() || !this.deps.store.getPr(key)) return;
     this.noteGhSuccess();
-    this.processSnapshot(pr, snap);
+    this.processSnapshot(pr, snap, "poll");
   }
 
-  private processSnapshot(pr: TrackedPr, snap: PrSnapshot): void {
+  private processSnapshot(pr: TrackedPr, snap: PrSnapshot, source: "restore" | "poll"): void {
     const { key } = pr;
     const notes: string[] = [];
     if (pr.headSha && snap.headSha !== pr.headSha) {
@@ -1002,7 +1002,9 @@ export class ReviewService {
     for (const note of notes) this.deps.store.addMessage(key, "activity", note);
     this.deps.onChange(key);
     if (!isPolledSection(target)) return;
-    if (notes.length > 0) {
+    // A restored PR with no completed first look still needs specialist selection.
+    // During a normal poll the first look may be in flight and need a follow-up.
+    if (notes.length > 0 && (source === "poll" || pr.lastReviewedSha)) {
       this.queue.requestFollowUp(key, notes.join("; "), pr.headSha !== snap.headSha);
     } else {
       this.requestCatchUp(key, snap.headSha);

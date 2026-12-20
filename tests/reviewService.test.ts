@@ -1153,6 +1153,41 @@ describe("chat review controls", () => {
     store.close();
   });
 
+  it("selects specialists after restoring an interrupted first look with new comments", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    service.saveReviewers([
+      {
+        name: "Security",
+        trigger: "always",
+        repo: "o/r",
+        instruction: "check access",
+        model: "",
+        reasoning: "",
+      },
+    ]);
+    let finish!: (reply: AgentReply) => void;
+    const stalled = new Promise<AgentReply>((resolve) => {
+      finish = resolve;
+    });
+    const run = vi.spyOn(agent, "runTurn").mockReturnValueOnce(stalled);
+    await service.addPr(key);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    service.stopTracking(key);
+    pr.comments = 1;
+    await service.addPr(key);
+    finish({ threadId: "", text: "cancelled" });
+    await service.turns.whenIdle(key);
+
+    expect(service.messages(key).some((m) => m.body === "1 new comment")).toBe(true);
+    expect(agent.prompts[0]).toMatch(/^\[skill:first-look\]/);
+    expect(agent.prompts[1]).toContain("Security");
+    expect(agent.prompts[2]).toContain("check access");
+    expect(agent.prompts).toHaveLength(4);
+    expect(store.getPr(key)?.lastReviewedSha).toBe(pr.head);
+    store.close();
+  });
+
   it("ignores a stale poll after restoration and reviews same-head activity once", async () => {
     const { store, service } = await setup();
     const before = agent.prompts.length;
