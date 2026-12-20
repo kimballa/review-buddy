@@ -19,6 +19,16 @@ export interface AgentConversation {
   reasoning?: string;
 }
 
+/** A confirmed reason a stored Codex conversation cannot be resumed. */
+export class ReviewThreadResumeError extends Error {
+  constructor(
+    readonly reason: "missing" | "archived",
+    readonly threadId: string,
+  ) {
+    super(`The Codex conversation is ${reason}.`);
+  }
+}
+
 /** An observed event from a Codex child thread. */
 export interface NativeReviewerEvent {
   threadId: string;

@@ -33,6 +33,7 @@ import type {
   TrackedPr,
 } from "../shared/types";
 import type { AgentConversation, AgentReply, NativeReviewerEvent, ReviewAgent } from "./agents/agent";
+import { ReviewThreadResumeError } from "./agents/agent";
 import {
   applyConfigChange,
   applySettings,
@@ -105,6 +106,10 @@ function settingsSaveError(error: unknown, autoDisabled: boolean): SaveResult {
     ok: false,
     error: autoDisabled ? `Auto mode is off for this session. The change was not saved. ${detail}` : detail,
   };
+}
+
+function reviewedPatchHash(patch: string): string {
+  return createHash("sha256").update(patch).digest("hex");
 }
 
 /** Owns ReviewBuddy's behavior independent of Electron, so it can be driven by tests or a future CLI. */
@@ -659,17 +664,20 @@ export class ReviewService {
     if (/^retry chat$/i.test(body) && this.queue.retryChat(key)) return;
     if (/^retry reviewer selection$/i.test(body)) {
       const { store, onChange } = this.deps;
-      if (store.canRetryReviewerSelection(key)) {
-        store.addMessage(key, "user", body);
-        this.queue.requestReviewerSelection(key);
-      } else {
-        store.addMessage(
-          key,
-          "system",
-          "Reviewer selection has no outstanding failure for the reviewed revision.",
-        );
-        onChange(key);
+      const retry = store.reviewerSelectionRetry(key);
+      if (retry?.head === pr.lastReviewedSha && retry.patchHash) {
+        const id = store.queueReviewerSelectionRetry(key, body);
+        if (id !== undefined) this.queue.requestReviewerSelection(key, id);
+        return;
       }
+      store.addMessage(
+        key,
+        "system",
+        retry?.head === pr.lastReviewedSha
+          ? "The failed selection's patch identity is unavailable. Ask for a specialist review in chat."
+          : "Reviewer selection has no outstanding failure for the reviewed revision.",
+      );
+      onChange(key);
       return;
     }
     if (/^retry specialist triage$/i.test(body)) {
@@ -933,6 +941,9 @@ export class ReviewService {
       for (const { prKey, id } of this.deps.store.unfinishedReviewerRequests()) {
         this.queue.requestReviewers(prKey, id);
       }
+      for (const { key, id } of this.deps.store.unfinishedReviewerSelections()) {
+        this.queue.requestReviewerSelection(key, id);
+      }
       for (const { key } of this.deps.store.listPrs()) this.resumeDeferredFollowUp(key);
     }
     void this.reviewerLogin().then(() => this.deps.onChange());
@@ -963,6 +974,7 @@ export class ReviewService {
   async syncPr(key: string): Promise<void> {
     log.info("poll", `sync requested for ${key}`);
     await this.pollPr(key);
+    this.resumeDeferredFollowUp(key);
     this.raiseGhAuthBanner();
   }
 
@@ -1195,26 +1207,16 @@ export class ReviewService {
         await this.recoverChatReview(pr, pending);
         recovering = false;
         if (job.kind !== "followUp") this.resumeDeferredFollowUp(key);
+        if (job.kind !== "reviewerSelection") {
+          const requestId = store.reviewerSelectionRetry(key)?.requestId;
+          if (requestId !== undefined) this.queue.requestReviewerSelection(key, requestId);
+        }
         if (job.kind === "reviewers" && job.requestId === pending.id) return;
       }
       const context: PromptContext = await this.promptContext(pr);
       wave.parent.signal.throwIfAborted();
       if (job.kind === "reviewerSelection") {
-        if (!store.canRetryReviewerSelection(key)) return;
-        const details = await this.prDetails(pr);
-        wave.parent.signal.throwIfAborted();
-        if (details.headSha !== store.getPr(key)?.lastReviewedSha) {
-          store.addMessage(
-            key,
-            "system",
-            "Retry reviewer selection after ReviewBuddy reviews the current revision.",
-          );
-        } else {
-          const patch = await this.wholePrDiff(pr, details.headSha);
-          wave.parent.signal.throwIfAborted();
-          wave.head = details.headSha;
-          await this.specialistReviews(pr, context, details, patch);
-        }
+        await this.retryReviewerSelection(pr, context, job.requestId, wave);
         return;
       }
       if (job.kind === "reviewers") {
@@ -1356,9 +1358,14 @@ export class ReviewService {
         if (wave.requestId) store.finishChatReview(key, wave.requestId);
         if (deferredFollowUp) store.finishDeferredFollowUp(key, deferredFollowUp);
       });
+      if (job.kind === "followUp") {
+        const requestId = store.reviewerSelectionRetry(key)?.requestId;
+        if (requestId !== undefined) this.queue.requestReviewerSelection(key, requestId);
+      }
       if (firstLook) await this.specialistReviews(pr, context, firstLook.details, firstLook.patch);
     } catch (error: unknown) {
       if (wave.stoppedTracking || !this.deps.store.getPr(key)) return;
+      if (job.kind === "reviewerSelection" && wave.parent.signal.aborted) return;
       if (job.kind === "reviewers") {
         if (!store.changeReviewerRequest(key, job.requestId, "queued", "retry")) {
           store.changeReviewerRequest(key, job.requestId, "running", "retry");
@@ -1374,6 +1381,7 @@ export class ReviewService {
       } else if (recovering) {
         failure = "Specialist triage recovery failed. Send “Retry specialist triage” to try again.";
       } else if (job.kind === "reviewerSelection") {
+        store.finishReviewerSelectionAttempt(key, job.requestId);
         failure = "Reviewer selection retry failed. Send “Retry reviewer selection” to try again.";
       }
       this.deps.store.addMessage(key, "system", failure);
@@ -1388,6 +1396,43 @@ export class ReviewService {
     if (deferred && !store.pendingChatReview(key)) {
       this.queue.requestFollowUp(key, undefined, deferred.newRevision);
     }
+  }
+
+  private async retryReviewerSelection(
+    pr: TrackedPr,
+    context: PromptContext,
+    requestId: number,
+    wave: ReviewWave,
+  ): Promise<void> {
+    const { key } = pr;
+    const { store } = this.deps;
+    const retry = store.reviewerSelectionRetry(key);
+    if (
+      retry?.requestId === requestId &&
+      retry.head === store.getPr(key)?.lastReviewedSha &&
+      retry.patchHash
+    ) {
+      const details = await this.prDetails(pr);
+      wave.parent.signal.throwIfAborted();
+      if (details.headSha === retry.head) {
+        const patch = await this.wholePrDiff(pr, details.headSha);
+        wave.parent.signal.throwIfAborted();
+        if (reviewedPatchHash(patch) === retry.patchHash) {
+          wave.head = details.headSha;
+          await this.specialistReviews(pr, context, details, patch);
+          if (!wave.parent.signal.aborted) store.finishReviewerSelectionAttempt(key, requestId);
+          return;
+        }
+      }
+    }
+    store.transaction(() => {
+      store.finishReviewerSelectionAttempt(key, requestId, true);
+      store.addMessage(
+        key,
+        "system",
+        "Reviewer selection retry was superseded by a change to the reviewed revision or patch. Ask for a specialist review in chat.",
+      );
+    });
   }
 
   private async recoverChatReview(pr: TrackedPr, pending: PendingChatReview): Promise<void> {
@@ -1808,28 +1853,36 @@ export class ReviewService {
       this.handOff(key, "choosing reviewers", choose);
       const threadId = store.getAgentThreadId(key);
       const instructions = expand(choose, { REVIEWERS: JSON.stringify(table, null, 2) });
-      const selection = await this.runAgent(
-        {
-          prKey: key,
-          threadId,
-          history: this.mainHistory(key),
-          reviewerNames: table.map((row) => row.name),
-        },
-        threadId ? instructions : wholePrContext(context, details, patch) + "\n\n" + instructions,
-      );
+      const select = (threadId: string): Promise<AgentReply> =>
+        this.runAgent(
+          {
+            prKey: key,
+            threadId,
+            history: this.mainHistory(key),
+            reviewerNames: table.map((row) => row.name),
+          },
+          threadId ? instructions : wholePrContext(context, details, patch) + "\n\n" + instructions,
+        );
+      const selection = await select(threadId).catch((error: unknown) => {
+        if (!(error instanceof ReviewThreadResumeError) || error.reason !== "missing") throw error;
+        store.setAgentThreadId(key, "");
+        return select("");
+      });
       const parsed: unknown = JSON.parse(selection.text)?.reviewers;
       if (!Array.isArray(parsed)) throw new Error("Invalid reviewer selection.");
       names = parsed;
       if (selection.threadId) store.setAgentThreadId(key, selection.threadId);
-    } catch {
+    } catch (error: unknown) {
       if (this.waves.get(key)?.parent.signal.aborted || !store.getPr(key)) return;
       log.warn("agent", `${key} reviewer selection failed`);
       store.transaction(() => {
-        store.setReviewerSelectionRetry(key, details.headSha);
+        store.setReviewerSelectionRetry(key, details.headSha, reviewedPatchHash(patch));
         store.addMessage(
           key,
           "system",
-          "ReviewBuddy could not select specialists. Send “Retry reviewer selection” to try again.",
+          error instanceof ReviewThreadResumeError && error.reason === "archived"
+            ? `The Codex conversation is archived. Run codex unarchive ${error.threadId}, then send “Retry reviewer selection”.`
+            : "ReviewBuddy could not select specialists. Send “Retry reviewer selection” to try again.",
         );
       });
       return;
@@ -2018,10 +2071,7 @@ export class ReviewService {
       }
     }
     if (classification && classification.section === pr.section) {
-      log.info(
-        "agent",
-        `${key} classification kept it in ${SECTION_TITLES[pr.section]} (tag "${classification.tag}")`,
-      );
+      log.info("agent", `${key} classification kept it in ${SECTION_TITLES[pr.section]}`);
     } else if (classification && (pr.section === "done" || classification.section === "done")) {
       log.info(
         "agent",
