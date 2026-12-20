@@ -28,12 +28,20 @@ export function PermissionCard({
     let active = true;
     let acknowledging = false;
     let retry: number | undefined;
+    const canObserve = (): boolean => document.visibilityState === "visible" && document.hasFocus();
+    const retryObservation = (): void => {
+      if (!active) return;
+      retry = window.setTimeout(() => {
+        acknowledging = false;
+        observe();
+      }, VIEW_RETRY_MS);
+    };
     // The heading can come fully into view even when the card is taller than the approval list.
     const modalIsOpen = (): boolean =>
       document.querySelector("dialog:modal, .overlay:not([hidden])") !== null;
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry?.intersectionRatio !== 1 || document.visibilityState !== "visible") return;
+        if (entry?.intersectionRatio !== 1 || !canObserve()) return;
         observer.disconnect();
         if (modalIsOpen()) {
           modalObserver.observe(document.body, {
@@ -44,20 +52,16 @@ export function PermissionCard({
           return;
         }
         acknowledging = true;
-        void window.reviewBuddy.viewToolPermission(id).catch(() => {
-          if (!active) return;
-          retry = window.setTimeout(() => {
-            acknowledging = false;
-            observe();
-          }, VIEW_RETRY_MS);
-        });
+        void window.reviewBuddy.viewToolPermission(id).then((viewed) => {
+          if (!viewed) retryObservation();
+        }, retryObservation);
       },
       { threshold: 1 },
     );
     const observe = (): void => {
       observer.disconnect();
       modalObserver.disconnect();
-      if (!acknowledging && document.visibilityState === "visible") observer.observe(element);
+      if (!acknowledging && canObserve()) observer.observe(element);
     };
     // Closing a modal can reveal the heading without changing its intersection.
     const modalObserver = new MutationObserver(() => {
@@ -65,10 +69,14 @@ export function PermissionCard({
     });
     observe();
     document.addEventListener("visibilitychange", observe);
+    window.addEventListener("focus", observe);
+    window.addEventListener("blur", observe);
     return () => {
       active = false;
       window.clearTimeout(retry);
       document.removeEventListener("visibilitychange", observe);
+      window.removeEventListener("focus", observe);
+      window.removeEventListener("blur", observe);
       observer.disconnect();
       modalObserver.disconnect();
     };
