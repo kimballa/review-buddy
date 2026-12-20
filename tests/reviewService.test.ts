@@ -554,6 +554,54 @@ describe("ReviewService", () => {
     }
   });
 
+  it("requeues a saved selection retry after a newer push cancels it and the follow-up fails", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    const command = "Retry reviewer selection";
+    service.saveReviewers([{ repo: "", name: "Docs", trigger: "as needed", instruction: "Review docs" }]);
+    const run = agent.runTurn.bind(agent);
+    let selections = 0;
+    agent.runTurn = async (conversation, prompt) => {
+      if (prompt.startsWith("[skill:follow-up]")) throw new Error("Follow-up unavailable");
+      if (!conversation.reviewerNames) return run(conversation, prompt);
+      if (++selections === 1) return { threadId: conversation.threadId, text: "Invalid output" };
+      return new Promise((_, reject) => {
+        conversation.signal!.addEventListener("abort", () => reject(new Error("Selection cancelled")), {
+          once: true,
+        });
+      });
+    };
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    service.sendMessage(key, command);
+    await vi.waitFor(() => expect(selections).toBe(2));
+    const acceptedId = store.reviewerSelectionRetry(key)?.requestId;
+
+    vi.useFakeTimers();
+    try {
+      pr.head = "bbbbbbb2";
+      await service.pollPr(key);
+      await vi.advanceTimersByTimeAsync(90_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await service.turns.whenIdle(key);
+    expect(service.messages(key).at(-1)?.body).toContain("Follow-up unavailable");
+    expect(store.reviewerSelectionRetry(key)?.requestId).toBe(acceptedId);
+    expect(acceptedId).toBeDefined();
+
+    service.sendMessage(key, command);
+    await service.turns.whenIdle(key);
+    expect(service.messages(key).at(-1)?.body).toContain("Reviewer selection retry was superseded");
+    expect(
+      service.messages(key).filter(({ role, body }) => role === "user" && body === command),
+    ).toHaveLength(1);
+    expect(store.reviewerSelectionRetry(key)).toBeUndefined();
+    expect(selections).toBe(2);
+    store.close();
+  });
+
   it("reports a selection retry superseded by a changed diff at the same head", async () => {
     const store = await Store.open(":memory:");
     const service = makeService(store);

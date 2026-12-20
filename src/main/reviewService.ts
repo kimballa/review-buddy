@@ -665,8 +665,8 @@ export class ReviewService {
     if (/^retry reviewer selection$/i.test(body)) {
       const { store, onChange } = this.deps;
       const retry = store.reviewerSelectionRetry(key);
-      if (retry?.head === pr.lastReviewedSha && retry.patchHash) {
-        const id = store.queueReviewerSelectionRetry(key, body);
+      if (retry?.requestId !== undefined || (retry?.head === pr.lastReviewedSha && retry.patchHash)) {
+        const id = retry.requestId ?? store.queueReviewerSelectionRetry(key, body);
         if (id !== undefined) this.queue.requestReviewerSelection(key, id);
         return;
       }
