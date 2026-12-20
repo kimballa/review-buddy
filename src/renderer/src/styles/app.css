@@ -1453,7 +1453,7 @@ body.resizing {
 
 @keyframes blink {
   50% {
-    visibility: hidden;
+    opacity: 0;
   }
 }
 
