@@ -104,6 +104,8 @@ export interface TrackedPr {
   summary: string;
   /** Agent triage tag (e.g. "Trivial", "Complex"); empty until classified. */
   triageTag: string;
+  /** Main-agent reply explaining the latest unviewed follow-up that changed the review. */
+  reviewUpdateMessageId?: number;
   /** Tags the user added, oldest first; never repeats a tag (case-insensitively) or the triage tag. */
   userTags: string[];
   /** ISO timestamp when the PR was added. */

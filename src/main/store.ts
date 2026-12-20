@@ -72,6 +72,7 @@ const COLUMN_FOR_FIELD: Readonly<Record<keyof PrUpdate, string>> = {
   summary: "summary",
   triageTag: "triage_tag",
   commentCount: "comment_count",
+  reviewUpdateMessageId: "review_update_message_id",
 };
 
 type Row = Record<string, SQLInputValue>;
@@ -119,6 +120,9 @@ function rowToPr(row: Row, userTags: string[]): TrackedPr {
     threadsUnresolved: Number(row.threads_unresolved),
     summary: String(row.summary),
     triageTag: String(row.triage_tag),
+    ...(typeof row.review_update_message_id === "number" && {
+      reviewUpdateMessageId: row.review_update_message_id,
+    }),
     userTags,
     addedAt: String(row.added_at),
     updatedAt: String(row.updated_at),
@@ -293,6 +297,14 @@ export class Store {
       .prepare("UPDATE prs SET tracked = 1 WHERE key = ? COLLATE NOCASE AND tracked = 0 RETURNING key")
       .get(key);
     return restored ? this.getPr(String(restored.key)) : undefined;
+  }
+
+  viewReviewUpdate(key: string, messageId: number): boolean {
+    return !!this.db
+      .prepare(
+        "UPDATE prs SET review_update_message_id=NULL WHERE key=? AND tracked=1 AND review_update_message_id=?",
+      )
+      .run(key, messageId).changes;
   }
 
   private userTags(key: string): string[] {

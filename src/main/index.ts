@@ -300,6 +300,17 @@ function registerIpc(service: ReviewService): void {
     service.viewToolPermission(id);
     return true;
   });
+  ipcMain.handle(IPC.viewReviewUpdate, (event, key: unknown, id: unknown) => {
+    if (
+      requestWindow(event)?.isFocused() &&
+      typeof key === "string" &&
+      typeof id === "number" &&
+      Number.isSafeInteger(id) &&
+      id > 0
+    ) {
+      service.viewReviewUpdate(key, id);
+    }
+  });
   ipcMain.handle(IPC.decideTool, (event, id: unknown, allow: unknown) => {
     if (
       requestWindow(event) &&

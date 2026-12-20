@@ -30,6 +30,7 @@ import type {
   MessageDetails,
   PostCommentResult,
   PrRef,
+  Recommendation,
   Reviewer,
   SaveResult,
   SectionId,
@@ -108,6 +109,17 @@ function reviewerRequestBody(reviewers: string[]): string {
   const body = JSON.stringify({ reviewers }).replaceAll("`", "\\u0060");
   return ["```" + ADDITIONAL_REVIEWERS_LANG, body, "```"].join("\n");
 }
+
+function latestRecommendation(history: ConversationMessage[]): Recommendation | undefined {
+  for (const message of history.toReversed()) {
+    if (message.role !== "agent") continue;
+    const recommendation = parseDirectives(message.body).classification?.recommendation;
+    if (recommendation) return recommendation;
+  }
+  return undefined;
+}
+
+type IssueSaved = (issue: Issue, previous?: Issue) => void;
 
 function settingsSaveError(error: unknown, autoDisabled: boolean): SaveResult {
   const detail = error instanceof Error ? error.message : String(error);
@@ -320,6 +332,10 @@ export class ReviewService {
     if (!pending?.request.needsAttention) return;
     pending.request = { ...pending.request, needsAttention: false };
     this.deps.onChange();
+  }
+
+  viewReviewUpdate(key: string, messageId: number): void {
+    if (this.deps.store.viewReviewUpdate(key, messageId)) this.deps.onChange(key);
   }
 
   decideTool(id: number, allow: boolean): void {
@@ -1556,23 +1572,44 @@ export class ReviewService {
         "agent",
         `${key} sending ${prompt.length} chars to ${this.deps.agent.name}${threadId ? " (resuming thread)" : " (new thread)"}`,
       );
+      const history = this.mainHistory(key);
+      const issueChanges = new Map<number, { before?: Issue; after: Issue }>();
+      const recordIssueChange: IssueSaved | undefined =
+        job.kind === "followUp"
+          ? (issue, previous) => {
+              const earlier = issueChanges.get(issue.id);
+              issueChanges.set(issue.id, { before: earlier ? earlier.before : previous, after: issue });
+            }
+          : undefined;
       const reply = await this.runAgent(
-        { prKey: key, threadId, history: this.mainHistory(key), onChatDelivery },
+        { prKey: key, threadId, history, onChatDelivery },
         prompt,
         undefined,
         job.kind === "chat",
         reviewedSha ?? chatHeadSha,
+        recordIssueChange,
       );
       onChatDelivery?.("accepted");
       log.info(
         "agent",
         `${key} ${this.deps.agent.name} replied in ${elapsed(started)} (${reply.text.length} chars)`,
       );
+      const directives = parseDirectives(reply.text);
+      const recommendation = directives.classification?.recommendation;
+      const previous = job.kind === "followUp" && recommendation ? latestRecommendation(history) : undefined;
+      const changedIssues = [...issueChanges.values()].some(({ before, after }) => {
+        if (!before) return true;
+        const fields = Object.keys({ ...before, ...after }) as Array<keyof Issue>;
+        return fields.some((field) => before[field] !== after[field]);
+      });
       store.transaction(() => {
         if (reply.threadId && reply.threadId !== threadId) store.setAgentThreadId(key, reply.threadId);
-        store.addMessage(key, "agent", reply.text, { reviewerRequestId: wave.requestId });
+        const message = store.addMessage(key, "agent", reply.text, { reviewerRequestId: wave.requestId });
         if (reviewedSha) store.updatePr(key, { lastReviewedSha: reviewedSha });
-        this.applyDirectives(key, parseDirectives(reply.text));
+        if (changedIssues || (previous && previous !== recommendation)) {
+          store.updatePr(key, { reviewUpdateMessageId: message.id });
+        }
+        this.applyDirectives(key, directives);
         if (wave.requestId) store.finishChatReview(key, wave.requestId);
         if (deferredFollowUp) store.finishDeferredFollowUp(key, deferredFollowUp);
       });
@@ -1881,6 +1918,7 @@ export class ReviewService {
     chat: boolean,
     selection: boolean,
     reviewedHeadSha?: string,
+    onIssueSaved?: IssueSaved,
   ): NonNullable<AgentConversation["tools"]> {
     const { key } = pr;
     const { store, onChange } = this.deps;
@@ -1945,6 +1983,7 @@ export class ReviewService {
         );
         signal.throwIfAborted();
         const issue = previous ? store.editIssue(key, previous, data) : store.createIssue(key, author, data);
+        onIssueSaved?.(issue, previous);
         onChange(key);
         return issue;
       },
@@ -1957,6 +1996,7 @@ export class ReviewService {
     reviewer?: string,
     chat = false,
     reviewedHeadSha?: string,
+    onIssueSaved?: IssueSaved,
   ): Promise<AgentReply> {
     const { prKey: key } = conversation;
     const pr = this.deps.store.getPr(key);
@@ -1979,6 +2019,7 @@ export class ReviewService {
       chat,
       !!conversation.reviewerNames,
       reviewedHeadSha,
+      onIssueSaved,
     );
     if (!conversation.threadId && !reviewer && pr.lastReviewedSha) {
       const reports = this.messages(key).flatMap((m) =>

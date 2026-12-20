@@ -224,6 +224,76 @@ describe("ReviewService", () => {
     }
   });
 
+  it("links changed follow-ups to their replies and acknowledges only the displayed update", async () => {
+    const database = join(dir, "state.sqlite");
+    const store = await Store.open(database);
+    const service = makeService(store);
+    const key = "o/r#7";
+    const updateId = (): number | undefined => service.snapshot().prs[0].reviewUpdateMessageId;
+    const reply = (recommendation: string): string =>
+      "```reviewbuddy-classification\n" +
+      JSON.stringify({ section: "needsReview", recommendation }) +
+      "\n```";
+    const runFollowUp = async (change: Partial<FakePrState>): Promise<void> => {
+      Object.assign(pr, change);
+      await service.pollPr(key);
+      await service.turns.whenIdle(key);
+    };
+
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    expect(updateId()).toBeUndefined();
+
+    agent.runTurn = async ({ threadId }) => ({ threadId, text: reply("quickGlance") });
+    await runFollowUp({ head: "bbbbbbb2" });
+    const recommendationUpdate = service.messages(key).at(-1)!;
+    expect(recommendationUpdate).toMatchObject({ role: "agent", body: reply("quickGlance") });
+    expect(updateId()).toBe(recommendationUpdate.id);
+    expect(service.snapshot().prs[0].section).toBe("needsReview");
+
+    await runFollowUp({ comments: 1 });
+    expect(updateId()).toBe(recommendationUpdate.id);
+
+    expect(service.setAutoApprove(true).ok).toBe(true);
+    agent.runTurn = async ({ threadId, tools }) => {
+      await tools!.call("CreateIssue", { body: "New finding" });
+      return { threadId, text: "Filed a finding." };
+    };
+    await runFollowUp({ comments: 2 });
+    const created = service.messages(key).at(-1)!;
+    expect(created.body).toBe("Filed a finding.");
+    expect(updateId()).toBe(created.id);
+    service.viewReviewUpdate(key, recommendationUpdate.id);
+    expect(updateId()).toBe(created.id);
+
+    const id = service.issues(key)[0].id;
+    service.viewReviewUpdate(key, created.id);
+    agent.runTurn = async ({ threadId, tools }) => {
+      await tools!.call("EditIssue", { id, body: "Temporary revision" });
+      await tools!.call("EditIssue", { id, body: "New finding" });
+      return { threadId, text: reply("quickGlance") };
+    };
+    await runFollowUp({ comments: 3 });
+    expect(updateId()).toBeUndefined();
+
+    agent.runTurn = async ({ threadId, tools }) => {
+      await tools!.call("EditIssue", { id, body: "Revised finding", status: "resolved" });
+      return { threadId, text: "Resolved the finding." };
+    };
+    await runFollowUp({ head: "ccccccc3" });
+    const resolved = service.messages(key).at(-1)!;
+    expect(updateId()).toBe(resolved.id);
+    expect(service.issues(key)[0]).toMatchObject({ body: "Revised finding", status: "resolved" });
+    store.close();
+
+    const reopened = await Store.open(database);
+    const restarted = makeService(reopened);
+    expect(restarted.snapshot().prs[0].reviewUpdateMessageId).toBe(resolved.id);
+    restarted.viewReviewUpdate(key, resolved.id);
+    expect(restarted.snapshot().prs[0].reviewUpdateMessageId).toBeUndefined();
+    reopened.close();
+  });
+
   it("keeps the template sent, rereads edits and only seeds missing prompts", async () => {
     const store = await Store.open(":memory:");
     const service = makeService(store);

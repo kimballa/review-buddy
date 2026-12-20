@@ -60,17 +60,35 @@ async function run() {
   });
   const viewAttempts = [];
   const decisions = [];
+  const viewedUpdates = [];
+  let reducedMotion = true;
+  const reviewReplyId = 12;
+  pr.reviewUpdateMessageId = reviewReplyId;
   const handle = (name, handler) => ipcMain.handle("rb:" + name, (_event, ...args) => handler(...args));
   handle("getSnapshot", () => ({
     autoApprove: false,
     activity: {},
-    config: { theme: "dark", cursor: "bar", showDone: true, listWidth: 330, prefersReducedMotion: true },
+    config: {
+      theme: "dark",
+      cursor: "bar",
+      showDone: true,
+      listWidth: 330,
+      prefersReducedMotion: reducedMotion,
+    },
     ghAuth: { problem: "none" },
     permissions: requests,
     proposals: [],
     prs: [pr, otherPr],
   }));
-  handle("getMessages", () => messages);
+  handle("getMessages", async (key) => {
+    await delay(40);
+    return key === pr.key ? messages : [];
+  });
+  handle("viewReviewUpdate", (key, id) => {
+    viewedUpdates.push({ key, id });
+    if (key === pr.key && id === pr.reviewUpdateMessageId) delete pr.reviewUpdateMessageId;
+    window.webContents.send("rb:changed", {});
+  });
   handle("getIssues", () => []);
   handle("getPrFiles", () => null);
   handle("listSkills", () => []);
@@ -102,6 +120,12 @@ async function run() {
   await window.loadFile(join(out, "renderer/index.html"));
   await waitFor(() => render(glowing), "unseen approvals should light the PR row");
   await render(() => document.fonts.ready.then(() => true));
+  assert.equal(
+    await render(() => document.querySelector(".row .needs-attention")?.textContent),
+    "Needs attention",
+  );
+
+  assert.equal(await render(() => !!document.querySelector(".row.review-updated")), false);
 
   const foreground = new BrowserWindow({ width: 100, height: 100 });
   foreground.focus();
@@ -165,6 +189,59 @@ async function run() {
     "restoring the approval pane should leave focus on the filter",
   );
   assert.deepEqual(decisions, [], "routing and viewing must leave approval decisions to the user");
+
+  const reviewUpdated = () => !!document.querySelector(".row.review-updated");
+  await waitFor(() => render(reviewUpdated), "the review update should remain after viewing the approvals");
+  assert.equal(await render(() => document.querySelector(".row .needs-attention")), null);
+  assert.deepEqual(viewedUpdates, []);
+
+  for (let id = 4; id < 22; id++) {
+    messages.push({
+      id,
+      prKey: pr.key,
+      role: "agent",
+      body: id === reviewReplyId ? "The recommendation changed here." : "Review context " + id,
+      createdAt: new Date().toISOString(),
+    });
+  }
+  reducedMotion = false;
+  window.webContents.send("rb:changed", {});
+  await waitFor(
+    () => render(() => document.documentElement.dataset.reducedMotion !== "true"),
+    "motion should be enabled",
+  );
+  assert.equal(
+    await render(() => getComputedStyle(document.querySelector(".row.review-updated")).animationName),
+    "none",
+  );
+
+  await activatePr();
+  await waitFor(
+    () => viewedUpdates.length === 1,
+    "activating the row should reveal and acknowledge the review reply",
+  );
+  assert.deepEqual(viewedUpdates, [{ key: pr.key, id: reviewReplyId }]);
+  assert.equal(await render(activeTab), "Agent");
+  const targetInView = () => {
+    const thread = document.querySelector(".thread");
+    const reply = [...thread.querySelectorAll(".msg-slot")].find((slot) =>
+      slot.textContent.includes("The recommendation changed here."),
+    );
+    return Math.abs(reply.getBoundingClientRect().top - thread.getBoundingClientRect().top) <= 1;
+  };
+  assert.ok(await render(targetInView), "the review reply should be at the top of the thread");
+  await waitFor(async () => !(await render(reviewUpdated)), "the steady border should clear after reveal");
+
+  await render(() => document.querySelectorAll(".row")[1].click());
+  pr.reviewUpdateMessageId = reviewReplyId;
+  window.webContents.send("rb:changed", {});
+  await waitFor(() => render(reviewUpdated), "the next update should light the unselected row");
+  await render(() => document.querySelector(".row.review-updated").click());
+  await waitFor(
+    () => viewedUpdates.length === 2,
+    "opening another PR should wait for its review reply to load",
+  );
+  assert.ok(await render(targetInView), "the review reply should be visible after switching PRs");
 }
 
 async function waitFor(check, description) {

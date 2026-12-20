@@ -100,6 +100,7 @@ export function App(): ReactElement {
   const [approvalChat, setApprovalChat] = useState<
     ApprovalChat & { key: string; fromApprovalsMenu: boolean }
   >();
+  const [reviewUpdate, setReviewUpdate] = useState<{ key: string; messageId: number }>();
   // The pane can remount when a filter hides the selected PR.
   const revealedApprovalRef = useRef<ApprovalChat | undefined>(undefined);
   const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [], issues: [] });
@@ -129,6 +130,15 @@ export function App(): ReactElement {
     (result: SaveResult): void => setSaveError(result.ok ? "" : result.error),
     [],
   );
+
+  const viewReviewUpdate = useCallback((key: string, messageId: number): void => {
+    setReviewUpdate((current) =>
+      current?.key === key && current.messageId === messageId ? undefined : current,
+    );
+    void window.reviewBuddy.viewReviewUpdate(key, messageId).catch(() => {
+      setSaveError("Could not mark the review update as seen.");
+    });
+  }, []);
 
   useAppliedTheme(themeOverride ?? snapshot?.config.theme ?? "system");
   const reducedMotion: boolean = useReducedMotion(snapshot?.config.prefersReducedMotion ?? null);
@@ -237,6 +247,11 @@ export function App(): ReactElement {
     setApprovalChat(
       request && { key, id: request.id, conversationId: request.conversationId, fromApprovalsMenu },
     );
+    const messageId =
+      !request && !fromApprovalsMenu
+        ? visible.find((pr) => pr.key === key)?.reviewUpdateMessageId
+        : undefined;
+    setReviewUpdate(messageId === undefined ? undefined : { key, messageId });
     setSelectedKey(key);
   }
 
@@ -477,6 +492,8 @@ export function App(): ReactElement {
             onClose={() => selectPr("")}
             approvalChat={approvalChat}
             revealedApprovalRef={revealedApprovalRef}
+            reviewUpdateMessageId={reviewUpdate?.key === selected.key ? reviewUpdate.messageId : undefined}
+            onViewReviewUpdate={viewReviewUpdate}
             messages={messages}
             activity={snapshot.activity[selected.key]}
             permissions={snapshot.permissions.filter(({ key }) => key === selected.key)}
