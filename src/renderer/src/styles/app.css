@@ -1345,6 +1345,33 @@ body.resizing {
   resize: vertical;
 }
 
+.comment-location {
+  overflow-wrap: anywhere;
+}
+
+.comment-form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(94vh - 42px);
+}
+
+.comment-form > textarea {
+  min-height: 100px;
+}
+
+.confirm-comment-location {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.dialog .confirm-comment-location input {
+  width: auto;
+  height: auto;
+  flex: none;
+}
+
 .question-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2171,6 +2198,9 @@ body.resizing {
   min-width: 0;
   color: var(--text-dim);
   font-size: 14px;
+}
+.reanchor-issue .issue-fields {
+  grid-template-columns: 3fr 1fr 1fr;
 }
 .dialog.new-issue textarea {
   height: min(28vh, 240px);

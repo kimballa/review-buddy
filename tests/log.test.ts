@@ -3,9 +3,15 @@
 // local HH:MM:SS timestamp and tag; gh command summaries leave out GraphQL queries and other long
 // or sensitive argument values.
 
-import { describe, expect, it } from "vitest";
-import { summarizeGhArgs } from "../src/main/github";
-import { clean, elapsed, formatLogLine } from "../src/main/log";
+import { execFile, type ChildProcess, type ExecFileException } from "node:child_process";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ghRunner, summarizeGhArgs } from "../src/main/github";
+import { clean, elapsed, formatLogLine, log } from "../src/main/log";
+import { COMMENT_OUTCOME_UNKNOWN } from "../src/shared/types";
+
+vi.mock("node:child_process", () => ({ execFile: vi.fn() }));
+
+afterEach(() => vi.restoreAllMocks());
 
 describe("clean", () => {
   it("redacts registered secrets and token-shaped strings", () => {
@@ -59,4 +65,37 @@ describe("summarizeGhArgs", () => {
       "api repos/o/r/compare/a...b",
     );
   });
+});
+
+describe("ghRunner", () => {
+  it.each(["", "gh: Validation Failed (HTTP 422)\nRequest details: confidential text at test/file.ts:12"])(
+    "keeps private input out of a subprocess failure with %j on stderr",
+    async (stderr) => {
+      const input = JSON.stringify({ body: "confidential text", path: "test/file.ts", line: 12 });
+      const args = ["api", "repos/o/r/pulls/7/comments", "--method=POST", "--input", "-"];
+      const exit = Object.assign(new Error("internal subprocess diagnostic"), { code: 1 });
+      const end = vi.fn();
+      vi.mocked(execFile).mockImplementationOnce((...parameters: unknown[]) => {
+        const callback = parameters.at(-1) as (
+          error: ExecFileException,
+          stdout: string,
+          stderr: string,
+        ) => void;
+        queueMicrotask(() => callback(exit, "", stderr));
+        return { stdin: { on: vi.fn(), end } } as unknown as ChildProcess;
+      });
+      const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+      const expected = stderr
+        ? {
+            message: "GitHub rejected the comment (HTTP 422). Check the comment and its target.",
+            uncertain: false,
+          }
+        : { message: COMMENT_OUTCOME_UNKNOWN, uncertain: true };
+      await expect(ghRunner()(args, input)).rejects.toMatchObject(expected);
+      expect(execFile).toHaveBeenLastCalledWith("gh", args, expect.anything(), expect.any(Function));
+      expect(end).toHaveBeenCalledWith(input);
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn.mock.calls[0][1]).not.toMatch(/confidential|test\/file\.ts|internal subprocess diagnostic/);
+    },
+  );
 });

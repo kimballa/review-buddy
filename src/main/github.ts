@@ -1,13 +1,16 @@
 // GitHub access through the `gh` CLI: PR snapshots (state, CI, review threads) and patches.
 
-import { execFile } from "node:child_process";
+import { execFile, type ExecFileException } from "node:child_process";
 import { createHash } from "node:crypto";
 import { isPullRequestWorkflow, rollUpCi } from "../shared/ciStatus";
 import type { CheckContext, CiRollup } from "../shared/ciStatus";
 import { classifyGhError, ghErrorDetail } from "../shared/ghAuth";
 import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
 import { elapsed, log } from "./log";
+import { COMMENT_OUTCOME_UNKNOWN } from "../shared/types";
 import type { CommentLocation, PrRef, PrState } from "../shared/types";
+
+const GITHUB_HOST = "github.com";
 
 /** Longest PR description, in characters, kept from GitHub. */
 export const MAX_BODY_CHARS: number = 8_000;
@@ -125,8 +128,9 @@ export interface GitHubClient {
    * Lists the PR's changed files at its current head.
    *
    * @param ref PR reference.
+   * @param headSha Expected head of the PR diff.
    */
-  fetchChangedFiles(ref: PrRef): Promise<ChangedFile[]>;
+  fetchChangedFiles(ref: PrRef, headSha: string): Promise<ChangedFile[]>;
   /**
    * Fetches the patch between two commits of the PR's repository.
    *
@@ -159,8 +163,17 @@ export interface GitHubClient {
   authStatus(): Promise<GhAuthStatus>;
 }
 
-/** Runs `gh` with arguments and resolves with stdout. */
-export type GhRunner = (args: string[]) => Promise<string>;
+/** Runs `gh` with arguments and optional private request input, and resolves with stdout. */
+export type GhRunner = (args: string[], input?: string) => Promise<string>;
+
+export class GhCommentError extends Error {
+  constructor(
+    message: string,
+    readonly uncertain = false,
+  ) {
+    super(message);
+  }
+}
 
 const CHECK_CONTEXTS: string = `statusCheckRollup { contexts(first: 100) { nodes {
             __typename
@@ -200,7 +213,16 @@ const PR_QUERY: string = `query($owner: String!, $name: String!, $number: Int!, 
 }`;
 
 /** Flags whose next argument is a value; only `-f`/`-F` fields named in `SHOWN_FIELDS` are logged. */
-const VALUE_FLAGS: ReadonlySet<string> = new Set(["-f", "-F", "-H", "--jq", "--repo", "-q", "--hostname"]);
+const VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "-f",
+  "-F",
+  "-H",
+  "--jq",
+  "--repo",
+  "-q",
+  "--hostname",
+  "--input",
+]);
 const SHOWN_FIELDS: ReadonlySet<string> = new Set(["owner", "name", "number"]);
 
 /**
@@ -230,16 +252,21 @@ export function summarizeGhArgs(args: readonly string[]): string {
  * Creates a runner that executes a `gh` binary.
  *
  * @param executable Path to `gh`, or `gh` to find it on PATH.
- * @returns A runner whose errors carry `gh`'s stderr, or the spawn error when `gh` cannot run.
+ * @returns A runner that keeps private request input out of logs and error messages.
  */
 export function ghRunner(executable: string = "gh"): GhRunner {
-  return (args: string[]): Promise<string> =>
+  return (args: string[], input?: string): Promise<string> =>
     new Promise((resolve, reject) => {
       const started: number = Date.now();
       const summary: string = summarizeGhArgs(args);
-      execFile(executable, args, { maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+      const child = execFile(executable, args, { maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
         if (error) {
-          const failure: Error = new Error(`gh ${args[0]} failed: ${stderr || error.message}`);
+          const failure =
+            input === undefined
+              ? new Error(
+                  `gh ${args[0]} failed: ${ghErrorDetail(stderr) || error.code || error.signal || "unknown error"}`,
+                )
+              : commentError(error, stderr);
           log.warn("gh", `gh ${summary} failed after ${elapsed(started)}: ${failure.message}`);
           reject(failure);
         } else {
@@ -247,7 +274,29 @@ export function ghRunner(executable: string = "gh"): GhRunner {
           resolve(stdout);
         }
       });
+      if (input !== undefined) {
+        // The execFile callback reports failure if gh exits before reading the request.
+        child.stdin?.on("error", () => undefined);
+        child.stdin?.end(input);
+      }
     });
+}
+
+function commentError(error: ExecFileException, stderr: string): GhCommentError {
+  if (error.code === "ENOENT" || error.code === "EACCES") {
+    return new GhCommentError(`Could not run gh (${error.code}).`);
+  }
+  const status = Number(stderr.match(/^gh: [^\r\n]*\(HTTP (\d{3})\)\s*$/m)?.[1]);
+  if (status === 401 || /^To get started with GitHub CLI, please run:\s+gh auth login/m.test(stderr)) {
+    return new GhCommentError("Sign in to GitHub with gh auth login.");
+  }
+  if (status === 422) {
+    return new GhCommentError("GitHub rejected the comment (HTTP 422). Check the comment and its target.");
+  }
+  if (status >= 400 && status < 500 && status !== 408) {
+    return new GhCommentError(`GitHub rejected the comment (HTTP ${status}).`);
+  }
+  return new GhCommentError(COMMENT_OUTCOME_UNKNOWN, true);
 }
 
 type Json = Record<string, unknown>;
@@ -412,7 +461,7 @@ export class GhCliClient implements GitHubClient {
    * @param run Command runner; tests inject a stub.
    */
   constructor(run: GhRunner = ghRunner()) {
-    this.run = run;
+    this.run = (args, input) => run(args[0] === "api" ? [...args, "--hostname", GITHUB_HOST] : args, input);
   }
 
   /** @inheritdoc */
@@ -498,11 +547,11 @@ export class GhCliClient implements GitHubClient {
 
   /** @inheritdoc */
   fetchDiff(ref: PrRef): Promise<string> {
-    return this.run(["pr", "diff", String(ref.number), "--repo", ref.repo]);
+    return this.run(["pr", "diff", String(ref.number), "--repo", `${GITHUB_HOST}/${ref.repo}`]);
   }
 
   /** @inheritdoc */
-  async fetchChangedFiles(ref: PrRef): Promise<ChangedFile[]> {
+  async fetchChangedFiles(ref: PrRef, headSha: string): Promise<ChangedFile[]> {
     const stdout: string = await this.run([
       "api",
       "--paginate",
@@ -510,6 +559,8 @@ export class GhCliClient implements GitHubClient {
       "--jq",
       ".[] | {filename, status, patch}",
     ]);
+    const currentHead = await this.run(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", ".head.sha"]);
+    if (currentHead.trim() !== headSha) throw new Error("The PR head changed while loading the diff.");
     return stdout
       .split("\n")
       .filter((line: string) => line.trim() !== "")
@@ -531,31 +582,16 @@ export class GhCliClient implements GitHubClient {
 
   /** @inheritdoc */
   async postComment(ref: PrRef, body: string, location?: CommentLocation): Promise<void> {
-    if (!location) {
-      // `--body=<text>` keeps the body one argument even when it starts with "-", and out of the log summary.
-      await this.run(["pr", "comment", String(ref.number), "--repo", ref.repo, `--body=${body}`]);
-      return;
+    const payload: Json = { body };
+    if (location) {
+      const { file, line, endLine, headSha } = location;
+      Object.assign(payload, { commit_id: headSha, path: file, line: endLine ?? line, side: "RIGHT" });
+      if (endLine !== undefined && endLine > line) {
+        Object.assign(payload, { start_line: line, start_side: "RIGHT" });
+      }
     }
-    const { file, line, endLine, headSha } = location;
-    const args = [
-      "api",
-      `repos/${ref.repo}/pulls/${ref.number}/comments`,
-      "--method=POST",
-      "-f",
-      `body=${body}`,
-      "-f",
-      `commit_id=${headSha}`,
-      "-f",
-      `path=${file}`,
-      "-F",
-      `line=${endLine ?? line}`,
-      "-f",
-      "side=RIGHT",
-    ];
-    if (endLine !== undefined && endLine > line) {
-      args.push("-F", `start_line=${line}`, "-f", "start_side=RIGHT");
-    }
-    await this.run(args);
+    const endpoint = `repos/${ref.repo}/${location ? "pulls" : "issues"}/${ref.number}/comments`;
+    await this.run(["api", endpoint, "--method=POST", "--input", "-", "--silent"], JSON.stringify(payload));
   }
 
   /**
@@ -601,7 +637,7 @@ export class GhCliClient implements GitHubClient {
    */
   async authStatus(): Promise<GhAuthStatus> {
     try {
-      await this.run(["auth", "status"]);
+      await this.run(["auth", "status", "--hostname", GITHUB_HOST]);
       return { problem: "none", detail: "" };
     } catch (error: unknown) {
       const message: string = error instanceof Error ? error.message : String(error);

@@ -106,7 +106,7 @@ export function App(): ReactElement {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [attachments, setAttachments] = useState<Record<string, Issue | undefined>>({});
   const [commentEditors, setCommentEditors] = useState<
-    Map<string, { body: string; location?: CommentLocation }>
+    Map<string, { body: string; location?: CommentLocation; prUrl: string }>
   >(() => new Map());
   const [adding, setAdding] = useState<boolean>(false);
   const [showProposals, setShowProposals] = useState<boolean>(false);
@@ -438,7 +438,11 @@ export function App(): ReactElement {
             draft={drafts[selected.key] ?? ""}
             setDraft={(draft) => setDrafts((current) => ({ ...current, [selected.key]: draft }))}
             onPostComment={(body, location) =>
-              setCommentEditors((editors) => new Map(editors).set(selected.key, { body, location }))
+              setCommentEditors((editors) =>
+                editors.has(selected.key)
+                  ? editors
+                  : new Map(editors).set(selected.key, { body, location, prUrl: selected.url }),
+              )
             }
           />
         ) : (
@@ -449,10 +453,11 @@ export function App(): ReactElement {
           />
         )}
       </div>
-      {[...commentEditors].map(([key, { body, location }]) => (
+      {[...commentEditors].map(([key, { body, location, prUrl }]) => (
         <PostCommentDialog
           key={key}
           prKey={key}
+          prUrl={prUrl}
           initialBody={body}
           location={location}
           visible={key === effectiveKey}

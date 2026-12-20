@@ -6,7 +6,13 @@ import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
 import { SECTION_TITLES, reviewerConversationId } from "../../../shared/types";
-import type { AgentActivity, CommentLocation, ConversationMessage, ToolPermission, TrackedPr } from "../../../shared/types";
+import type {
+  AgentActivity,
+  CommentLocation,
+  ConversationMessage,
+  ToolPermission,
+  TrackedPr,
+} from "../../../shared/types";
 import { ciIndicator } from "../../../shared/ciStatus";
 import { resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
 import { issueDiscussion, parseIssueDiscussion, type DiscussedIssue } from "../../../shared/issueDiscussion";
@@ -517,6 +523,7 @@ export function ConversationPane({
       {showIssues ? (
         <Issues
           prKey={pr.key}
+          prUrl={pr.url}
           headSha={pr.headSha}
           issues={issues}
           fileIndex={fileIndex}

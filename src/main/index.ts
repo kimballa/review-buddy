@@ -60,8 +60,11 @@ let mainWindow: BrowserWindow | undefined;
 
 function isCommentLocation(value: unknown): value is CommentLocation {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const { file, line, endLine, headSha } = value as Record<string, unknown>;
+  const { issueId, file, line, endLine, headSha } = value as Record<string, unknown>;
   return (
+    typeof issueId === "number" &&
+    Number.isSafeInteger(issueId) &&
+    issueId > 0 &&
     typeof file === "string" &&
     file.trim().length > 0 &&
     file.length <= 1024 &&
@@ -74,7 +77,7 @@ function isCommentLocation(value: unknown): value is CommentLocation {
     (endLine === undefined ||
       (typeof endLine === "number" && Number.isSafeInteger(endLine) && endLine >= line)) &&
     typeof headSha === "string" &&
-    /^[a-z0-9]{0,64}$/i.test(headSha)
+    /^[a-z0-9]{1,64}$/i.test(headSha)
   );
 }
 
@@ -264,9 +267,11 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.getIssues, (_event, key: unknown) =>
     typeof key === "string" ? service.issues(key) : [],
   );
-  ipcMain.handle(IPC.saveIssue, (_event, key: unknown, value: unknown, id: unknown) =>
-    typeof key === "string" && (id === undefined || (typeof id === "number" && Number.isSafeInteger(id)))
-      ? service.saveIssue(key, value, id)
+  ipcMain.handle(IPC.saveIssue, (_event, key: unknown, value: unknown, id: unknown, headSha: unknown) =>
+    typeof key === "string" &&
+    (id === undefined || (typeof id === "number" && Number.isSafeInteger(id) && id > 0)) &&
+    (headSha === undefined || typeof headSha === "string")
+      ? service.saveIssue(key, value, id, headSha)
       : { ok: false, error: "Invalid issue." },
   );
   ipcMain.handle(IPC.setAutoApprove, (event, value: unknown) => {
