@@ -1,8 +1,13 @@
 // One local Codex App Server connection shared by ReviewBuddy's Codex turns.
 import { spawn } from "node:child_process";
 import type { ChildProcessByStdio } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import type { Readable, Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { errorText, log } from "../log";
 import type { AgentReply, NativeReviewerEvent } from "./agent";
 
@@ -163,7 +168,8 @@ export class CodexAppServer {
   }
 
   private async startThread(params: RecordValue): Promise<unknown> {
-    const projectId = await this.reviewBuddyProject();
+    const registration = this.reviewBuddyProject();
+    const projectId = await registration;
     try {
       return await this.request("thread/start", { ...params, projectId });
     } catch (error: unknown) {
@@ -176,35 +182,98 @@ export class CodexAppServer {
       ) {
         throw error;
       }
-      this.projectId = Promise.resolve(undefined);
-      return this.request("thread/start", params);
+    }
+    if (this.projectId === registration) this.projectId = undefined;
+    const replacement = this.reviewBuddyProject(projectId);
+    const replacementId = await replacement;
+    if (replacementId) {
+      try {
+        return await this.request("thread/start", { ...params, projectId: replacementId });
+      } catch (error: unknown) {
+        if (this.projectId === replacement) this.projectId = undefined;
+        // A transport failure leaves the outcome unknown.
+        if (!(error instanceof AppServerError)) throw error;
+      }
+    }
+    return this.request("thread/start", params);
+  }
+
+  private reviewBuddyProject(replacing?: string): Promise<string | undefined> {
+    if (this.projectId) return this.projectId;
+    const registration = this.registerProject(replacing).catch((error: unknown) => {
+      if (this.projectId === registration) this.projectId = undefined;
+      log.warn("agent", `could not register ReviewBuddy-agents: ${errorText(error)}`);
+      return undefined;
+    });
+    this.projectId = registration;
+    return registration;
+  }
+
+  private async registerProject(replacing?: string): Promise<string> {
+    const dataDir = dirname(this.packagedRuntime);
+    await mkdir(dataDir, { recursive: true });
+    // A separate SQLite writer lock serializes root updates across ReviewBuddy processes.
+    // Closing the connection (or exiting the process) releases the lock.
+    const lock = new DatabaseSync(join(dataDir, "codex-project-lock.sqlite"));
+    try {
+      const deadline = Date.now() + 5_000;
+      for (;;) {
+        try {
+          lock.exec("BEGIN IMMEDIATE");
+          break;
+        } catch (error: unknown) {
+          if (fields(error).errcode !== 5 || Date.now() >= deadline) throw error;
+          await delay(50);
+        }
+      }
+      const id = await this.findOrCreateProject(replacing);
+      const current = fields(await this.request("project/read", { projectId: id }));
+      const roots = fields(current.project).roots;
+      if (!Array.isArray(roots)) throw new Error("Codex App Server did not return project roots.");
+      if (!roots.some((root) => fields(root).path === this.cwd)) {
+        await this.request("project/update", { projectId: id, roots: [...roots, { path: this.cwd }] });
+      }
+      return id;
+    } finally {
+      lock.close();
     }
   }
 
-  private reviewBuddyProject(): Promise<string | undefined> {
-    return (this.projectId ??= this.registerProject().catch((error: unknown) => {
-      log.warn("agent", `could not register ReviewBuddy-agents: ${errorText(error)}`);
-      return undefined;
-    }));
+  private async findOrCreateProject(replacing?: string): Promise<string> {
+    const key = `com.kimballa.reviewbuddy.agents:${this.packagedRuntime}`;
+    if (!replacing) {
+      try {
+        return await this.createProject(key);
+      } catch (error: unknown) {
+        // Codex retains the original idempotency key after deleting its project.
+        if (!(error instanceof AppServerError) || !error.message.includes(`deleted project: ${key}`))
+          throw error;
+      }
+    }
+    let cursor: string | undefined;
+    do {
+      const page = fields(await this.request("project/list", { cursor }));
+      if (!Array.isArray(page.data)) throw new Error("Codex App Server did not return a project list.");
+      for (const item of page.data) {
+        const project = fields(item);
+        if (fields(project.metadata).reviewBuddy === key && typeof project.id === "string") return project.id;
+      }
+      cursor = typeof page.nextCursor === "string" ? page.nextCursor : undefined;
+    } while (cursor);
+    return this.createProject(`${key}:${replacing ?? randomUUID()}`, key);
   }
 
-  private async registerProject(): Promise<string> {
+  private async createProject(idempotencyKey: string, owner?: string): Promise<string> {
     const created = fields(
       await this.request("project/create", {
         name: "ReviewBuddy-agents",
-        // Use the same identity from the checkout and the packaged app.
-        idempotencyKey: `com.kimballa.reviewbuddy.agents:${this.packagedRuntime}`,
+        idempotencyKey,
+        metadata: owner ? { reviewBuddy: owner } : undefined,
         roots: [{ path: this.packagedRuntime }],
       }),
     );
     const id = fields(created.project).id;
     if (typeof id !== "string") throw new Error("Codex App Server did not return a project ID.");
-    const current = fields(await this.request("project/read", { projectId: id }));
-    const roots = fields(current.project).roots;
-    if (!Array.isArray(roots)) throw new Error("Codex App Server did not return project roots.");
-    if (!roots.some((root) => fields(root).path === this.cwd)) {
-      await this.request("project/update", { projectId: id, roots: [...roots, { path: this.cwd }] });
-    }
     return id;
   }
 

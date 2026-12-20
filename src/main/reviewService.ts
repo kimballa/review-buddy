@@ -97,6 +97,7 @@ export class ReviewService {
   private savingSettings = false;
   private readonly queue: TurnQueue;
   private readonly runningReviewers = new Map<string, Set<string>>();
+  private readonly reviewerCatchUps = new Set<number>();
   private readonly now: () => Date;
   private pollTimer: ReturnType<typeof setInterval> | undefined;
   private polling: boolean = false;
@@ -938,6 +939,14 @@ export class ReviewService {
     return { body: snap.body, threads: snap.reviewerThreadDetails, headSha: snap.headSha };
   }
 
+  private async wholePrDiff(pr: TrackedPr, headSha: string): Promise<string> {
+    const patch = await this.deps.github.fetchDiff(refOf(pr));
+    if ((await this.prDetails(pr)).headSha !== headSha) {
+      throw new Error("The PR changed while ReviewBuddy fetched the patch. Retry the review.");
+    }
+    return patch;
+  }
+
   private async promptContext(pr: TrackedPr): Promise<PromptContext> {
     const reviewer = (await this.reviewerLogin()) || "the reviewer";
     const repo = this.config.repositories[pr.repo.toLowerCase()];
@@ -959,6 +968,7 @@ export class ReviewService {
    * @param job Turn to run.
    */
   private async runTurn(key: string, job: TurnJob): Promise<void> {
+    const reviewerCatchUpAttempted = job.kind === "reviewers" && this.reviewerCatchUps.delete(job.requestId);
     const pr: TrackedPr | undefined = this.deps.store.getPr(key);
     if (!pr) return;
     try {
@@ -971,7 +981,16 @@ export class ReviewService {
         const reviewers = this.reviewersForRequest(pr, request);
         if (!reviewers) throw new Error("The reviewers on this card are no longer configured for this PR.");
         const details = await this.prDetails(pr);
-        const patch = await this.deps.github.fetchDiff(refOf(pr));
+        if (pr.lastReviewedSha && pr.lastReviewedSha !== details.headSha) {
+          if (reviewerCatchUpAttempted) {
+            throw new Error("The main review has not caught up to the current PR revision.");
+          }
+          this.reviewerCatchUps.add(request.id);
+          this.queue.requestFollowUp(key, `Unreviewed commits since ${short(pr.lastReviewedSha)}`);
+          this.queue.requestReviewers(key, request.id);
+          return;
+        }
+        const patch = await this.wholePrDiff(pr, details.headSha);
         const diff = createHash("sha256")
           .update(details.headSha + "\0" + patch)
           .digest("hex");
@@ -1004,22 +1023,22 @@ export class ReviewService {
       let firstLook: { details: PrDetails; patch: string } | undefined;
       let reviewedSha: string | undefined;
       if (job.kind === "firstLook") {
-        const details: PrDetails = await this.prDetails(pr);
-        const patch = await this.deps.github.fetchDiff(refOf(pr));
+        const details = await this.prDetails(pr);
+        const patch = await this.wholePrDiff(pr, details.headSha);
         firstLook = { details, patch };
         prompt = firstLookPrompt(context, patch, details, template);
-        reviewedSha = pr.headSha;
+        reviewedSha = details.headSha;
         this.handOff(key, "first look", template);
       } else if (job.kind === "followUp") {
         const from: string = pr.lastReviewedSha;
-        const to: string = pr.headSha;
-        const details: PrDetails = await this.prDetails(pr);
+        const details = await this.prDetails(pr);
+        const to = details.headSha;
         let patch: string = "";
         let patchNote: string = "";
         let handOffText: string = "follow-up on new activity";
         if (!from) {
           // No reviewed commit yet (first look failed): the follow-up covers the whole PR.
-          patch = await this.deps.github.fetchDiff(refOf(pr));
+          patch = await this.wholePrDiff(pr, to);
           handOffText = "follow-up covering the whole PR";
         } else if (from !== to) {
           const check: IncrementCheck = await this.deps.github.checkIncrement(refOf(pr), from, to);
@@ -1028,7 +1047,7 @@ export class ReviewService {
             handOffText = `follow-up for ${short(from)}..${short(to)}`;
           } else {
             // A compare patch across a merge or rebase would show base-branch changes as PR changes.
-            patch = await this.deps.github.fetchDiff(refOf(pr));
+            patch = await this.wholePrDiff(pr, to);
             patchNote = `Base branch moved or history changed since the last review (${check.reason}); the patch shown is the whole PR, not an increment.`;
             handOffText = `follow-up with the whole PR (${check.reason})`;
           }

@@ -38,8 +38,8 @@ interface PrQueueState {
  *
  * While a turn runs, new user messages queue and new GitHub activity is recorded as pending. When
  * the turn ends, queued messages run first as a single chat turn, then any pending activity runs
- * as a single follow-up turn covering everything since the last reviewed commit. A pending first
- * look always runs before either.
+ * as a single follow-up turn covering everything since the last reviewed commit. Additional
+ * reviewers run after the follow-up. A pending first look always runs first.
  */
 export class TurnQueue {
   private readonly run: TurnRunner;
@@ -192,14 +192,14 @@ export class TurnQueue {
     if (state.messages.length > 0) {
       return { kind: "chat", messages: state.messages.splice(0).map((message) => message.body) };
     }
+    if (state.followUpPending) {
+      state.followUpPending = false;
+      return { kind: "followUp", activity: state.activity.splice(0) };
+    }
     const requestId = state.reviewerRequests.values().next().value;
     if (requestId !== undefined) {
       state.reviewerRequests.delete(requestId);
       return { kind: "reviewers", requestId };
-    }
-    if (state.followUpPending) {
-      state.followUpPending = false;
-      return { kind: "followUp", activity: state.activity.splice(0) };
     }
     return undefined;
   }

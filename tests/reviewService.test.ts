@@ -363,57 +363,79 @@ describe("ReviewService", () => {
     store.close();
   });
 
-  it.each([false, true])("retries specialists on the current diff (PR pushed: %s)", async (pushed) => {
-    const store = await Store.open(":memory:");
-    const service = makeService(store);
-    const key = "o/r#7";
-    await service.addPr(key);
-    await service.turns.whenIdle(key);
-    service.saveReviewers(
-      ["Docs", "API"].map((name) => ({
-        repo: "",
-        name,
-        trigger: "as needed",
-        instruction: name + " instructions",
-      })),
-    );
-    const request = store.addMessage(
-      key,
-      "agent",
-      "```reviewbuddy-additional-reviewers\n" + '{"reviewers":["Docs","API"]}' + "\n```",
-      { reviewerRequest: "pending" },
-    );
-    const run = agent.runTurn.bind(agent);
-    let failed = false;
-    agent.runTurn = async (conversation, prompt) => {
-      if (prompt.includes("API instructions") && !failed) {
-        failed = true;
-        throw new Error("Temporary reviewer failure");
+  it.each(["unchanged", "pushed", "failed follow-up"])(
+    "retries specialists against a %s PR",
+    async (state) => {
+      const pushed = state !== "unchanged";
+      const store = await Store.open(":memory:");
+      const service = makeService(store);
+      const key = "o/r#7";
+      await service.addPr(key);
+      await service.turns.whenIdle(key);
+      service.saveReviewers(
+        ["Docs", "API"].map((name) => ({
+          repo: "",
+          name,
+          trigger: "as needed",
+          instruction: name + " instructions",
+        })),
+      );
+      const request = store.addMessage(
+        key,
+        "agent",
+        "```reviewbuddy-additional-reviewers\n" + '{"reviewers":["Docs","API"]}' + "\n```",
+        { reviewerRequest: "pending" },
+      );
+      const run = agent.runTurn.bind(agent);
+      let failed = false;
+      agent.runTurn = async (conversation, prompt) => {
+        if (state === "failed follow-up" && prompt.includes("/follow-up")) {
+          throw new Error("Main follow-up failed");
+        }
+        if (prompt.includes("API instructions") && !failed) {
+          failed = true;
+          throw new Error("Temporary reviewer failure");
+        }
+        return run(conversation, prompt);
+      };
+      const status = () => service.messages(key).find(({ id }) => id === request.id)?.reviewerRequest;
+
+      expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
+      await service.turns.whenIdle(key);
+      expect(status()).toBe("retry");
+      if (pushed) {
+        pr.head = "bbbbbbb2";
+        patchText = "diff --git a/x b/x\n+replacement\n";
       }
-      return run(conversation, prompt);
-    };
-    const status = () => service.messages(key).find(({ id }) => id === request.id)?.reviewerRequest;
 
-    expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
-    await service.turns.whenIdle(key);
-    expect(status()).toBe("retry");
-    if (pushed) {
-      pr.head = "bbbbbbb2";
-      patchText = "diff --git a/x b/x\n+replacement\n";
-    }
-
-    expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
-    await service.turns.whenIdle(key);
-    const messages = service.messages(key);
-    expect(status()).toBe("completed");
-    expect(messages.flatMap(({ launch }) => launch ?? [])).toEqual(
-      pushed ? ["Docs", "API", "Docs", "API"] : ["Docs", "API", "API"],
-    );
-    expect(
-      messages.filter(({ reviewer, role }) => role === "agent" && reviewer).map(({ reviewer }) => reviewer),
-    ).toEqual(pushed ? ["Docs", "Docs", "API"] : ["Docs", "API"]);
-    store.close();
-  });
+      const promptsBeforeRetry = agent.prompts.length;
+      expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
+      await service.turns.whenIdle(key);
+      const messages = service.messages(key);
+      if (state === "failed follow-up") {
+        expect(status()).toBe("retry");
+        expect(messages.flatMap(({ launch }) => launch ?? [])).toEqual(["Docs", "API"]);
+        expect(store.getPr(key)?.lastReviewedSha).toBe("aaaaaaa1");
+        store.close();
+        return;
+      }
+      if (pushed) {
+        const [followUp, specialist] = agent.prompts.slice(promptsBeforeRetry);
+        expect(followUp).toContain("/follow-up");
+        expect(followUp).toContain("aaaaaaa1..bbbbbbb2");
+        expect(specialist).toContain("Docs instructions");
+        expect(store.getPr(key)?.lastReviewedSha).toBe("bbbbbbb2");
+      }
+      expect(status()).toBe("completed");
+      expect(messages.flatMap(({ launch }) => launch ?? [])).toEqual(
+        pushed ? ["Docs", "API", "Docs", "API"] : ["Docs", "API", "API"],
+      );
+      expect(
+        messages.filter(({ reviewer, role }) => role === "agent" && reviewer).map(({ reviewer }) => reviewer),
+      ).toEqual(pushed ? ["Docs", "Docs", "API"] : ["Docs", "API"]);
+      store.close();
+    },
+  );
 
   it("records native reviewer activity under a child thread without treating it as a parent reply", async () => {
     const path = join(dir, "state.sqlite");

@@ -11,8 +11,6 @@ const SHOW_DELAY_MS: number = 150;
 /** Fade-out time; matches the `tooltip-out` animation in app.css. */
 const FADE_MS: number = 100;
 
-let dismissActiveTooltip: (() => void) | undefined;
-
 function tooltipAnchor(target: EventTarget | null): Element | null {
   return target instanceof Element ? target.closest("[data-tooltip-anchor]") : null;
 }
@@ -82,23 +80,11 @@ export function Tooltip({ content, children }: TooltipProps): ReactElement {
   const showTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  const dismiss = useCallback((): void => {
+  const show = useCallback((anchor: HTMLElement): void => {
     clearTimeout(hideTimer.current);
-    setOpen(undefined);
+    clearTimeout(showTimer.current);
+    showTimer.current = setTimeout(() => setOpen({ anchor, leaving: false }), SHOW_DELAY_MS);
   }, []);
-
-  const show = useCallback(
-    (anchor: HTMLElement): void => {
-      clearTimeout(hideTimer.current);
-      clearTimeout(showTimer.current);
-      showTimer.current = setTimeout(() => {
-        if (dismissActiveTooltip !== dismiss) dismissActiveTooltip?.();
-        dismissActiveTooltip = dismiss;
-        setOpen({ anchor, leaving: false });
-      }, SHOW_DELAY_MS);
-    },
-    [dismiss],
-  );
 
   const hide = useCallback((): void => {
     clearTimeout(showTimer.current);
@@ -111,9 +97,8 @@ export function Tooltip({ content, children }: TooltipProps): ReactElement {
     () => () => {
       clearTimeout(showTimer.current);
       clearTimeout(hideTimer.current);
-      if (dismissActiveTooltip === dismiss) dismissActiveTooltip = undefined;
     },
-    [dismiss],
+    [],
   );
 
   useEffect(() => {
@@ -139,13 +124,14 @@ export function Tooltip({ content, children }: TooltipProps): ReactElement {
           props.onMouseOver?.(event);
           // A nested tooltip owns its part of the card. Only transitions between anchors matter.
           const anchor = tooltipAnchor(event.target);
-          if (anchor === tooltipAnchor(event.relatedTarget)) return;
+          if (anchor === tooltipAnchor(event.relatedTarget) || event.currentTarget.matches(":focus-visible"))
+            return;
           if (anchor === event.currentTarget) show(event.currentTarget);
           else hide();
         },
         onMouseLeave: (event: MouseEvent<HTMLElement>) => {
           props.onMouseLeave?.(event);
-          hide();
+          if (!event.currentTarget.matches(":focus-visible")) hide();
         },
         onFocus: (event: FocusEvent<HTMLElement>) => {
           props.onFocus?.(event);
