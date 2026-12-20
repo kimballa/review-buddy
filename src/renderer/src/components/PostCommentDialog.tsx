@@ -2,7 +2,7 @@
 
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactElement } from "react";
-import type { SaveResult } from "../../../shared/types";
+import type { CommentLocation, SaveResult } from "../../../shared/types";
 
 /** Props for the post-comment dialog. */
 export interface PostCommentDialogProps {
@@ -10,6 +10,8 @@ export interface PostCommentDialogProps {
   prKey: string;
   /** Initial comment markdown, which the user may edit freely. */
   initialBody: string;
+  /** Diff location for an inline review comment. */
+  location?: CommentLocation;
   /** Whether the PR is currently in view. Hidden editors keep their unsent drafts. */
   visible: boolean;
   /** Closes the dialog, whether the comment was posted or the user cancelled. */
@@ -26,6 +28,7 @@ export interface PostCommentDialogProps {
 export function PostCommentDialog({
   prKey,
   initialBody,
+  location,
   visible,
   onClose,
 }: PostCommentDialogProps): ReactElement {
@@ -44,7 +47,7 @@ export function PostCommentDialog({
     if (busy || !body.trim()) return;
     setBusy(true);
     setError("");
-    const result: SaveResult = await window.reviewBuddy.postComment(prKey, body);
+    const result: SaveResult = await window.reviewBuddy.postComment(prKey, body, location);
     setBusy(false);
     if (result.ok) onClose();
     else setError(result.error);
@@ -60,7 +63,15 @@ export function PostCommentDialog({
         onSubmit={(event) => void submit(event)}
         onKeyDown={(event) => event.key === "Escape" && !busy && onClose()}
       >
-        <h2 id={titleId}>Post a comment on the PR</h2>
+        <h2 id={titleId}>{location ? "Post an inline comment" : "Post a comment on the PR"}</h2>
+        {location && (
+          <p>
+            <code>
+              {location.file}:{location.line}
+              {location.endLine && location.endLine > location.line ? "-" + location.endLine : ""}
+            </code>
+          </p>
+        )}
         <p>This is posted to GitHub under your account. Edit it first if you like.</p>
         <textarea
           ref={textareaRef}

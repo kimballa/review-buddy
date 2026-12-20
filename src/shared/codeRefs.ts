@@ -99,7 +99,8 @@ export function hunkRanges(patch: string): LineRange[] {
   return ranges;
 }
 
-function findFile(path: string, files: PrFile[]): PrFile | undefined {
+/** Finds a changed file by exact path or unique path suffix. */
+export function findFile(path: string, files: PrFile[]): PrFile | undefined {
   const wanted: string = path.replace(/^\.?\//, "");
   const exact: PrFile | undefined = files.find((file: PrFile) => file.path === wanted);
   if (exact) return exact;

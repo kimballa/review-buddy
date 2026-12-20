@@ -255,6 +255,15 @@ export interface Issue extends IssueFields {
   source: string;
   status: "open" | "resolved";
 }
+
+/** Line or inclusive range on the head side of a PR diff. */
+export interface CommentLocation {
+  file: string;
+  line: number;
+  endLine?: number;
+  headSha: string;
+}
+
 export interface ToolPermission {
   id: number;
   key: string;

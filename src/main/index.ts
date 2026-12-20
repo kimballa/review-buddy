@@ -11,6 +11,7 @@ import { isGithubHttpsUrl } from "../shared/prInput";
 import { SANDBOX_LABELS } from "../shared/settings";
 import { toSectionId } from "../shared/sections";
 import { toThemePreference } from "../shared/theme";
+import type { CommentLocation } from "../shared/types";
 import {
   DEFAULT_WINDOW_HEIGHT,
   DEFAULT_WINDOW_WIDTH,
@@ -56,6 +57,26 @@ const loginPathReady: Promise<void> = applyLoginShellPath().catch((error: unknow
 });
 
 let mainWindow: BrowserWindow | undefined;
+
+function isCommentLocation(value: unknown): value is CommentLocation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { file, line, endLine, headSha } = value as Record<string, unknown>;
+  return (
+    typeof file === "string" &&
+    file.trim().length > 0 &&
+    file.length <= 1024 &&
+    !/^[/\\]|[\r\n]/.test(file) &&
+    !file.includes("\0") &&
+    !file.split("/").includes("..") &&
+    typeof line === "number" &&
+    Number.isSafeInteger(line) &&
+    line > 0 &&
+    (endLine === undefined ||
+      (typeof endLine === "number" && Number.isSafeInteger(endLine) && endLine >= line)) &&
+    typeof headSha === "string" &&
+    /^[a-z0-9]{0,64}$/i.test(headSha)
+  );
+}
 
 function broadcast(prKey?: string): void {
   const event: ChangeEvent = prKey ? { prKey } : {};
@@ -288,9 +309,11 @@ function registerIpc(service: ReviewService): void {
       ? service.startReviewers(key, id)
       : { ok: false, error: "Invalid reviewer request." },
   );
-  ipcMain.handle(IPC.postComment, (_event, key: unknown, body: unknown) =>
-    typeof key === "string" && typeof body === "string"
-      ? service.postComment(key, body)
+  ipcMain.handle(IPC.postComment, (_event, key: unknown, body: unknown, location: unknown) =>
+    typeof key === "string" &&
+    typeof body === "string" &&
+    (location === undefined || isCommentLocation(location))
+      ? service.postComment(key, body, location)
       : { ok: false, error: "Invalid comment request." },
   );
   ipcMain.handle(IPC.setTheme, (_event, theme: unknown) => {

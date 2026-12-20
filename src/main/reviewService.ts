@@ -23,6 +23,7 @@ import type {
   AgentActivity,
   AppSnapshot,
   CiResult,
+  CommentLocation,
   ConfigProposal,
   ConversationMessage,
   PrRef,
@@ -807,9 +808,10 @@ export class ReviewService {
    *
    * @param key PR key.
    * @param text Markdown comment; surrounding whitespace is trimmed.
+   * @param location Diff location captured when the user opened an inline comment.
    * @returns A user-facing error when the comment was not posted.
    */
-  async postComment(key: string, text: string): Promise<SaveResult> {
+  async postComment(key: string, text: string, location?: CommentLocation): Promise<SaveResult> {
     const pr: TrackedPr | undefined = this.deps.store.getPr(key);
     const body: string = text.trim();
     if (!pr) return { ok: false, error: "That PR is no longer tracked." };
@@ -817,8 +819,11 @@ export class ReviewService {
     if (body.length > MAX_COMMENT_CHARS) {
       return { ok: false, error: `GitHub comments are limited to ${MAX_COMMENT_CHARS} characters.` };
     }
+    if (location && !location.headSha) {
+      return { ok: false, error: "Sync the PR and reopen the inline comment to get its head commit." };
+    }
     try {
-      await this.deps.github.postComment(refOf(pr), body);
+      await this.deps.github.postComment(refOf(pr), body, location);
     } catch (error: unknown) {
       log.warn("gh", `${key} comment not posted: ${error instanceof Error ? error.message : String(error)}`);
       await this.noteGhFailure(error, true);

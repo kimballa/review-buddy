@@ -57,6 +57,7 @@ let agent: RecordingAgent;
 let previousHeadChecks: FakePrState["checks"] | null;
 /** When true, gh behaves as if signed out. */
 let signedOut: boolean;
+let rejectInlineComment: boolean;
 
 function graphql(args: string[]): string {
   const previous: object | null | undefined = args.includes("hasPrevious=true")
@@ -128,6 +129,9 @@ async function stubGh(args: string[]): Promise<string> {
     return JSON.stringify({ pull_requests: [{ number: 7 }, { number: 8 }, { number: 9 }] });
   }
   if (args[0] === "api" && args[1] === "user") return "reviewer\n";
+  if (rejectInlineComment && args[1] === "repos/o/r/pulls/7/comments") {
+    throw new Error("gh api failed: HTTP 422: Line is outside the diff.");
+  }
   if (args[0] === "api" && args.includes("--jq")) return JSON.stringify(compareResult);
   return patchText;
 }
@@ -153,6 +157,7 @@ beforeEach(() => {
   new ConfigFile(join(dir, "config.toml")).save({ ...defaultConfig(), defaultRepo: "o/r" });
   previousHeadChecks = null;
   signedOut = false;
+  rejectInlineComment = false;
   pr = {
     state: "OPEN",
     head: "aaaaaaa1",
@@ -1301,6 +1306,56 @@ describe("ReviewService", () => {
     const failed = await service.postComment("o/r#7", "Again");
     expect(failed.ok).toBe(false);
     expect(failed.ok ? "" : failed.error).toContain("gh auth login");
+    store.close();
+  });
+
+  it("posts review comments on the selected line or range without falling back to a PR comment", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    await service.addPr("7");
+    await service.turns.whenIdle("o/r#7");
+    const location = { file: "orders/service.py", line: 12, headSha: pr.head };
+    expect(await service.postComment("o/r#7", "Check this branch.", location)).toEqual({ ok: true });
+    expect(await service.postComment("o/r#7", "Check these branches.", { ...location, endLine: 15 })).toEqual(
+      {
+        ok: true,
+      },
+    );
+
+    rejectInlineComment = true;
+    expect(await service.postComment("o/r#7", "Outside the diff.", { ...location, line: 42 })).toEqual({
+      ok: false,
+      error: "gh api failed: HTTP 422: Line is outside the diff.",
+    });
+
+    const [single, range] = calls.filter((args) => args[1] === "repos/o/r/pulls/7/comments");
+    const endpoint = ["api", "repos/o/r/pulls/7/comments", "--method=POST"];
+    const file = ["-f", `commit_id=${pr.head}`, "-f", "path=orders/service.py"];
+    expect(single).toEqual([
+      ...endpoint,
+      "-f",
+      "body=Check this branch.",
+      ...file,
+      "-F",
+      "line=12",
+      "-f",
+      "side=RIGHT",
+    ]);
+    expect(range).toEqual([
+      ...endpoint,
+      "-f",
+      "body=Check these branches.",
+      ...file,
+      "-F",
+      "line=15",
+      "-f",
+      "side=RIGHT",
+      "-F",
+      "start_line=12",
+      "-f",
+      "start_side=RIGHT",
+    ]);
+    expect(calls.some((args) => args[0] === "pr" && args[1] === "comment")).toBe(false);
     store.close();
   });
 

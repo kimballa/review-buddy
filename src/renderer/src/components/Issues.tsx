@@ -1,7 +1,7 @@
 import { useState, useLayoutEffect, useMemo, useRef } from "react";
 import type { FormEvent, ReactElement } from "react";
-import type { Issue } from "../../../shared/types";
-import { resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
+import type { CommentLocation, Issue } from "../../../shared/types";
+import { findFile, resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
 import { issuesMarkdown } from "../issueMarkdown";
 import { CopyButton } from "./CopyButton";
 import { Markdown } from "./Markdown";
@@ -88,12 +88,13 @@ function NewIssue({ prKey, close }: { prKey: string; close: () => void }): React
 
 interface Props {
   prKey: string;
+  headSha: string;
   issues: Issue[];
   fileIndex: PrFileIndex | null;
   discuss: (issue: Issue) => void;
-  post: (body: string) => void;
+  post: (body: string, location?: CommentLocation) => void;
 }
-export function Issues({ prKey, issues, fileIndex, discuss, post }: Props): ReactElement {
+export function Issues({ prKey, headSha, issues, fileIndex, discuss, post }: Props): ReactElement {
   const [showResolved, setShowResolved] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
@@ -168,7 +169,17 @@ export function Issues({ prKey, issues, fileIndex, discuss, post }: Props): Reac
                 </svg>
                 Discuss
               </button>
-              <button className="btn" onClick={() => post(comment)}>
+              <button
+                className="btn"
+                onClick={() => {
+                  if (file && line) {
+                    const path = findFile(file, fileIndex?.files ?? [])?.path ?? file.replace(/^\.\//, "");
+                    post(body, { file: path, line, endLine, headSha });
+                  } else {
+                    post(comment);
+                  }
+                }}
+              >
                 <span className="github-icon" aria-hidden="true" />
                 Post comment
               </button>

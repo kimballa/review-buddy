@@ -6,6 +6,7 @@ import type {
   Reviewer,
   AddPrResult,
   AppSnapshot,
+  CommentLocation,
   ConversationMessage,
   SaveResult,
   SectionId,
@@ -84,7 +85,7 @@ export interface ReviewBuddyApi {
   /** Approves an additional reviewer request in this PR conversation. */
   startReviewers(key: string, requestId: number): Promise<SaveResult>;
   /** Posts a comment on the PR as the signed-in `gh` user; resolves with an error when it was not posted. */
-  postComment(key: string, body: string): Promise<SaveResult>;
+  postComment(key: string, body: string, location?: CommentLocation): Promise<SaveResult>;
   /** Persists the theme preference to the config file; fails while the file is invalid. */
   setTheme(theme: ThemePreference): Promise<SaveResult>;
   /** Persists whether the review queue shows the Done section. */

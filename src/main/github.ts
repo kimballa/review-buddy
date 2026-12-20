@@ -7,7 +7,7 @@ import type { CheckContext, CiRollup } from "../shared/ciStatus";
 import { classifyGhError, ghErrorDetail } from "../shared/ghAuth";
 import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
 import { elapsed, log } from "./log";
-import type { PrRef, PrState } from "../shared/types";
+import type { CommentLocation, PrRef, PrState } from "../shared/types";
 
 /** Longest PR description, in characters, kept from GitHub. */
 export const MAX_BODY_CHARS: number = 8_000;
@@ -145,13 +145,14 @@ export interface GitHubClient {
    */
   checkIncrement(ref: PrRef, baseSha: string, headSha: string): Promise<IncrementCheck>;
   /**
-   * Posts a top-level comment on the PR as the signed-in user. Only ever called for text the user
+   * Posts a comment on the PR as the signed-in user. Only ever called for text the user
    * has reviewed and confirmed.
    *
    * @param ref PR reference.
    * @param body Markdown comment text.
+   * @param location Diff location for an inline review comment.
    */
-  postComment(ref: PrRef, body: string): Promise<void>;
+  postComment(ref: PrRef, body: string, location?: CommentLocation): Promise<void>;
   /** Returns the login `gh` is authenticated as. */
   viewerLogin(): Promise<string>;
   /** Checks whether `gh` is installed and signed in (`gh auth status`); never rejects. */
@@ -529,9 +530,32 @@ export class GhCliClient implements GitHubClient {
   }
 
   /** @inheritdoc */
-  async postComment(ref: PrRef, body: string): Promise<void> {
-    // `--body=<text>` keeps the body one argument even when it starts with "-", and out of the log summary.
-    await this.run(["pr", "comment", String(ref.number), "--repo", ref.repo, `--body=${body}`]);
+  async postComment(ref: PrRef, body: string, location?: CommentLocation): Promise<void> {
+    if (!location) {
+      // `--body=<text>` keeps the body one argument even when it starts with "-", and out of the log summary.
+      await this.run(["pr", "comment", String(ref.number), "--repo", ref.repo, `--body=${body}`]);
+      return;
+    }
+    const { file, line, endLine, headSha } = location;
+    const args = [
+      "api",
+      `repos/${ref.repo}/pulls/${ref.number}/comments`,
+      "--method=POST",
+      "-f",
+      `body=${body}`,
+      "-f",
+      `commit_id=${headSha}`,
+      "-f",
+      `path=${file}`,
+      "-F",
+      `line=${endLine ?? line}`,
+      "-f",
+      "side=RIGHT",
+    ];
+    if (endLine !== undefined && endLine > line) {
+      args.push("-F", `start_line=${line}`, "-f", "start_side=RIGHT");
+    }
+    await this.run(args);
   }
 
   /**
