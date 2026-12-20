@@ -278,6 +278,8 @@ export interface ToolPermission {
   id: number;
   key: string;
   conversationId: string;
+  /** Whether the approval card has yet to come into view. */
+  needsAttention: boolean;
   scope?: "turn";
   readPaths?: string[];
   tool: string;

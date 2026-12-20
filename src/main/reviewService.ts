@@ -287,6 +287,13 @@ export class ReviewService {
     }
   }
 
+  viewToolPermission(id: number): void {
+    const pending = this.permissions.get(id);
+    if (!pending?.request.needsAttention) return;
+    pending.request = { ...pending.request, needsAttention: false };
+    this.deps.onChange();
+  }
+
   decideTool(id: number, allow: boolean): void {
     this.permissions.get(id)?.decide(allow);
   }
@@ -306,7 +313,16 @@ export class ReviewService {
     const allowed = await new Promise<boolean>((resolve) => {
       const cancel = () => this.decideTool(id, false);
       this.permissions.set(id, {
-        request: { id, key, conversationId, tool, detail, readPaths, scope: readPaths ? "turn" : undefined },
+        request: {
+          id,
+          key,
+          conversationId,
+          needsAttention: true,
+          tool,
+          detail,
+          readPaths,
+          scope: readPaths ? "turn" : undefined,
+        },
         decide: (allow) => {
           signal.removeEventListener("abort", cancel);
           this.permissions.delete(id);

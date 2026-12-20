@@ -96,7 +96,7 @@ export function App(): ReactElement {
   const [snapshot, setSnapshot] = useState<AppSnapshot | undefined>(undefined);
   const [autoApprove, setOptimisticAutoApprove] = useOptimistic(snapshot?.autoApprove ?? false);
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
-  const [approvalChat, setApprovalChat] = useState<{ key: string; conversationId: string }>();
+  const [approvalChat, setApprovalChat] = useState<Pick<ToolPermission, "key" | "conversationId" | "id">>();
   const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [], issues: [] });
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
   const [repoFilter, setRepoFilter] = useState<string>("all");
@@ -204,7 +204,9 @@ export function App(): ReactElement {
   );
   if (!snapshot) return <div className="app">{approvalAnnouncements}</div>;
   const approvalPrs = new Map<string, ToolPermission[]>();
+  const unseenApprovalPrs = new Set<string>();
   for (const request of snapshot.permissions) {
+    if (request.needsAttention) unseenApprovalPrs.add(request.key);
     const requests = approvalPrs.get(request.key);
     if (requests) requests.push(request);
     else approvalPrs.set(request.key, [request]);
@@ -217,8 +219,11 @@ export function App(): ReactElement {
   const agentName: string = "ReviewBuddy";
   const listWidth: number = clampListWidth(pendingListWidth ?? snapshot.config.listWidth, windowWidth);
 
-  function selectPr(key: string): void {
-    setApprovalChat(undefined);
+  function selectPr(key: string, includeViewed = false): void {
+    const requests = approvalPrs.get(key);
+    const request =
+      requests?.find(({ needsAttention }) => needsAttention) ?? (includeViewed ? requests?.[0] : undefined);
+    setApprovalChat(request && { key, id: request.id, conversationId: request.conversationId });
     setSelectedKey(key);
   }
 
@@ -310,8 +315,7 @@ export function App(): ReactElement {
                   type="button"
                   onClick={(event) => {
                     event.currentTarget.parentElement?.hidePopover();
-                    setApprovalChat({ key, conversationId: requests[0].conversationId });
-                    setSelectedKey(key);
+                    selectPr(key, true);
                   }}
                 >
                   {key} · {requests.length} pending
@@ -408,7 +412,7 @@ export function App(): ReactElement {
           sectionSizes={sectionSizes}
           selectedKey={effectiveKey}
           activity={snapshot.activity}
-          needsApproval={new Set(approvalPrs.keys())}
+          needsApproval={unseenApprovalPrs}
           showDone={showDone}
           onSelect={selectPr}
           onMove={(key, section, index) => void window.reviewBuddy.movePr(key, section, index)}

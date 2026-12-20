@@ -48,7 +48,7 @@ export interface ConversationPaneProps {
   /** Agent activity for the PR, if any. */
   activity: AgentActivity | undefined;
   permissions: ToolPermission[];
-  approvalChat?: { conversationId: string };
+  approvalChat?: Pick<ToolPermission, "id" | "conversationId">;
   /** Agent display name. */
   agentName: string;
   /** When true, new messages appear without animating in. */
@@ -252,6 +252,9 @@ export function ConversationPane({
   const visibleTabs = [...new Set([...tabs, ...needsApproval])].filter((id) => reviewers.has(id));
   const reviewerId = reviewers.has(choice) ? choice : "";
   const chatPermissions = permissions.filter(({ conversationId }) => conversationId === reviewerId);
+  const revealApproval = !showIssues && chatPermissions.some(({ id }) => id === approvalChat?.id);
+  const approvalRef = useRef<HTMLElement>(null);
+  const revealedApproval = useRef<typeof approvalChat>(undefined);
   const reviewer = reviewers.get(reviewerId) ?? "";
   const messages = allMessages?.filter(
     (message) =>
@@ -294,6 +297,12 @@ export function ConversationPane({
   // Messages whose enter animation has finished; their slots drop the clipping it needs.
   const [settled, setSettled] = useState<ReadonlySet<number>>(new Set());
   const animatingAppend: boolean = lastId > appendedAfter;
+
+  useLayoutEffect(() => {
+    if (!revealApproval || !approvalRef.current || revealedApproval.current === approvalChat) return;
+    approvalRef.current.scrollIntoView({ block: "start" });
+    revealedApproval.current = approvalChat;
+  }, [approvalChat, revealApproval]);
 
   useLayoutEffect(() => {
     const thread: HTMLDivElement | null = threadRef.current;
@@ -599,7 +608,11 @@ export function ConversationPane({
             {chatPermissions.length > 0 && (
               <div className="chat-permissions" aria-label="Pending agent approvals">
                 {chatPermissions.map((request) => (
-                  <PermissionCard key={request.id} request={request} />
+                  <PermissionCard
+                    key={request.id}
+                    request={request}
+                    ref={request.id === approvalChat?.id ? approvalRef : undefined}
+                  />
                 ))}
               </div>
             )}

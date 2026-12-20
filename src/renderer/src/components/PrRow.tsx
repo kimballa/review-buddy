@@ -49,7 +49,7 @@ export function PrRow(props: PrRowProps): ReactElement {
   const label = `${pr.repo.split("/")[1]}#${pr.number}`;
   const classes: string[] = ["row"];
   if (props.selected) classes.push("selected");
-  if (props.needsApproval && !props.selected) classes.push("needs-approval");
+  if (props.needsApproval) classes.push("needs-approval");
   if (props.dragging) classes.push("dragging");
   const agentLabel: string | undefined = activity?.running
     ? "agent…"

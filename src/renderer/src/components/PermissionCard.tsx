@@ -1,5 +1,5 @@
-import { useId } from "react";
-import type { ReactElement } from "react";
+import { useEffect, useId, useRef } from "react";
+import type { ReactElement, Ref } from "react";
 import type { ToolPermission } from "../../../shared/types";
 
 // Keep the display unambiguous even when the native filename is legal but visually deceptive.
@@ -9,12 +9,47 @@ function displayPath(path: string): string {
   );
 }
 
-export function PermissionCard({ request }: { request: ToolPermission }): ReactElement {
+export function PermissionCard({
+  request,
+  ref,
+}: {
+  request: ToolPermission;
+  ref?: Ref<HTMLElement>;
+}): ReactElement {
   const heading = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const { id, needsAttention } = request;
+
+  useEffect(() => {
+    const element = headingRef.current;
+    if (!needsAttention || !element) return;
+    // The heading can come fully into view even when the card is taller than the approval list.
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.intersectionRatio !== 1 || document.visibilityState !== "visible") return;
+        observer.disconnect();
+        void window.reviewBuddy.viewToolPermission(id);
+      },
+      { threshold: 1 },
+    );
+    const observe = (): void => {
+      observer.disconnect();
+      if (document.visibilityState === "visible") observer.observe(element);
+    };
+    observe();
+    document.addEventListener("visibilitychange", observe);
+    return () => {
+      document.removeEventListener("visibilitychange", observe);
+      observer.disconnect();
+    };
+  }, [id, needsAttention]);
+
   const decide = (allow: boolean): void => void window.reviewBuddy.decideTool(request.id, allow);
   return (
-    <section className="permission" aria-labelledby={heading}>
-      <h2 id={heading}>Allow {request.tool}?</h2>
+    <section className="permission" aria-labelledby={heading} ref={ref}>
+      <h2 id={heading} ref={headingRef}>
+        Allow {request.tool}?
+      </h2>
       {request.readPaths ? (
         <>
           <h3>

@@ -29,6 +29,7 @@ export const IPC = {
   getIssues: "rb:getIssues",
   saveIssue: "rb:saveIssue",
   setAutoApprove: "rb:setAutoApprove",
+  viewToolPermission: "rb:viewToolPermission",
   decideTool: "rb:decideTool",
   getMessages: "rb:getMessages",
   getPrFiles: "rb:getPrFiles",
@@ -80,6 +81,7 @@ export interface ReviewBuddyApi {
     expectedLocation?: IssueLocation,
   ): Promise<SaveResult>;
   setAutoApprove(enabled: boolean): Promise<SaveResult>;
+  viewToolPermission(id: number): Promise<void>;
   decideTool(id: number, allow: boolean): Promise<void>;
   getMessages(key: string): Promise<ConversationMessage[]>;
   /** Returns the PR's changed files for linking code references, or null when unavailable. */
