@@ -5,6 +5,8 @@ import { findFile, resolveCodeRef, type PrFileIndex } from "../../../shared/code
 import { issuesMarkdown } from "../issueMarkdown";
 import { CopyButton } from "./CopyButton";
 import { Markdown } from "./Markdown";
+import { DiscussIcon } from "./icons/DiscussIcon";
+import { GitHubIcon } from "./icons/GitHubIcon";
 
 function useModal() {
   const ref = useRef<HTMLDialogElement>(null);
@@ -300,13 +302,11 @@ export function Issues({ prKey, repo, headSha, issues, fileIndex, discuss, post 
                 {label}
               </button>
               <button className="btn" onClick={() => discuss(issue)}>
-                <svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true">
-                  <path d="M2 3h16v11H9l-5 4v-4H2Z" fill="none" stroke="currentColor" strokeWidth="1.6" />
-                </svg>
+                <DiscussIcon />
                 Discuss
               </button>
               <button className="btn" disabled={preparing} onClick={() => void postIssue(issue, comment)}>
-                <span className="github-icon" aria-hidden="true" />
+                <GitHubIcon />
                 Post comment
               </button>
               {file && line && headSha && (
