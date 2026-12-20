@@ -4,13 +4,14 @@ import { Fragment, useState } from "react";
 import type { DragEvent, ReactElement } from "react";
 import { dropIndex } from "../../../shared/sections";
 import { SECTION_IDS, SECTION_TITLES } from "../../../shared/types";
-import type { AgentActivity, SectionId, TrackedPr } from "../../../shared/types";
+import type { AgentActivity, Chat, SectionId, TrackedPr } from "../../../shared/types";
 import { PrRow } from "./PrRow";
 
 /** Props for the queue list. */
 export interface PrListProps {
   /** PRs that pass the current filters, sorted by section then position. */
   prs: TrackedPr[];
+  chats: Chat[];
   /** Number of PRs in each section before filtering, for drop-at-end positions. */
   sectionSizes: Record<SectionId, number>;
   /** Selected PR key. */
@@ -86,6 +87,25 @@ export function PrList(props: PrListProps): ReactElement {
   const sections: SectionId[] = SECTION_IDS.filter((section) => section !== "done" || props.showDone);
   return (
     <nav className="queue" aria-label="Review queue">
+      <div className="chats">
+        <button
+          className="btn"
+          onClick={() => void window.reviewBuddy.newChat().then((key) => props.onSelect(key))}
+        >
+          + New conversation
+        </button>
+        {props.chats.map(({ key, title }) => (
+          <button
+            className="chat-row"
+            key={key}
+            aria-pressed={props.selectedKey === key}
+            onClick={() => props.onSelect(key)}
+          >
+            {props.needsApproval.has(key) ? "● " : ""}
+            {title}
+          </button>
+        ))}
+      </div>
       {sections.map((section) => {
         const rows: TrackedPr[] = props.prs.filter((pr) => pr.section === section);
         return (

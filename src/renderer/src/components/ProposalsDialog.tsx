@@ -36,9 +36,31 @@ export function ProposalsDialog({ proposals, onClose, onResult }: ProposalsDialo
           <div className="proposal-item" key={proposal.id}>
             <div className="mono">
               {proposal.key}
-              {proposal.prKey && <span style={{ color: "var(--text-faint)" }}> · from {proposal.prKey}</span>}
+              {proposal.prKey && (
+                <span style={{ color: "var(--text-faint)" }}>
+                  {" "}
+                  · from {proposal.prKey.startsWith("chat:") ? "standalone chat" : proposal.prKey}
+                </span>
+              )}
             </div>
-            <div className="value">{JSON.stringify(proposal.value)}</div>
+            {typeof proposal.value === "object" && "instruction" in proposal.value ? (
+              <>
+                <h3>
+                  {proposal.value.name} · {proposal.value.repo}
+                </h3>
+                <p>
+                  <strong>When to run</strong> {proposal.value.trigger}
+                </p>
+                <div style={{ whiteSpace: "pre-wrap" }}>{proposal.value.instruction}</div>
+              </>
+            ) : typeof proposal.value === "object" && "path" in proposal.value ? (
+              <p>
+                Allow reviews of <strong>{proposal.value.repo}</strong> to read{" "}
+                <code>{proposal.value.path}</code>.
+              </p>
+            ) : (
+              <div className="value">{JSON.stringify(proposal.value)}</div>
+            )}
             <div>{proposal.reason}</div>
             <div className="buttons" style={{ display: "flex", gap: 8, marginTop: 8 }}>
               <button

@@ -2759,3 +2759,84 @@ it("keeps simultaneous native requests scoped to their chats with Auto on", asyn
   expect(service.snapshot().permissions).toEqual([]);
   store.close();
 });
+
+it("starts detached chats on user input, resumes the thread and requires approval for MCP even in Auto", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  service.setAutoApprove(true);
+  const key = service.newChat();
+  expect(agent.contexts).toHaveLength(0);
+  expect(service.snapshot().prs).toEqual([]);
+  service.sendMessage(key, "hello");
+  await service.turns.whenIdle(key);
+  expect(calls).toEqual([]);
+  expect(agent.contexts[0].workingDirectory).toBeUndefined();
+  expect(agent.contexts[0].tools?.specs).not.toContainEqual(expect.objectContaining({ name: "CreateIssue" }));
+  expect(store.listChats()[0].title).toBe("hello");
+  const previous = store.getAgentThreadId(key);
+  expect(previous).toBeTruthy();
+  let denied = "";
+  agent.runTurn = async ({ tools, threadId }) => {
+    expect(threadId).toBe(previous);
+    await tools!.call("SetupMcp", { client: "codex" }).catch((e) => (denied = e.message));
+    return { text: "done", threadId };
+  };
+  service.sendMessage(key, "Set up Codex");
+  await vi.waitFor(() => expect(service.snapshot().permissions[0]?.tool).toBe("SetupMcp"));
+  service.decideTool(service.snapshot().permissions[0].id, false);
+  await service.turns.whenIdle(key);
+  expect(denied).toContain("denied");
+  expect(store.pendingChatMessages()).toEqual([]);
+  store.close();
+});
+
+it("adds a checkout and reviewer only on approval and preserves other repo settings", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = service.newChat();
+  agent.runTurn = async ({ tools, threadId }) => {
+    const propose = (key: string, value: object) =>
+      tools!.call("ProposeConfigChange", { key, value, reason: "requested" });
+    await propose("working_directory", { repo: "o/r", path: dir });
+    await propose("add_reviewer", { repo: "o/r", name: "DB", trigger: "SQL", instruction: "Check locks" });
+    return { text: "queued", threadId };
+  };
+  service.sendMessage(key, "configure o/r");
+  await service.turns.whenIdle(key);
+  expect(service.currentConfig.repositories["o/r"]).toBeUndefined();
+  const [checkout, reviewer] = service.snapshot().proposals;
+  expect(service.decideProposal(checkout.id, true)).toEqual({ ok: true });
+  expect(service.currentConfig.reviewAgents).toHaveLength(0);
+  expect(service.decideProposal(reviewer.id, true)).toEqual({ ok: true });
+  const saved = new ConfigFile(join(dir, "config.toml")).read();
+  expect(saved.repositories["o/r"].workingDirectory).toBe(dir);
+  expect(saved.reviewAgents).toMatchObject([{ repo: "o/r", name: "DB", instruction: "Check locks" }]);
+  store.close();
+});
+
+it("chooses tips from Codex registration, checkout and applicable reviewers", async () => {
+  const store = await Store.open(":memory:");
+  const codexHome = join(dir, "codex");
+  mkdirSync(codexHome);
+  vi.stubEnv("CODEX_HOME", codexHome);
+  try {
+    const service = makeService(store);
+    const chat = service.newChat();
+    expect(service.showTip(chat)).toBe("mcp");
+    writeFileSync(join(codexHome, "config.toml"), '[mcp_servers.reviewbuddy]\ncommand="node"\n');
+    expect(service.showTip(chat)).toBeNull();
+    const add = (number: number) =>
+      store.insertPr({ repo: "o/r", number, title: "", url: "", author: "", state: "open" }).key;
+    const key = add(1);
+    expect(service.showTip(key)).toBe("checkout");
+    const proposal = store.addProposal(key, "working_directory", { repo: "o/r", path: dir }, "test");
+    expect(service.decideProposal(proposal.id, true)).toEqual({ ok: true });
+    expect(service.showTip(key)).toBeNull();
+    expect(service.showTip(add(2))).toBe("reviewers");
+    service.saveReviewers([{ repo: "", name: "DB", instruction: "Check locks", trigger: "sql" }]);
+    expect(service.showTip(add(3))).toBeNull();
+  } finally {
+    vi.unstubAllEnvs();
+    store.close();
+  }
+});

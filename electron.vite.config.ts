@@ -6,7 +6,11 @@ import { defineConfig } from "electron-vite";
 
 export default defineConfig({
   main: {
-    build: { rollupOptions: { input: { index: resolve(__dirname, "src/main/index.ts") } } },
+    build: {
+      rollupOptions: {
+        input: { mcp: resolve(__dirname, "src/main/mcp.ts"), index: resolve(__dirname, "src/main/index.ts") },
+      },
+    },
   },
   preload: {
     build: { rollupOptions: { input: { index: resolve(__dirname, "src/preload/index.ts") } } },

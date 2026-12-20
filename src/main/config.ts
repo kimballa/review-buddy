@@ -23,7 +23,13 @@ import { REPO_PATTERN } from "../shared/prInput";
 import { isPollInterval, MAX_POLL_SECONDS, MIN_POLL_SECONDS } from "../shared/settings";
 import type { AgentSandboxMode, RepositorySettings, SettingsFields, SettingsView } from "../shared/settings";
 import { isCursorPreference, toThemePreference } from "../shared/theme";
-import type { CursorPreference, ProposableConfigKey, Reviewer, ThemePreference } from "../shared/types";
+import type {
+  ConfigProposal,
+  CursorPreference,
+  ProposableConfigKey,
+  Reviewer,
+  ThemePreference,
+} from "../shared/types";
 import { log } from "./log";
 
 /** Agent settings from the `[agent]` table. */
@@ -365,10 +371,34 @@ ${[...repositories, renderReviewers(config.reviewAgents)].filter(Boolean).join("
 export function applyConfigChange(
   config: AppConfig,
   key: ProposableConfigKey,
-  value: string | number | string[],
+  value: ConfigProposal["value"],
   repo?: string,
 ): AppConfig {
   switch (key) {
+    case "working_directory": {
+      if (
+        typeof value !== "object" ||
+        !("path" in value) ||
+        !isAbsolute(value.path) ||
+        !REPO_PATTERN.test(value.repo)
+      )
+        throw new Error("Specify a repository and absolute working directory.");
+      const target = value.repo.toLowerCase();
+      return {
+        ...config,
+        repositories: {
+          ...config.repositories,
+          [target]: {
+            personalCodePaths: config.repositories[target]?.personalCodePaths ?? [],
+            workingDirectory: value.path,
+          },
+        },
+      };
+    }
+    case "add_reviewer":
+      if (typeof value !== "object" || !("instruction" in value) || !REPO_PATTERN.test(value.repo))
+        throw new Error("Specify a repository and reviewer.");
+      return { ...config, reviewAgents: validateReviewers([...config.reviewAgents, value]) };
     case "default_repo":
       return { ...config, defaultRepo: String(value) };
     case "poll_interval_seconds":

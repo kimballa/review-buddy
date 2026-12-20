@@ -139,6 +139,7 @@ export function App(): ReactElement {
       (repoFilter === "all" || pr.repo === repoFilter),
   );
   const selected =
+    snapshot?.chats.find((chat) => chat.key === selectedKey) ??
     visible.find((pr) => pr.key === selectedKey) ??
     (approvalChat?.fromApprovalsMenu && approvalChat.key === selectedKey
       ? snapshot?.prs.find((pr) => pr.key === selectedKey)
@@ -417,6 +418,7 @@ export function App(): ReactElement {
       )}
       <div className="main" style={{ "--list-width": `${listWidth}px` } as CSSProperties}>
         <PrList
+          chats={snapshot.chats}
           prs={visible}
           sectionSizes={sectionSizes}
           selectedKey={effectiveKey}
@@ -452,6 +454,7 @@ export function App(): ReactElement {
             draft={drafts[selected.key] ?? ""}
             setDraft={(draft) => setDrafts((current) => ({ ...current, [selected.key]: draft }))}
             onPostComment={(body, location) =>
+              "url" in selected &&
               setCommentEditors((editors) =>
                 editors.has(selected.key)
                   ? editors

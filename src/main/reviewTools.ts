@@ -1,6 +1,8 @@
-import { validateProposal, type ProposalDirective } from "../shared/directives";
+import { z } from "zod";
+import { REPO_PATTERN } from "../shared/prInput";
+import { validateProposal } from "../shared/directives";
 import { MAX_POLL_SECONDS, MIN_POLL_SECONDS } from "../shared/settings";
-import type { Issue, IssueFields, Reviewer } from "../shared/types";
+import type { ConfigProposal, Issue, IssueFields, Reviewer } from "../shared/types";
 
 const string = { type: "string" };
 const integer = { type: "integer", minimum: 1 };
@@ -44,13 +46,39 @@ export const issueTools = [
     ["id"],
   ),
 ];
+export const setupMcpTool = tool(
+  "SetupMcp",
+  "Request explicit permission to register read-only ReviewBuddy MCP for the user.",
+  { client: { type: "string", enum: ["codex", "claude"] } },
+  ["client"],
+);
+export const showTipTool = tool("ShowTip", "Display one eligible tip card in this conversation.", {}, []);
+const repo = z.string().regex(REPO_PATTERN);
+const checkout = z.strictObject({ repo, path: z.string().regex(/^\/[^\0\r\n]*$/) });
+const reviewer = z.strictObject({
+  repo,
+  name: z.string().trim().min(1).max(80),
+  trigger: z.string().trim().min(1),
+  instruction: z.string().trim().min(1),
+});
 export const proposeConfigChangeTool = tool(
   "ProposeConfigChange",
-  "Queue a suggestion for explicit approval in Proposals. Use owner/repo for default_repo, whole seconds (15 to 86400) for poll_interval_seconds, or the complete replacement list of paths for this PR's repository for personal_code_paths.",
+  "Queue a suggestion for explicit approval in Proposals. Use owner/repo for default_repo, whole seconds (15 to 86400) for poll_interval_seconds, or the complete replacement list of paths for this PR's repository for personal_code_paths. For working_directory provide {repo,path} with an absolute path. For add_reviewer provide {repo,name,trigger,instruction}.",
   {
-    key: { type: "string", enum: ["default_repo", "poll_interval_seconds", "personal_code_paths"] },
+    key: {
+      type: "string",
+      enum: [
+        "default_repo",
+        "poll_interval_seconds",
+        "personal_code_paths",
+        "working_directory",
+        "add_reviewer",
+      ],
+    },
     value: {
       anyOf: [
+        z.toJSONSchema(checkout),
+        z.toJSONSchema(reviewer),
         string,
         { type: "integer", minimum: MIN_POLL_SECONDS, maximum: MAX_POLL_SECONDS },
         { type: "array", items: string },
@@ -61,8 +89,13 @@ export const proposeConfigChangeTool = tool(
   ["key", "value", "reason"],
 );
 
-export function configProposal(value: unknown): ProposalDirective {
+export function configProposal(value: unknown): Pick<ConfigProposal, "key" | "value" | "reason"> {
   const args = argumentsFor(value, ["key", "value", "reason"]);
+  if (args.key === "working_directory" || args.key === "add_reviewer") {
+    const reason = z.string().trim().min(1).parse(args.reason);
+    const value = (args.key === "working_directory" ? checkout : reviewer).parse(args.value);
+    return { key: args.key, value, reason };
+  }
   const proposal = validateProposal(args);
   if (!proposal || !proposal.reason.trim())
     throw new Error("Provide a supported setting, matching value and reason.");

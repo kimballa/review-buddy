@@ -68,8 +68,10 @@ async function run() {
     ghAuth: { problem: "none" },
     permissions: requests,
     proposals: [],
+    chats: [],
     prs: [pr, otherPr],
   }));
+  handle("showTip", () => null);
   handle("getMessages", () => messages);
   handle("getIssues", () => []);
   handle("getPrFiles", () => null);

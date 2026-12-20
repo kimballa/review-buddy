@@ -51,6 +51,14 @@ async function run() {
   });
   const detailReads = [];
   let reducedMotion = true;
+  const chats = [];
+  const sent = [];
+  ipcMain.handle("rb:newChat", () => {
+    chats.push({ key: "chat:1", title: "New conversation", detached: true });
+    window.webContents.send("rb:changed", {});
+    return "chat:1";
+  });
+  ipcMain.handle("rb:sendMessage", (_event, key, body) => sent.push([key, body]));
   ipcMain.handle("rb:getSnapshot", () => ({
     autoApprove: false,
     activity: {},
@@ -64,9 +72,11 @@ async function run() {
     ghAuth: { problem: "none" },
     permissions: [],
     proposals: [],
+    chats,
     prs: [pr],
   }));
-  ipcMain.handle("rb:getMessages", () => messages);
+  ipcMain.handle("rb:showTip", () => null);
+  ipcMain.handle("rb:getMessages", (_event, key) => (key === pr.key ? messages : []));
   ipcMain.handle("rb:getMessageDetails", (_event, key, id) => {
     assert.equal(key, pr.key);
     detailReads.push(id);
@@ -180,6 +190,22 @@ async function run() {
     { singleLine: true, caret: '"▮"', animation: "type-line", rowAnimation: "msg-enter" },
     { singleLine: false, caret: "none", animation: "none", rowAnimation: "msg-enter" },
   ]);
+
+  await render(() => document.querySelector(".chats button").click());
+  await waitFor(() =>
+    render(() => document.querySelector(".thread")?.textContent.includes("Send a message")),
+  );
+  assert.deepEqual(sent, []);
+  assert.equal(await render(() => document.querySelector(".pr-header .sync")), null);
+  await render(() => document.querySelector(".composer textarea").focus());
+  await window.webContents.insertText("Hello");
+  await render(() =>
+    document
+      .querySelector(".composer textarea")
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+  );
+  await waitFor(() => sent.length > 0);
+  assert.deepEqual(sent, [["chat:1", "Hello"]]);
 }
 
 async function waitFor(check) {

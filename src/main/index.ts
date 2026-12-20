@@ -222,12 +222,20 @@ async function createService(): Promise<ReviewService | undefined> {
     configFile,
     config,
     databasePath: paths.databaseFile,
+    packaged: app.isPackaged,
     demo: DEMO,
     onChange: broadcast,
   });
 }
 
 function registerIpc(service: ReviewService): void {
+  ipcMain.handle(IPC.newChat, () => service.newChat());
+  ipcMain.handle(IPC.showTip, (_event, key: unknown) =>
+    typeof key === "string" ? service.showTip(key) : null,
+  );
+  ipcMain.handle(IPC.dismissTip, (_event, key: unknown, hide: unknown) => {
+    if (typeof key === "string" && typeof hide === "boolean") service.dismissTip(key, hide);
+  });
   ipcMain.handle(IPC.getSnapshot, () => service.snapshot());
   ipcMain.handle(IPC.getSettings, () => service.getSettings());
   ipcMain.handle(IPC.saveSettings, async (event, revision: unknown, value: unknown) => {

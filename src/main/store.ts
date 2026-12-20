@@ -2,6 +2,8 @@
 
 import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
+import { readIssues } from "./readIssues";
+import type { Chat, Tip } from "../shared/types";
 import { migrate } from "./migrations";
 import type { AgentToolCall, ChatDelivery } from "./agents/agent";
 import type { ReviewSnapshot } from "./reviewWave";
@@ -160,7 +162,7 @@ function rowToProposal(row: Row): ConfigProposal {
     id: Number(row.id),
     prKey: String(row.pr_key),
     key: String(row.config_key) as ProposableConfigKey,
-    value: JSON.parse(String(row.value_json)) as string | number | string[],
+    value: JSON.parse(String(row.value_json)) as ConfigProposal["value"],
     reason: String(row.reason),
     status: String(row.status) as ProposalStatus,
     createdAt: String(row.created_at),
@@ -172,11 +174,73 @@ export class Store {
   // Only calls observed on a live connection are pending. The saved row can outlive that connection.
   private readonly pendingToolCalls = new Map<string, Set<string>>();
 
-  listIssues(key: string): Issue[] {
+  createChat(key: string): void {
+    this.db.prepare("INSERT INTO chats(key) VALUES(?)").run(key);
+  }
+
+  listChats(): Chat[] {
     return this.db
-      .prepare("SELECT id,source,data FROM issues WHERE pr_key=? ORDER BY id")
-      .all(key)
-      .map((row) => ({ ...JSON.parse(String(row.data)), id: Number(row.id), source: String(row.source) }));
+      .prepare(
+        `SELECT key, (SELECT substr(body,1,60) FROM messages WHERE pr_key=chats.key AND role='user' ORDER BY id LIMIT 1) AS title FROM chats ORDER BY rowid DESC`,
+      )
+      .all()
+      .map(({ key, title }) => ({
+        detached: true,
+        key: String(key),
+        title: String(title ?? "New conversation"),
+      }));
+  }
+
+  hasChat(key: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM chats WHERE key=?").get(key);
+  }
+
+  showTip(key: string, eligible: Tip[], today: string): Tip | null {
+    return this.transaction(() => {
+      const existing = this.db
+        .prepare(
+          "SELECT tip,shown_on,dismissed,is_hidden FROM conversation_tips JOIN motd_tips USING(tip) WHERE conversation=?",
+        )
+        .get(key);
+      if (existing)
+        return existing.shown_on === today &&
+          !existing.dismissed &&
+          !existing.is_hidden &&
+          eligible.includes(existing.tip as Tip)
+          ? (existing.tip as Tip)
+          : null;
+      for (const tip of eligible) {
+        if (
+          this.db
+            .prepare(
+              "UPDATE motd_tips SET last_seen=? WHERE tip=? AND is_hidden=0 AND (last_seen IS NULL OR last_seen<?)",
+            )
+            .run(today, tip, today).changes
+        ) {
+          this.db
+            .prepare("INSERT INTO conversation_tips(conversation,tip,shown_on) VALUES(?,?,?)")
+            .run(key, tip, today);
+          return tip;
+        }
+      }
+      return null;
+    });
+  }
+
+  dismissTip(key: string, hide: boolean): void {
+    this.transaction(() => {
+      this.db.prepare("UPDATE conversation_tips SET dismissed=1 WHERE conversation=?").run(key);
+      if (hide)
+        this.db
+          .prepare(
+            "UPDATE motd_tips SET is_hidden=1 WHERE tip=(SELECT tip FROM conversation_tips WHERE conversation=?)",
+          )
+          .run(key);
+    });
+  }
+
+  listIssues(key: string): Issue[] {
+    return readIssues(this.db, key);
   }
   createIssue(key: string, source: string, data: Omit<Issue, "id" | "source">): Issue {
     const result = this.db
@@ -424,36 +488,53 @@ export class Store {
   }
 
   /**
-   * Returns the Codex thread id for a PR's conversation.
+   * Returns the Codex thread id for a conversation.
    *
    * @param key PR key.
    * @returns Thread id, or empty when no agent thread exists yet.
    */
   getAgentThreadId(key: string): string {
-    const row: Row | undefined = this.db.prepare("SELECT agent_thread_id FROM prs WHERE key = ?").get(key) as
-      Row | undefined;
+    const row: Row | undefined = this.db
+      .prepare(
+        "SELECT agent_thread_id FROM prs WHERE key = ? UNION ALL SELECT agent_thread_id FROM chats WHERE key=?",
+      )
+      .get(key, key) as Row | undefined;
     return row ? String(row.agent_thread_id) : "";
   }
 
   /**
-   * Records the Codex thread id for a PR's conversation.
+   * Records the Codex thread id for a conversation.
    *
    * @param key PR key.
    * @param threadId Thread id returned by the agent.
    */
   setAgentThreadId(key: string, threadId: string): void {
-    this.db.prepare("UPDATE prs SET agent_thread_id = ? WHERE key = ?").run(threadId, key);
+    this.db
+      .prepare(
+        key.startsWith("chat:")
+          ? "UPDATE chats SET agent_thread_id=? WHERE key=?"
+          : "UPDATE prs SET agent_thread_id = ? WHERE key = ?",
+      )
+      .run(threadId, key);
   }
 
   pausedTurns(): string[] {
     return this.db
-      .prepare("SELECT key FROM prs WHERE tracked=1 AND turns_paused=1")
+      .prepare(
+        "SELECT key FROM prs WHERE tracked=1 AND turns_paused=1 UNION ALL SELECT key FROM chats WHERE turns_paused=1",
+      )
       .all()
       .map(({ key }) => String(key));
   }
 
   setTurnsPaused(key: string, paused: boolean): void {
-    this.db.prepare("UPDATE prs SET turns_paused=? WHERE key=? AND tracked=1").run(Number(paused), key);
+    this.db
+      .prepare(
+        key.startsWith("chat:")
+          ? "UPDATE chats SET turns_paused=? WHERE key=?"
+          : "UPDATE prs SET turns_paused=? WHERE key=? AND tracked=1",
+      )
+      .run(Number(paused), key);
   }
 
   submitChat(key: string, body: string): ConversationMessage {
@@ -468,8 +549,7 @@ export class Store {
   pendingChatMessages(): Array<Pick<ConversationMessage, "prKey" | "id" | "body">> {
     return this.db
       .prepare(
-        `SELECT m.pr_key, m.id, m.body FROM messages m JOIN prs p ON p.key=m.pr_key
-          WHERE m.chat_pending=1 AND p.tracked=1 ORDER BY m.id`,
+        `SELECT m.pr_key, m.id, m.body FROM messages m WHERE m.chat_pending=1 AND m.pr_key IN (SELECT key FROM prs WHERE tracked=1 UNION ALL SELECT key FROM chats) ORDER BY m.id`,
       )
       .all()
       .map(({ pr_key, id, body }) => ({ prKey: String(pr_key), id: Number(id), body: String(body) }));
@@ -826,7 +906,7 @@ export class Store {
   addProposal(
     prKey: string,
     key: ProposableConfigKey,
-    value: string | number | string[],
+    value: ConfigProposal["value"],
     reason: string,
   ): ConfigProposal {
     const result = this.db

@@ -58,7 +58,32 @@ The app reads your login shell's `PATH` at startup, so `gh`, `codex`, and other 
 installed (for example with Homebrew or npm) are found even when you launch it from Finder or the
 Dock. The app does not include the Codex CLI; install it separately (see below).
 
+## MCP setup
+
+Open ReviewBuddy once, then run the command for your client and start a new session.
+Or ask ReviewBuddy to `/setup-mcp` for Codex or Claude Code. Access is read-only for
+all tracked PRs, even when the app is closed. Try “Show open issues by priority,
+the latest analysis and specialist reports for kimballa/review-buddy#123.”
+
+### Run from the repo
+
+```sh
+pnpm install && pnpm build
+codex mcp add reviewbuddy -- node "$PWD/out/main/mcp.js"
+claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp.js"
+```
+
+### Setup for installed app users
+
+```sh
+app=/Applications/ReviewBuddy.app/Contents
+codex mcp add reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp.js"
+claude mcp add --scope user reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp.js"
+```
+
 ## Using it
+
+- **New conversation** starts a private chat without a PR. Send the first message to begin.
 
 - **+** adds a PR: a number (in `default_repo`), `owner/repo#123`, or a GitHub PR URL.
 - The left pane groups PRs into categories. Drag rows to reorder them or move them between any two

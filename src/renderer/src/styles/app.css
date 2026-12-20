@@ -2360,3 +2360,47 @@ dialog.dialog::backdrop {
     letter-spacing: 0;
   }
 }
+
+.chats {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 4px;
+  padding: 10px;
+  max-height: 25vh;
+  overflow: auto;
+}
+.chat-row {
+  background: transparent;
+  color: var(--text);
+  border: 0;
+  padding: 6px;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.chat-row:hover,
+.chat-row[aria-pressed="true"],
+.motd {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.motd {
+  margin: 8px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  font-size: 13px;
+}
+.motd span {
+  flex: 1 1 240px;
+}
+.motd strong {
+  color: var(--accent);
+  margin-right: 4px;
+}
