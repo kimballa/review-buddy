@@ -62,7 +62,8 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
 
 - Type `/` in the composer to search skills. Use ↑ and ↓ to choose one, Enter or Tab to insert it, and Escape to dismiss.
 - **New conversation** starts a private chat without a PR. Its title starts with the first line.
-  A Codex CLI with isolated tool support can summarize the first message into a title in the background.
+  A Codex CLI with isolated tool support can summarize the first accepted message in the background.
+  The first-line title stays in place when managed Codex policy requires hooks.
 - **File → New Window** (⌘N on macOS, Ctrl+N on Windows and Linux) opens another view of the same
   queue and conversations. Each window keeps its own PR selection, repository and state filters,
   and unsent drafts.

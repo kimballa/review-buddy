@@ -171,6 +171,7 @@ export class CodexAppServer {
   private readonly ready: Promise<unknown>;
   private projectId: Promise<string | undefined> | undefined;
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: Reject }>();
+  private readonly timedOutEphemeralStarts = new Set<number>();
   private readonly turns = new Map<string, Turn>();
   private readonly routes = new Map<string, Route>();
   private readonly approvals = new Map<string | number, PendingReadApproval>();
@@ -281,6 +282,7 @@ export class CodexAppServer {
     this.unconfirmedMainThreads.clear();
     this.approvals.clear();
     this.pending.clear();
+    this.timedOutEphemeralStarts.clear();
     this.turns.clear();
     for (const { threadId, description, call } of this.pendingToolCalls.values()) {
       const route = this.routes.get(threadId);
@@ -680,6 +682,8 @@ export class CodexAppServer {
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pending.delete(id);
+        // Codex can subscribe this connection before returning the new thread ID.
+        if (method === "thread/start" && params.ephemeral === true) this.timedOutEphemeralStarts.add(id);
         reject(new Error(`Codex App Server did not answer ${method}.`));
       }, timeoutMs);
       this.pending.set(id, {
@@ -795,6 +799,11 @@ export class CodexAppServer {
       return;
     }
     if (typeof message.id !== "number") return;
+    if (this.timedOutEphemeralStarts.delete(message.id)) {
+      const threadId = fields(fields(message.result).thread).id;
+      if (typeof threadId === "string") this.unsubscribeEphemeralThread(threadId);
+      return;
+    }
     const request = this.pending.get(message.id);
     if (!request) return;
     this.pending.delete(message.id);

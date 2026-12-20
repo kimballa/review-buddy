@@ -1269,14 +1269,17 @@ it("submits explicit skills alongside the text in turn/start", async () => {
   }
 });
 
-it.each([true, false])(
-  "dispatches a Luna title request only when Codex confirms isolation (%s)",
-  async (isolated) => {
+it.each(["isolated", "unsupported", "late"])(
+  "dispatches one Luna title request only after a timely isolation confirmation (%s)",
+  async (scenario) => {
+    const late = scenario === "late";
+    const isolated = scenario !== "unsupported";
     const cwd = mkdtempSync(join(tmpdir(), "rb-chat-title-"));
     writeFileSync(
       join(cwd, "app-server"),
       `
     const assert = require("node:assert/strict");
+    const fs = require("node:fs");
     const { createInterface } = require("node:readline");
     const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
     const threadId = "chat-title";
@@ -1292,9 +1295,20 @@ it.each([true, false])(
         assert.deepEqual(params.environments, []);
         assert.deepEqual(params.dynamicTools, []);
         assert.equal(params.projectId, undefined);
-        send({id, result: { thread: { id: threadId }, isolatedDynamicTools: ${isolated} }});
+        const acknowledge = () => send({
+          id, result: { thread: { id: threadId }, isolatedDynamicTools: ${isolated} },
+        });
+        if (${late}) {
+          fs.writeFileSync("start-requested", "");
+          const timer = setInterval(() => {
+            if (fs.existsSync("release-response")) {
+              clearInterval(timer);
+              acknowledge();
+            }
+          }, 5);
+        } else acknowledge();
       } else if (method === "turn/start") {
-        assert.equal(${isolated}, true);
+        assert.equal(${scenario === "isolated"}, true);
         assert.equal(++turns, 1);
         assert.equal(params.threadId, threadId);
         assert.equal(params.effort, "low");
@@ -1307,17 +1321,27 @@ it.each([true, false])(
         send({method: "turn/completed", params: { threadId, turn }});
       } else if (method === "thread/unsubscribe") {
         assert.equal(params.threadId, threadId);
+        if (${late}) fs.writeFileSync("unsubscribed", "");
         send({id, result: {}});
       } else assert.equal(method, "initialized");
     });
     `,
     );
+    if (late) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
     try {
-      const title = agent.summarizeChat("Assess the migration.", AbortSignal.timeout(2_000));
-      if (isolated) await expect(title).resolves.toBe("Migration assessment");
+      const title = agent.summarizeChat("Assess the migration.", new AbortController().signal);
+      if (late) {
+        const outcome = expect(title).rejects.toThrow("Codex App Server did not answer thread/start.");
+        await vi.waitFor(() => expect(existsSync(join(cwd, "start-requested"))).toBe(true));
+        await vi.advanceTimersByTimeAsync(30_000);
+        await outcome;
+        writeFileSync(join(cwd, "release-response"), "");
+        await vi.waitFor(() => expect(existsSync(join(cwd, "unsubscribed"))).toBe(true));
+      } else if (isolated) await expect(title).resolves.toBe("Migration assessment");
       else await expect(title).rejects.toThrow("Codex CLI with isolated tool support");
     } finally {
+      vi.useRealTimers();
       agent.close();
       rmSync(cwd, { recursive: true, force: true });
     }

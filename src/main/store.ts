@@ -209,11 +209,13 @@ export class Store {
       }));
   }
 
-  isFirstChatMessage(key: string, id: number): boolean {
-    return (
-      this.db.prepare("SELECT id FROM messages WHERE pr_key=? AND role='user' ORDER BY id LIMIT 1").get(key)
-        ?.id === id
-    );
+  firstAcceptedChatMessage(key: string): { id: number; body: string } | undefined {
+    const message = this.db
+      .prepare(
+        "SELECT id, body FROM messages WHERE pr_key=? AND role='user' AND chat_pending=? ORDER BY id LIMIT 1",
+      )
+      .get(key, CHAT_DELIVERY.accepted);
+    return message && { id: Number(message.id), body: String(message.body) };
   }
 
   setChatTitle(key: string, title: string): boolean {

@@ -768,20 +768,15 @@ export class ReviewService {
     return enabled;
   }
 
-  private async summarizeChat(message: ConversationMessage): Promise<void> {
+  private async summarizeChat(key: string, body: string): Promise<void> {
     const { agent, store, onChange } = this.deps;
     const signal = AbortSignal.any([this.chatTitles.signal, AbortSignal.timeout(30_000)]);
     try {
-      const summary = await agent.summarizeChat?.(message.body, signal);
+      const summary = await agent.summarizeChat?.(body, signal);
       if (signal.aborted || !summary) return;
       const title = summary.trim();
-      if (
-        title &&
-        !/[\r\n]/.test(title) &&
-        Array.from(title).length <= 60 &&
-        store.setChatTitle(message.prKey, title)
-      )
-        onChange(message.prKey);
+      if (title && !/[\r\n]/.test(title) && Array.from(title).length <= 60 && store.setChatTitle(key, title))
+        onChange(key);
     } catch {
       if (!this.chatTitles.signal.aborted) log.warn("agent", "Could not summarize the chat title.");
     }
@@ -842,10 +837,7 @@ export class ReviewService {
       return { ok: true };
     }
     if (!pr) {
-      const { agent, store } = this.deps;
-      const message = store.submitChat(key, body);
-      this.queue.submitMessage(key, message);
-      if (agent.summarizeChat && store.isFirstChatMessage(key, message.id)) void this.summarizeChat(message);
+      this.queue.submitMessage(key, this.deps.store.submitChat(key, body));
       return { ok: true };
     }
     if (/^retry reviewer selection$/i.test(body)) {
@@ -1506,6 +1498,10 @@ export class ReviewService {
           if (wave.stoppedTracking || wave.chatDelivery === "accepted") return;
           store.setChatDelivery(key, chatIds, delivery);
           wave.chatDelivery = delivery;
+          if (delivery === "accepted" && !pr && this.deps.agent.summarizeChat) {
+            const opener = store.firstAcceptedChatMessage(key);
+            if (opener && chatIds.includes(opener.id)) void this.summarizeChat(key, opener.body);
+          }
         }
       : undefined;
     try {
