@@ -30,6 +30,8 @@ interface PrQueueState {
   newRevision: boolean;
   activity: string[];
   messages: QueuedMessage[];
+  activeChat: QueuedMessage[];
+  chatPaused: boolean;
   reviewerRequests: Set<number>;
   idleWaiters: Array<() => void>;
 }
@@ -69,6 +71,8 @@ export class TurnQueue {
         newRevision: false,
         activity: [],
         messages: [],
+        activeChat: [],
+        chatPaused: false,
         reviewerRequests: new Set(),
         idleWaiters: [],
       };
@@ -120,11 +124,40 @@ export class TurnQueue {
    */
   submitMessage(prKey: string, message: QueuedMessage): void {
     const state: PrQueueState = this.state(prKey);
+    state.chatPaused = false;
     state.messages.push(message);
     if (state.running) {
       log.info("agent", `${prKey} message queued behind the running turn (${state.messages.length} queued)`);
     }
     this.pump(prKey);
+  }
+
+  /** Leave the running turn in place until it settles, even if tracking resumes immediately. */
+  cancelPending(prKey: string): Set<number> {
+    const state = this.state(prKey);
+    state.firstLookPending = state.followUpPending = state.newRevision = false;
+    state.messages = [];
+    state.activeChat = [];
+    state.chatPaused = false;
+    state.activity = [];
+    const requests = state.reviewerRequests;
+    state.reviewerRequests = new Set();
+    return requests;
+  }
+
+  /** Restore the original IDs and order without immediately retrying a failed prerequisite. */
+  pauseChat(prKey: string): void {
+    const state = this.state(prKey);
+    state.messages.unshift(...state.activeChat);
+    state.chatPaused = true;
+  }
+
+  retryChat(prKey: string): boolean {
+    const state = this.state(prKey);
+    if (!state.chatPaused) return false;
+    state.chatPaused = false;
+    this.pump(prKey);
+    return true;
   }
 
   /** Queues a previously approved reviewer request on the PR's main conversation. */
@@ -165,7 +198,9 @@ export class TurnQueue {
    * @returns Keys whose state is running, pending, or queued.
    */
   activeKeys(): string[] {
-    return [...this.states.keys()].filter((key: string) => this.hasWork(key));
+    return [...this.states.keys()].filter(
+      (key: string) => this.hasWork(key) || this.states.get(key)?.chatPaused,
+    );
   }
 
   /**
@@ -183,7 +218,7 @@ export class TurnQueue {
   private hasWorkPending(state: PrQueueState): boolean {
     return (
       state.firstLookPending ||
-      state.messages.length > 0 ||
+      (!state.chatPaused && state.messages.length > 0) ||
       state.reviewerRequests.size > 0 ||
       state.followUpPending
     );
@@ -194,8 +229,9 @@ export class TurnQueue {
       state.firstLookPending = false;
       return { kind: "firstLook" };
     }
-    if (state.messages.length > 0 && !state.newRevision) {
-      return { kind: "chat", messages: state.messages.splice(0).map((message) => message.body) };
+    if (!state.chatPaused && state.messages.length > 0 && !state.newRevision) {
+      state.activeChat = state.messages.splice(0);
+      return { kind: "chat", messages: state.activeChat.map((message) => message.body) };
     }
     if (state.followUpPending) {
       state.followUpPending = false;
@@ -230,6 +266,7 @@ export class TurnQueue {
     void this.run(prKey, job)
       .catch((error: unknown) => log.error("agent", `${prKey} turn crashed`, error))
       .finally(() => {
+        state.activeChat = [];
         state.running = false;
         this.pump(prKey);
       });

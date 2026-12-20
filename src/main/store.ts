@@ -234,6 +234,7 @@ export class Store {
           "UPDATE messages SET reviewer_request = 'retry' WHERE pr_key = ? AND reviewer_request IN ('queued', 'running')",
         )
         .run(key);
+      this.db.prepare("DELETE FROM pending_chat_reviews WHERE pr_key=?").run(key);
     });
   }
 

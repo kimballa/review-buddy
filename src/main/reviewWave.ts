@@ -13,6 +13,7 @@ export class ReviewWave {
   readonly pending = new Set<Promise<unknown>>();
   snapshot?: Promise<ReviewSnapshot>;
   requestId?: number;
+  stoppedTracking = false;
   private grace?: ReturnType<typeof setTimeout>;
   private deadline?: ReturnType<typeof setTimeout>;
 

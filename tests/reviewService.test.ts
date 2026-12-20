@@ -25,6 +25,7 @@ import { Store } from "../src/main/store";
 interface FakePrState {
   state: "OPEN" | "MERGED" | "CLOSED";
   head: string;
+  comments?: number;
   threads: Array<{ isResolved: boolean; author: string }>;
   checks: Array<{ __typename: "CheckRun"; name: string; status: string; conclusion: string | null }>;
 }
@@ -74,7 +75,7 @@ function graphql(args: string[]): string {
           body: "Adds a status column so orders can track payment.",
           author: { login: "mira" },
           headRefOid: pr.head,
-          comments: { totalCount: 0 },
+          comments: { totalCount: pr.comments ?? 0 },
           reviewThreads: {
             nodes: pr.threads.map((thread) => ({
               isResolved: thread.isResolved,
@@ -1118,6 +1119,93 @@ describe("chat review controls", () => {
     service.setAutoApprove(true);
     return { store, service };
   }
+
+  it("drops pending work when tracking resumes before cancellation settles", async () => {
+    const { store, service } = await setup();
+    let finish!: (value: AgentReply) => void;
+    const stalled = new Promise<AgentReply>((resolve) => {
+      finish = resolve;
+    });
+    const run = vi.spyOn(agent, "runTurn").mockReturnValueOnce(stalled);
+    service.sendMessage(key, "in progress");
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    service.sendMessage(key, "obsolete chat");
+    service.turns.requestFollowUp(key, "obsolete activity", true);
+    service.turns.requestFirstLook(key);
+    service.turns.requestReviewers(key, 123);
+    store.beginChatReview(key, pr.head, "old patch");
+    service.stopTracking(key);
+    await service.addPr(key);
+    expect(store.pendingChatReview(key)).toBeUndefined();
+    expect(service.turns.activity(key)).toEqual({
+      running: true,
+      pendingFollowUp: false,
+      queuedMessageIds: [],
+    });
+    service.sendMessage(key, "fresh chat");
+    expect(run).toHaveBeenCalledTimes(1);
+    finish({ threadId: "", text: "late answer" });
+    await service.turns.whenIdle(key);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1][1]).toContain("fresh chat");
+    expect(run.mock.calls[1][1]).not.toContain("obsolete chat");
+    expect(service.messages(key).some((m) => m.body === "late answer")).toBe(false);
+    store.close();
+  });
+
+  it("ignores a stale poll after restoration and reviews same-head activity once", async () => {
+    const { store, service } = await setup();
+    const before = agent.prompts.length;
+    const old = await new GhCliClient(stubGh).fetchPr({ repo: "o/r", number: 7 }, "reviewer");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetch = vi.spyOn(GhCliClient.prototype, "fetchPr").mockImplementationOnce(async () => {
+      await gate;
+      return { ...old, headSha: "obsolete" };
+    });
+    const poll = service.pollPr(key);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    service.stopTracking(key);
+    pr.comments = 2;
+    pr.threads[0].isResolved = true;
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    release();
+    await poll;
+    fetch.mockRestore();
+    expect(store.getPr(key)).toMatchObject({ headSha: pr.head, threadsUnresolved: 0 });
+    await service.pollPr(key);
+    await service.turns.whenIdle(key);
+    expect(agent.prompts).toHaveLength(before + 1);
+    expect(agent.prompts.at(-1)).toContain("2 new comments");
+    expect(agent.prompts.at(-1)).toContain("1 of your threads resolved");
+    store.close();
+  });
+
+  it("retains chat after failed triage until an explicit retry", async () => {
+    const { store, service } = await setup();
+    const id = store.beginChatReview(key, pr.head, "original patch");
+    store.addMessage(key, "agent", "prior report", { reviewer: "Docs", reviewerRequestId: id });
+    const run = vi.spyOn(agent, "runTurn").mockRejectedValueOnce(new Error("offline"));
+    service.sendMessage(key, "Unrelated question");
+    await service.turns.whenIdle(key);
+    const messages = service.messages(key);
+    expect(messages.at(-1)?.body).toContain("Retry chat");
+    expect(service.turns.activity(key).queuedMessageIds).toEqual([
+      messages.find((m) => m.body === "Unrelated question")?.id,
+    ]);
+    expect(run).toHaveBeenCalledTimes(1);
+    service.sendMessage(key, "Retry chat");
+    await service.turns.whenIdle(key);
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(run.mock.calls[1][1]).toContain("prior report");
+    expect(run.mock.calls[2][1]).toContain("Unrelated question");
+    expect(store.pendingChatReview(key)).toBeUndefined();
+    expect(service.turns.activity(key).queuedMessageIds).toEqual([]);
+    store.close();
+  });
 
   it("requires approval before changing user content even alongside resolution", async () => {
     const { store, service } = await setup();

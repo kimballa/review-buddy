@@ -453,13 +453,8 @@ export class ReviewService {
       this.noteGhSuccess();
       const restored = this.deps.store.restorePr(key);
       if (restored) {
-        this.applySnapshot(restored.key, snap);
-        const section = sectionForState(restored.section, snap.state);
-        this.deps.store.movePr(restored.key, section, restored.position);
-        this.deps.onChange(restored.key);
-        const pending = this.deps.store.pendingChatReview(restored.key);
-        if (pending) this.queue.requestReviewers(restored.key, pending.id);
-        if (isPolledSection(section)) this.requestCatchUp(restored.key, snap.headSha);
+        this.deps.store.movePr(restored.key, restored.section, restored.position);
+        this.processSnapshot(restored, snap);
         return { ok: true, key: restored.key };
       }
       this.deps.store.insertPr({
@@ -499,7 +494,13 @@ export class ReviewService {
 
   stopTracking(key: string): void {
     if (!this.deps.store.getPr(key)) return;
-    this.waves.get(key)?.parent.abort();
+    this.polls.delete(key);
+    for (const id of this.queue.cancelPending(key)) this.reviewerCatchUps.delete(id);
+    const wave = this.waves.get(key);
+    if (wave) {
+      wave.stoppedTracking = true;
+      wave.parent.abort();
+    }
     this.deps.store.stopTracking(key);
     this.catchUpRequested.delete(key);
     this.fileIndexes.delete(key);
@@ -609,6 +610,7 @@ export class ReviewService {
     const body: string = text.trim();
     const pr = this.deps.store.getPr(key);
     if (!body || !pr) return;
+    if (/^retry chat$/i.test(body) && this.queue.retryChat(key)) return;
     const named = /^start\s+(?:the\s+)?(.+?)\s+reviewer[.!]?$/i.exec(body)?.[1];
     if (named) {
       const result = this.startNamedReviewer(pr, named, body);
@@ -924,12 +926,16 @@ export class ReviewService {
   pollPr(key: string): Promise<void> {
     const existing: Promise<void> | undefined = this.polls.get(key);
     if (existing) return existing;
-    const poll: Promise<void> = this.pollPrOnce(key).finally(() => this.polls.delete(key));
+    // A detached poll must neither apply its snapshot nor remove a replacement poll.
+    const current = (): boolean => this.polls.get(key) === poll;
+    const poll: Promise<void> = this.pollPrOnce(key, current).finally(() => {
+      if (current()) this.polls.delete(key);
+    });
     this.polls.set(key, poll);
     return poll;
   }
 
-  private async pollPrOnce(key: string): Promise<void> {
+  private async pollPrOnce(key: string, current: () => boolean): Promise<void> {
     const pr: TrackedPr | undefined = this.deps.store.getPr(key);
     if (!pr || !isPolledSection(pr.section)) return;
     let snap: PrSnapshot;
@@ -940,12 +946,18 @@ export class ReviewService {
         pr.ciStatus === "pending" && pr.headSha ? pr.headSha : undefined;
       snap = await this.deps.github.fetchPr(refOf(pr), await this.reviewerLogin(), runningHead);
     } catch (error: unknown) {
+      if (!current()) return;
       log.warn("poll", `${key} poll failed: ${error instanceof Error ? error.message : String(error)}`);
       await this.noteGhFailure(error, false);
       return;
     }
-    if (!this.deps.store.getPr(key)) return;
+    if (!current() || !this.deps.store.getPr(key)) return;
     this.noteGhSuccess();
+    this.processSnapshot(pr, snap);
+  }
+
+  private processSnapshot(pr: TrackedPr, snap: PrSnapshot): void {
+    const { key } = pr;
     const notes: string[] = [];
     if (pr.headSha && snap.headSha !== pr.headSha) {
       notes.push(
@@ -967,7 +979,7 @@ export class ReviewService {
       log.info("poll", `${key}: ${events.join("; ")}`);
     }
     const wave = this.waves.get(key);
-    if (wave?.head && wave.head !== snap.headSha) wave.superseded();
+    if (wave?.head && !wave.parent.signal.aborted && wave.head !== snap.headSha) wave.superseded();
     this.applySnapshot(key, snap);
     if (ciChanged && snap.ci.status !== "pending") {
       this.deps.store.addMessage(key, "activity", `CI ${snap.ci.status}: ${snap.ci.detail}`);
@@ -989,6 +1001,7 @@ export class ReviewService {
     }
     for (const note of notes) this.deps.store.addMessage(key, "activity", note);
     this.deps.onChange(key);
+    if (!isPolledSection(target)) return;
     if (notes.length > 0) {
       this.queue.requestFollowUp(key, notes.join("; "), pr.headSha !== snap.headSha);
     } else {
@@ -997,7 +1010,8 @@ export class ReviewService {
   }
 
   private requestCatchUp(key: string, headSha: string): void {
-    if (this.queue.hasWork(key) || this.catchUpRequested.get(key) === headSha) return;
+    if (this.catchUpRequested.get(key) === headSha) return;
+    if (this.queue.hasWork(key) && !this.waves.get(key)?.stoppedTracking) return;
     const lastReviewed: string = this.deps.store.getPr(key)?.lastReviewedSha ?? "";
     if (lastReviewed === headSha) return;
     this.catchUpRequested.set(key, headSha);
@@ -1091,10 +1105,13 @@ export class ReviewService {
   private async executeTurn(pr: TrackedPr, job: TurnJob, wave: ReviewWave): Promise<void> {
     const { key } = pr;
     const reviewerCatchUpAttempted = job.kind === "reviewers" && this.reviewerCatchUps.delete(job.requestId);
+    let recovering = false;
     try {
       const pending = this.deps.store.pendingChatReview(key);
       if (pending) {
+        recovering = true;
         await this.recoverChatReview(key, pending);
+        recovering = false;
         if (job.kind === "reviewers" && job.requestId === pending.id) return;
       }
       const context: PromptContext = await this.promptContext(pr);
@@ -1109,6 +1126,7 @@ export class ReviewService {
           throw new Error("Reviewer hard limit exceeded.");
         if (!reviewers) throw new Error("The reviewers on this card are no longer configured for this PR.");
         const details = await this.prDetails(pr);
+        wave.parent.signal.throwIfAborted();
         wave.head = details.headSha;
         if (pr.lastReviewedSha && pr.lastReviewedSha !== details.headSha) {
           if (reviewerCatchUpAttempted) {
@@ -1120,6 +1138,7 @@ export class ReviewService {
           return;
         }
         const patch = await this.wholePrDiff(pr, details.headSha);
+        wave.parent.signal.throwIfAborted();
         const diff = createHash("sha256")
           .update(details.headSha + "\0" + patch)
           .digest("hex");
@@ -1234,7 +1253,7 @@ export class ReviewService {
       });
       if (firstLook) await this.specialistReviews(pr, context, firstLook.details, firstLook.patch);
     } catch (error: unknown) {
-      if (!this.deps.store.getPr(key)) return;
+      if (wave.stoppedTracking || !this.deps.store.getPr(key)) return;
       if (job.kind === "reviewers") {
         const { store } = this.deps;
         if (!store.changeReviewerRequest(key, job.requestId, "queued", "retry")) {
@@ -1243,7 +1262,13 @@ export class ReviewService {
       }
       const message: string = error instanceof Error ? error.message : String(error);
       log.error("agent", `${key} ${this.deps.agent.name} turn failed`, error);
-      this.deps.store.addMessage(key, "system", `${this.deps.agent.name} could not run: ${message}`);
+      let retry = "";
+      if (recovering && job.kind === "chat") {
+        this.queue.pauseChat(key);
+        retry =
+          " Triage recovery failed. Your messages are queued. Send “Retry chat” or another message to try again.";
+      }
+      this.deps.store.addMessage(key, "system", `${this.deps.agent.name} could not run: ${message}${retry}`);
       await this.noteGhFailure(error, false);
     }
     this.deps.onChange(key);
@@ -1291,6 +1316,7 @@ export class ReviewService {
   }
 
   private handOff(key: string, what: string, template: string): void {
+    this.waves.get(key)?.parent.signal.throwIfAborted();
     this.deps.store.addMessage(key, "activity", `Handed to ReviewBuddy: ${what}.`, { template });
     this.deps.onChange(key);
   }
@@ -1511,6 +1537,7 @@ export class ReviewService {
             }
           },
           onNativeReviewer: (event) => {
+            if (wave.stoppedTracking) return;
             try {
               this.recordNativeReviewer(conversation.prKey, event);
             } catch (error: unknown) {
@@ -1707,6 +1734,7 @@ export class ReviewService {
     const { store, promptsDir } = this.deps;
     const metadata = { reviewerRequestId: request?.id, reviewerDiff: request?.diff };
     const feedback = await this.collectReviews(pr, context, details, patch, selected, template, request);
+    this.waves.get(key)?.parent.signal.throwIfAborted();
     if (!feedback.length) {
       if (request) store.changeReviewerRequest(key, request.id, "running", "retry");
       return;
