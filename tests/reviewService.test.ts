@@ -540,15 +540,62 @@ describe("ReviewService", () => {
     agent = new RecordingAgent();
     const reopened = await Store.open(file);
     const restarted = makeService(reopened);
+    restarted.saveReviewers(
+      selected.map((name) => ({
+        repo: "",
+        name,
+        trigger: "as needed",
+        instruction: `Updated ${name} review`,
+      })),
+    );
     restarted.sendMessage(key, "Retry specialist triage");
     await restarted.turns.whenIdle(key);
     expect(restarted.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(selected);
     expect(agent.contexts.some(({ reviewerNames }) => reviewerNames)).toBe(false);
     const specialistPrompts = agent.prompts.filter((prompt) => prompt.startsWith("[skill:specialist]"));
     expect(specialistPrompts).toHaveLength(selected.length);
-    for (const prompt of specialistPrompts) expect(prompt).toContain(reviewedPatch);
+    for (const [index, prompt] of specialistPrompts.entries()) {
+      expect(prompt).toContain(reviewedPatch);
+      expect(prompt).toContain(`Updated ${selected[index]} review`);
+    }
     expect(reopened.pendingChatReview(key)).toBeUndefined();
     reopened.close();
+  });
+
+  it("requires approval for saved reviewers above the current soft limit and skips removed reviewers", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    const roster = ["Docs", "API"].map((name) => ({
+      repo: "",
+      name,
+      trigger: "as needed",
+      instruction: `Review ${name}`,
+    }));
+    service.saveReviewers(roster);
+    const promptFile = join(dir, "specialist-review.md");
+    rmSync(promptFile);
+    mkdirSync(promptFile);
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    expect(store.pendingChatReview(key)?.automaticPlan?.reviewers).toHaveLength(2);
+
+    rmSync(promptFile, { recursive: true });
+    seedPrompts(dir);
+    service.saveReviewers([roster[0]]);
+    service.currentConfig.reviewerSoftLimit = 0;
+    service.sendMessage(key, "Retry specialist triage");
+    await service.turns.whenIdle(key);
+
+    expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual([]);
+    const cards = service.messages(key).filter(({ reviewerRequest }) => reviewerRequest === "pending");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].body).toContain('{"reviewers":["Docs"]}');
+    expect(store.pendingChatReview(key)).toBeUndefined();
+    expect(service.startReviewers(key, cards[0].id)).toEqual({ ok: true });
+    await service.turns.whenIdle(key);
+    expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(["Docs"]);
+    store.close();
   });
 
   it("preserves a same-head comment follow-up while specialist triage recovery fails", async () => {

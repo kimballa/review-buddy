@@ -1394,10 +1394,48 @@ export class ReviewService {
     const { key } = pr;
     const { store } = this.deps;
     let related = this.messages(key).filter((m) => m.reviewerRequestId === pending.id);
-    if (pending.automaticPlan) {
-      const { reviewers, context, snapshot } = pending.automaticPlan;
-      const remaining = reviewers.filter(({ name }) => !related.some((m) => m.launch === name));
-      if (remaining.length) {
+    const plan = pending.automaticPlan;
+    if (plan) {
+      const started = new Set(related.flatMap(({ launch }) => (launch ? [launch.toLowerCase()] : [])));
+      const unstarted = plan.reviewers.filter(({ name }) => !started.has(name.toLowerCase()));
+      const configured = new Map(
+        reviewersFor(this.config.reviewAgents, pr.repo).map((reviewer) => [reviewer.name, reviewer]),
+      );
+      const eligible = unstarted.flatMap(({ name }) => configured.get(name) ?? []);
+      const available = eligible.filter(({ name }) => !this.reviewerBusy(key, name));
+      const withinHardLimit = available.slice(0, Math.max(0, this.config.reviewerHardLimit - started.size));
+      const automaticSlots = Math.max(0, this.config.reviewerSoftLimit - started.size);
+      const automatic = withinHardLimit.slice(0, automaticSlots);
+      const needsApproval = withinHardLimit.slice(automaticSlots);
+      if (automatic.length !== unstarted.length) {
+        const removed = unstarted.filter(({ name }) => !configured.has(name));
+        const overLimit = available.slice(withinHardLimit.length);
+        store.transaction(() => {
+          store.updateAutomaticReviewPlan(key, pending.id, plan, automatic);
+          if (needsApproval.length) {
+            store.addMessage(key, "agent", reviewerRequestBody(needsApproval.map(({ name }) => name)), {
+              reviewerRequest: "pending",
+            });
+          }
+          if (removed.length) {
+            store.addMessage(
+              key,
+              "activity",
+              "Reviewers no longer configured: " + removed.map(({ name }) => name).join(", ") + ".",
+            );
+          }
+          if (overLimit.length) {
+            store.addMessage(
+              key,
+              "activity",
+              "Reviewers above the current hard limit: " + overLimit.map(({ name }) => name).join(", ") + ".",
+            );
+          }
+        });
+        this.deps.onChange(key);
+      }
+      if (automatic.length) {
+        const { context, snapshot } = plan;
         const wave = this.waves.get(key)!;
         wave.head = pending.head;
         await this.collectReviews(
@@ -1405,7 +1443,7 @@ export class ReviewService {
           context,
           snapshot.details,
           snapshot.patch,
-          remaining,
+          automatic,
           templateFor("specialist-review", this.deps.promptsDir),
           { id: pending.id, diff: pending.head, outcomes: [], mode: "automatic" },
         );
@@ -1796,9 +1834,12 @@ export class ReviewService {
       });
       return;
     }
-    const available = new Map(reviewers.map((row) => [row.name, row]));
+    const offered = new Set(reviewers.map(({ name }) => name));
+    const available = new Map(
+      reviewersFor(this.config.reviewAgents, pr.repo).map((reviewer) => [reviewer.name, reviewer]),
+    );
     const matches = [...new Set(names)]
-      .flatMap((name) => (typeof name === "string" ? (available.get(name) ?? []) : []))
+      .flatMap((name) => (typeof name === "string" && offered.has(name) ? (available.get(name) ?? []) : []))
       .filter((row) => !this.reviewerBusy(key, row.name));
     const selected = matches
       .filter((row, i) => matches.findIndex((r) => r.name.toLowerCase() === row.name.toLowerCase()) === i)

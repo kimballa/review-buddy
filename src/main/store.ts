@@ -591,6 +591,20 @@ export class Store {
       : undefined;
   }
 
+  updateAutomaticReviewPlan(
+    key: string,
+    id: number,
+    previous: AutomaticReviewPlan,
+    reviewers: Reviewer[],
+  ): void {
+    const updated = this.db
+      .prepare(
+        "UPDATE pending_chat_reviews SET automatic_plan=? WHERE pr_key=? AND request_id=? AND automatic_plan=?",
+      )
+      .run(JSON.stringify({ ...previous, reviewers }), key, id, JSON.stringify(previous));
+    if (!updated.changes) throw new Error("The saved specialist plan changed. Try again.");
+  }
+
   finishChatReview(key: string, id: number): void {
     this.db.prepare("DELETE FROM pending_chat_reviews WHERE pr_key=? AND request_id=?").run(key, id);
   }
