@@ -23,6 +23,7 @@ import type { ReviewerRequestStatus, SaveResult } from "../../../shared/types";
 import { highlight } from "../highlighter";
 import { CODE_REF_CLASS, remarkCodeRefs } from "../../../shared/remarkCodeRefs";
 import { SKILL_URL_SCHEME, remarkSkillRefs } from "../../../shared/remarkSkillRefs";
+import { CopyButton } from "./CopyButton";
 import { Tooltip } from "./Tooltip";
 
 /** Props for a highlighted code block. */
@@ -121,18 +122,7 @@ function QuestionsCard({
   questions: readonly string[];
   onPost: ((markdown: string) => void) | undefined;
 }): ReactElement {
-  const [copyStatus, setCopyStatus] = useState<string>("");
   const markdown: string = questionsMarkdown(questions);
-
-  async function copyQuestions(): Promise<void> {
-    setCopyStatus("");
-    try {
-      await navigator.clipboard.writeText(markdown);
-      setCopyStatus("Copied");
-    } catch {
-      setCopyStatus("Could not copy");
-    }
-  }
 
   return (
     <div className="card questions">
@@ -148,24 +138,7 @@ function QuestionsCard({
             Post as comment…
           </button>
         )}
-        <button className="btn" type="button" onClick={() => void copyQuestions()}>
-          <svg
-            viewBox="0 0 16 16"
-            width="14"
-            height="14"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.4"
-            aria-hidden="true"
-          >
-            <rect x="5.5" y="5.5" width="8.5" height="8.5" rx="1.4" />
-            <path d="M3.5 10.5h-.1A1.4 1.4 0 0 1 2 9.1V3.4A1.4 1.4 0 0 1 3.4 2h5.7a1.4 1.4 0 0 1 1.4 1.4v.1" />
-          </svg>
-          Copy
-        </button>
-        <span className="copy-status" role="status">
-          {copyStatus}
-        </span>
+        <CopyButton text={markdown} />
       </div>
     </div>
   );

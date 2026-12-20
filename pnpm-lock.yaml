@@ -27,6 +27,9 @@ importers:
       '@openai/codex':
         specifier: 0.178.0
         version: 0.178.0
+      '@types/mdast':
+        specifier: 4.0.4
+        version: 4.0.4
       '@types/node':
         specifier: 24.19.5
         version: 24.19.5
@@ -72,6 +75,12 @@ importers:
       remark-gfm:
         specifier: 4.0.1
         version: 4.0.1(supports-color@8.1.1)
+      remark-parse:
+        specifier: 11.0.0
+        version: 11.0.0(supports-color@8.1.1)
+      remark-stringify:
+        specifier: 11.0.0
+        version: 11.0.0
       shiki:
         specifier: 4.6.1
         version: 4.6.1
@@ -81,6 +90,9 @@ importers:
       typescript-eslint:
         specifier: 8.76.0
         version: 8.76.0(eslint@10.17.0(jiti@2.7.0)(supports-color@7.2.0))(supports-color@8.1.1)(typescript@5.9.3)
+      unified:
+        specifier: 11.0.5
+        version: 11.0.5
       vite:
         specifier: 8.4.4
         version: 8.4.4(@types/node@24.19.5)(jiti@2.7.0)
