@@ -22,9 +22,11 @@
     "screenshots": "electron-vite build && node scripts/captureScreenshots.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@openai/codex-sdk": "0.178.0",
     "smol-toml": "1.9.1",
-    "umzug": "3.8.3"
+    "umzug": "3.8.3",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -40,6 +42,7 @@
     "electron-vite": "6.0.0",
     "eslint": "10.17.0",
     "eslint-plugin-react-hooks": "7.1.1",
+    "fuse.js": "7.5.0",
     "globals": "17.15.0",
     "mdast-util-from-markdown": "2.1.0",
     "prettier": "3.10.3",

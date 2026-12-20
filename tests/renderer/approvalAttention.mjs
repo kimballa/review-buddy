@@ -81,8 +81,10 @@ async function run() {
     ghAuth: { problem: "none" },
     permissions: requests,
     proposals: [],
+    chats: [],
     prs: [pr, otherPr],
   }));
+  handle("showTip", () => null);
   handle("getMessages", async (key) => {
     if (key === pr.key && delayedReply) {
       requestedDelayedReply = true;
@@ -339,10 +341,13 @@ async function run() {
   await waitFor(() => !declineNextReviewView, "returning to the window should attempt acknowledgement");
   assert.ok(await render(reviewUpdated), "a declined acknowledgement should leave the border visible");
   await render(() => document.querySelector('textarea[aria-label="Message the agent"]').focus());
-  await waitFor(
-    () => viewedUpdates.length === 3,
-    "the focused window should retry without reactivating the PR",
-  );
+  await waitFor(() => {
+    if (!window.isFocused()) {
+      app.focus({ steal: true });
+      window.focus();
+    }
+    return viewedUpdates.length === 3;
+  }, "the focused window should retry without reactivating the PR");
   assert.ok(await render(targetInView), "the review reply should be visible after switching windows");
   assert.equal(viewedUpdates[2].replyFocused, false);
   assert.equal(

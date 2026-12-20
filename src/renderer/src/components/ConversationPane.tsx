@@ -1,6 +1,7 @@
 // Right-pane view of one PR: header with summary, the agent conversation and activity feed, and a composer.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { TipCard } from "./TipCard";
 import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject } from "react";
 import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
@@ -12,6 +13,7 @@ import type {
   ConversationMessage,
   MessageDetails,
   ToolPermission,
+  Chat,
   TrackedPr,
 } from "../../../shared/types";
 import { ciIndicator } from "../../../shared/ciStatus";
@@ -26,6 +28,7 @@ import { CiIndicator } from "./CiIndicator";
 import { CopyButton } from "./CopyButton";
 import { Markdown } from "./Markdown";
 import { PromptText } from "./PromptText";
+import { useSkillPicker } from "../useSkillPicker";
 import { useSkillNames } from "../useSkillNames";
 import { PrLink } from "./PrLink";
 import { TagChips } from "./TagChips";
@@ -46,7 +49,7 @@ export type ApprovalChat = Pick<ToolPermission, "id" | "conversationId">;
 /** Props for the conversation pane. */
 export interface ConversationPaneProps {
   /** Selected PR. */
-  pr: TrackedPr;
+  pr: TrackedPr | Chat;
   issues: Issue[];
   attachment?: Issue;
   attach: (issue?: Issue) => void;
@@ -138,7 +141,7 @@ function MessageView({
   fileIndex: PrFileIndex | null;
   queued: boolean;
   select: (id: string) => void;
-  onPostQuestions: (markdown: string) => void;
+  onPostQuestions?: (markdown: string) => void;
   skills: ReadonlySet<string>;
   reducedMotion: boolean;
   followDetails: () => void;
@@ -362,6 +365,7 @@ export function ConversationPane({
   onSend,
   onPostComment,
 }: ConversationPaneProps): ReactElement {
+  const attached = !("detached" in pr);
   const requestedChat = approvalChat?.conversationId ?? "";
   const [choice, setChoice] = useState(requestedChat);
   const [tabs, setTabs] = useState<string[]>(requestedChat ? [requestedChat] : []);
@@ -425,12 +429,13 @@ export function ConversationPane({
   const skills: ReadonlySet<string> = useSkillNames(allMessages?.length);
   // Changed files for code-reference links, tagged with the PR and head they describe.
   const [files, setFiles] = useState<{ key: string; index: PrFileIndex | null }>({ key: "", index: null });
-  const filesKey: string = `${pr.key}@${pr.headSha}`;
+  const filesKey: string = `${pr.key}@${attached ? pr.headSha : ""}`;
   const fileIndex: PrFileIndex | null = files.key === filesKey ? files.index : null;
   const threadRef = useRef<HTMLDivElement>(null);
   const followThread = useRef(true);
   const viewedThread = useRef("");
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const picker = useSkillPicker(composerRef, skills, setDraft);
   const lastId: number = messages?.at(-1)?.id ?? 0;
   const followDetails = useCallback((): void => {
     const thread = threadRef.current;
@@ -528,17 +533,18 @@ export function ConversationPane({
 
   useEffect(() => {
     let live: boolean = true;
+    if (!attached) return;
     void window.reviewBuddy.getPrFiles(pr.key).then((index: PrFileIndex | null) => {
       if (live) setFiles({ key: filesKey, index });
     });
     return () => {
       live = false;
     };
-  }, [pr.key, filesKey]);
+  }, [attached, pr.key, filesKey]);
 
   // PRs with a Sync in flight; the IPC call resolves when the (possibly shared) poll settles.
   const [syncingKeys, setSyncingKeys] = useState<ReadonlySet<string>>(new Set());
-  const canSync: boolean = isPolledSection(pr.section);
+  const canSync: boolean = attached && isPolledSection(pr.section);
   const syncing: boolean = canSync && syncingKeys.has(pr.key);
 
   function sync(): void {
@@ -579,11 +585,13 @@ export function ConversationPane({
     event.preventDefault();
     box.focus();
     box.setRangeText(event.key, box.selectionStart, box.selectionEnd, "end");
-    setDraft(box.value);
+    picker.edit(box);
   }
 
   function send(): void {
-    if (draft.trim() && !reviewer) onSend();
+    if (!draft.trim() || reviewer) return;
+    picker.close();
+    onSend();
   }
 
   const queuedCount: number = activity?.queuedMessageIds.length ?? 0;
@@ -598,40 +606,49 @@ export function ConversationPane({
       <header className="pr-header">
         <h1>{pr.title}</h1>
         <div className="meta">
-          <PrLink url={pr.url} prKey={pr.key} text={pr.key} />
-          <span>@{pr.author}</span>
-          <span className="chip">{SECTION_TITLES[pr.section]}</span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <CiIndicator status={pr.ciStatus} lastResult={pr.lastCiResult} detail={pr.ciDetail} />
-            {ciIndicator(pr.ciStatus, pr.lastCiResult, pr.ciDetail).label}
-          </span>
-          {pr.threadsTotal > 0 && (
-            <span>
-              {pr.threadsUnresolved} of {pr.threadsTotal} threads unresolved
-            </span>
+          {attached && (
+            <>
+              {" "}
+              <PrLink url={pr.url} prKey={pr.key} text={pr.key} />
+              <span>@{pr.author}</span>
+              <span className="chip">{SECTION_TITLES[pr.section]}</span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <CiIndicator status={pr.ciStatus} lastResult={pr.lastCiResult} detail={pr.ciDetail} />
+                {ciIndicator(pr.ciStatus, pr.lastCiResult, pr.ciDetail).label}
+              </span>
+              {pr.threadsTotal > 0 && (
+                <span>
+                  {pr.threadsUnresolved} of {pr.threadsTotal} threads unresolved
+                </span>
+              )}
+              {issues.length > 0 && (
+                <span>
+                  {open} / {issues.length} local issues open
+                </span>
+              )}
+              <TagChips pr={pr} />
+            </>
           )}
-          {issues.length > 0 && (
-            <span>
-              {open} / {issues.length} local issues open
-            </span>
-          )}
-          <TagChips pr={pr} />
           <span className="actions">
-            <Tooltip content={canSync ? "Poll GitHub now" : ""}>
-              <button
-                className={`btn sync${syncing ? " busy" : ""}`}
-                onClick={sync}
-                disabled={!canSync || syncing}
-                aria-busy={syncing}
-              >
-                <SyncIcon className="sync-icon" />
-                Sync
-              </button>
-            </Tooltip>
-            <button className="btn" onClick={() => void window.reviewBuddy.openExternal(pr.url)}>
-              <GitHubIcon />
-              GitHub
-            </button>
+            {attached && (
+              <>
+                <Tooltip content={canSync ? "Poll GitHub now" : ""}>
+                  <button
+                    className={`btn sync${syncing ? " busy" : ""}`}
+                    onClick={sync}
+                    disabled={!canSync || syncing}
+                    aria-busy={syncing}
+                  >
+                    <SyncIcon className="sync-icon" />
+                    Sync
+                  </button>
+                </Tooltip>
+                <button className="btn" onClick={() => void window.reviewBuddy.openExternal(pr.url)}>
+                  <GitHubIcon />
+                  GitHub
+                </button>
+              </>
+            )}
             <Tooltip content="Conversations">
               <button
                 className="btn icon"
@@ -642,8 +659,12 @@ export function ConversationPane({
                 <ConversationsIcon />
               </button>
             </Tooltip>
-            <Tooltip content="Close review">
-              <button className="btn icon" aria-label="Close review" onClick={onClose}>
+            <Tooltip content={attached ? "Close review" : "Close conversation"}>
+              <button
+                className="btn icon"
+                aria-label={attached ? "Close review" : "Close conversation"}
+                onClick={onClose}
+              >
                 ×
               </button>
             </Tooltip>
@@ -665,7 +686,7 @@ export function ConversationPane({
             </div>
           </span>
         </div>
-        {pr.summary && (
+        {attached && pr.summary && (
           <div className="summary">
             <div className="summary-label">Summary</div>
             <Markdown source={pr.summary} fileIndex={fileIndex} />
@@ -676,9 +697,11 @@ export function ConversationPane({
         <button aria-pressed={!reviewerId && !showIssues} onClick={() => select("")}>
           Agent{needsApproval.has("") && <ApprovalDot />}
         </button>
-        <button aria-pressed={showIssues} onClick={() => select("issues")}>
-          Issues{open > 0 && " · " + open}
-        </button>
+        {attached && (
+          <button aria-pressed={showIssues} onClick={() => select("issues")}>
+            Issues{open > 0 && " · " + open}
+          </button>
+        )}
         {visibleTabs.map((id) => (
           <span key={id}>
             <button aria-pressed={reviewerId === id} onClick={() => select(id)}>
@@ -699,7 +722,7 @@ export function ConversationPane({
           </span>
         ))}
       </nav>
-      {showIssues ? (
+      {attached && showIssues ? (
         <Issues
           prKey={pr.key}
           repo={pr.repo}
@@ -726,7 +749,11 @@ export function ConversationPane({
               followThread.current = thread.scrollHeight - thread.scrollTop - thread.clientHeight <= 24;
             }}
           >
-            {messages?.length === 0 && <div className="msg activity">No activity yet.</div>}
+            {messages?.length === 0 && (
+              <div className="msg activity">
+                {attached ? "No activity yet." : "Send a message to start a conversation with ReviewBuddy."}
+              </div>
+            )}
             {entries.map(({ message, reasoning }) => {
               const entering: boolean = message.id > appendedAfter && !settled.has(message.id);
               return (
@@ -760,7 +787,7 @@ export function ConversationPane({
                         select={select}
                         fileIndex={fileIndex}
                         queued={activity?.queuedMessageIds.includes(message.id) ?? false}
-                        onPostQuestions={onPostComment}
+                        onPostQuestions={attached ? onPostComment : undefined}
                         skills={skills}
                         reducedMotion={reducedMotion}
                         followDetails={followDetails}
@@ -782,6 +809,13 @@ export function ConversationPane({
             )}
           </div>
           <div>
+            {!reviewer && !!allMessages?.length && (
+              <TipCard
+                conversation={pr.key}
+                follow={followDetails}
+                lastReply={allMessages.findLast((m) => m.role === "agent")?.id}
+              />
+            )}
             {chatPermissions.length > 0 && (
               <div className="chat-permissions" aria-label="Pending agent approvals">
                 {chatPermissions.map((request) => (
@@ -804,40 +838,51 @@ export function ConversationPane({
               </div>
             )}
             <div className="composer">
-              <textarea
-                ref={composerRef}
-                disabled={!!reviewer}
-                value={reviewer ? "" : draft}
-                placeholder={
-                  reviewer
-                    ? "Read-only conversation"
-                    : attachment
-                      ? `Discuss this issue… (${NEWLINE_HINT} to send)`
-                      : `Ask ${agentName} about this PR… (↵ to send, ${NEWLINE_HINT} for a new line)`
-                }
-                aria-label="Message the agent"
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  const action: ComposerKeyAction = composerKeyAction({
-                    key: event.key,
-                    isComposing: event.nativeEvent.isComposing,
-                    keyCode: event.keyCode,
-                    metaKey: event.metaKey,
-                    ctrlKey: event.ctrlKey,
-                    shiftKey: event.shiftKey,
-                  });
-                  if (action === "none") return;
-                  event.preventDefault();
-                  if (action === "submit" || (attachment && (event.metaKey || event.ctrlKey))) {
-                    send();
-                    return;
+              <div className="composer-input">
+                {picker.menu}
+                <textarea
+                  ref={composerRef}
+                  disabled={!!reviewer}
+                  value={reviewer ? "" : draft}
+                  placeholder={
+                    reviewer
+                      ? "Read-only conversation"
+                      : attachment
+                        ? `Discuss this issue… (${NEWLINE_HINT} to send)`
+                        : !attached
+                          ? "Message ReviewBuddy…"
+                          : `Ask ${agentName} about this PR… (↵ to send, ${NEWLINE_HINT} for a new line)`
                   }
-                  // Cmd/Ctrl+Enter insert nothing natively, so add the newline at the caret ourselves.
-                  const textarea: HTMLTextAreaElement = event.currentTarget;
-                  textarea.setRangeText("\n", textarea.selectionStart, textarea.selectionEnd, "end");
-                  setDraft(textarea.value);
-                }}
-              />
+                  aria-label="Message the agent"
+                  aria-autocomplete="list"
+                  aria-controls={picker.listId}
+                  aria-activedescendant={picker.activeId}
+                  onBlur={picker.close}
+                  onSelect={(event) => picker.select(event.currentTarget)}
+                  onChange={(event) => picker.edit(event.currentTarget)}
+                  onKeyDown={(event) => {
+                    if (picker.handleKey(event)) return;
+                    const action: ComposerKeyAction = composerKeyAction({
+                      key: event.key,
+                      isComposing: event.nativeEvent.isComposing,
+                      keyCode: event.keyCode,
+                      metaKey: event.metaKey,
+                      ctrlKey: event.ctrlKey,
+                      shiftKey: event.shiftKey,
+                    });
+                    if (action === "none") return;
+                    event.preventDefault();
+                    if (action === "submit" || (attachment && (event.metaKey || event.ctrlKey))) {
+                      send();
+                      return;
+                    }
+                    // Cmd/Ctrl+Enter insert nothing natively, so add the newline at the caret ourselves.
+                    const textarea: HTMLTextAreaElement = event.currentTarget;
+                    textarea.setRangeText("\n", textarea.selectionStart, textarea.selectionEnd, "end");
+                    picker.edit(textarea);
+                  }}
+                />
+              </div>
               <div className="composer-actions">
                 <button className="btn primary magenta" onClick={send} disabled={!!reviewer || !draft.trim()}>
                   Send

@@ -100,6 +100,8 @@ describe("SQLite migrations", () => {
       "013-tool-calls",
       "014-turn-pause",
       "015-review-update",
+      "016-conversations",
+      "017-reviewer-runs",
     ]);
     expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_context'").get()).toBeUndefined();
     check.close();
@@ -307,4 +309,20 @@ describe("Store user tags", () => {
     store.removeUserTag(key, "PERF");
     expect(store.getPr(key)?.userTags).toEqual([]);
   });
+});
+
+it("persists one card per conversation, with daily and permanent suppression across chats", async () => {
+  const file = tempDb();
+  const store = await Store.open(file);
+  expect(store.showTip("a", ["mcp", "checkout"], "2026-01-01")).toBe("mcp");
+  expect(store.showTip("b", ["mcp", "checkout"], "2026-01-01")).toBe("checkout");
+  store.dismissTip("a", false);
+  store.dismissTip("b", true);
+  store.close();
+  const reopened = await Store.open(file);
+  expect(reopened.showTip("c", ["mcp", "checkout"], "2026-01-01")).toBeNull();
+  expect(reopened.showTip("a", ["mcp", "checkout"], "2026-01-02")).toBeNull();
+  expect(reopened.showTip("c", ["checkout", "mcp"], "2026-01-02")).toBe("mcp");
+  expect(reopened.showTip("c", ["mcp"], "2026-01-03")).toBeNull();
+  reopened.close();
 });

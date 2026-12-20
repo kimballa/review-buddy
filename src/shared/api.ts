@@ -1,6 +1,7 @@
 // IPC contract between the renderer and the main process, exposed on window.reviewBuddy.
 
 import type {
+  Tip,
   Issue,
   IssueFields,
   IssueLocation,
@@ -21,6 +22,9 @@ import type { UserTagCheck } from "./userTags";
 
 /** IPC channel names; the main process registers one handler per invoke channel. */
 export const IPC = {
+  newChat: "rb:newChat",
+  showTip: "rb:showTip",
+  dismissTip: "rb:dismissTip",
   getSnapshot: "rb:getSnapshot",
   getSettings: "rb:getSettings",
   saveSettings: "rb:saveSettings",
@@ -68,6 +72,9 @@ export interface ChangeEvent {
 /** API the preload script exposes to the renderer. */
 export interface ReviewBuddyApi {
   /** Returns the full queue state. */
+  newChat(): Promise<string>;
+  showTip(key: string): Promise<Tip | null>;
+  dismissTip(key: string, hide: boolean): Promise<void>;
   getSnapshot(): Promise<AppSnapshot>;
   getSettings(): Promise<SettingsResult>;
   saveSettings(revision: string, changes: SettingsChanges): Promise<SaveResult>;

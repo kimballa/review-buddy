@@ -2,12 +2,14 @@ import type { DatabaseSync } from "node:sqlite";
 import { Umzug } from "umzug";
 import { chatReviews } from "./chatReviews";
 import { configProposalTool } from "./configProposalTool";
+import { conversations } from "./conversations";
 import { initial } from "./initial";
 import { issues } from "./issues";
 import { messageReview } from "./messageReview";
 import { reviewUpdate } from "./reviewUpdate";
 import { reviewerDetails } from "./reviewerDetails";
 import { reviewerRequestProgress } from "./reviewerRequestProgress";
+import { reviewerRuns } from "./reviewerRuns";
 import { reviewerRequests } from "./reviewerRequests";
 import { reviewerSelectionAttempt } from "./reviewerSelectionAttempt";
 import { reviewerSelectionRetry } from "./reviewerSelectionRetry";
@@ -33,6 +35,8 @@ const migrations = [
   toolCalls,
   turnPause,
   reviewUpdate,
+  conversations,
+  reviewerRuns,
 ];
 
 /** Hold the SQLite write lock from reading the ledger through committing all pending changes. */

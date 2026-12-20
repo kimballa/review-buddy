@@ -63,6 +63,13 @@ export interface PrRef {
   number: number;
 }
 
+export interface Chat {
+  detached: true;
+  key: string;
+  title: string;
+}
+export type Tip = "mcp" | "checkout" | "reviewers";
+
 /** One pull request tracked in the queue, as persisted in the state database. */
 export interface TrackedPr {
   mine?: boolean;
@@ -159,7 +166,8 @@ export interface ConversationMessage {
 export type ProposalStatus = "pending" | "approved" | "rejected";
 
 /** Config keys an agent may propose to change; anything else is rejected at parse time. */
-export type ProposableConfigKey = "default_repo" | "personal_code_paths" | "poll_interval_seconds";
+export type ProposableConfigKey =
+  "working_directory" | "add_reviewer" | "default_repo" | "personal_code_paths" | "poll_interval_seconds";
 
 /** An agent-proposed configuration change awaiting the user's decision. */
 export interface ConfigProposal {
@@ -169,8 +177,13 @@ export interface ConfigProposal {
   prKey: string;
   /** TOML key to change. */
   key: ProposableConfigKey;
-  /** Proposed new value; a string list for `personal_code_paths`, a number or string otherwise. */
-  value: string | number | string[];
+  /** Proposed new value; including the target repository for scoped additions. */
+  value:
+    | string
+    | number
+    | string[]
+    | { repo: string; path: string }
+    | Pick<Reviewer, "repo" | "name" | "trigger" | "instruction">;
   /** Agent's explanation for the change. */
   reason: string;
   /** Current decision state. */
@@ -229,6 +242,7 @@ export interface ConfigView {
 
 /** Everything the renderer needs to draw the queue. */
 export interface AppSnapshot {
+  chats: Chat[];
   autoApprove: boolean;
   permissions: ToolPermission[];
   /** All tracked PRs, sorted by section then position. */

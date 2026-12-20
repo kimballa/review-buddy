@@ -9,9 +9,21 @@
 // per episode (background polls keep a dismissed banner hidden, a Sync shows it again), a
 // successful call clears it, and Check again clears it and polls once gh is signed in.
 
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { reviewPermissions } from "../src/main/agents/codexPermissions";
+import { createMcpServer } from "../src/main/mcp/mcpServer";
 import { createHash } from "node:crypto";
 import { seedPrompts } from "../src/main/skills";
-import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  realpathSync,
+  symlinkSync,
+  renameSync,
+  mkdirSync,
+  writeFileSync,
+  mkdtempSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -159,6 +171,7 @@ function makeService(store: Store): ReviewService {
   const configFile = new ConfigFile(join(dir, "config.toml"));
   return new ReviewService({
     promptsDir: dir,
+    skillRoots: [join(dir, "skills")],
     store,
     github: new GhCliClient(stubGh),
     agent,
@@ -2163,6 +2176,66 @@ describe("chat review controls", () => {
     store.close();
   });
 
+  it("recovers an unfinished chat specialist after reopen and preserves its older MCP report", async () => {
+    const { store, service } = await setup();
+    store.addMessage(key, "agent", "previous report", {
+      reviewer: "DB",
+      reviewHead: "older",
+      reviewStatus: "completed",
+    });
+    const id = store.beginChatReview(key, pr.head, "original patch");
+    store.addMessage(key, "activity", "Launching DB...", {
+      launch: "DB",
+      reviewerRequestId: id,
+      reviewHead: pr.head,
+    });
+    store.addMessage(key, "activity", "ReviewBuddy requested a review.", {
+      reviewer: "DB",
+      reviewStatus: "running",
+      reviewHead: pr.head,
+    });
+    store.movePr(key, "done", 0);
+    service.close();
+    store.close();
+
+    const file = join(dir, "review.sqlite");
+    const reopened = await Store.open(file);
+    const restarted = makeService(reopened);
+    const server = createMcpServer(file);
+    const client = new Client({ name: "test", version: "1" });
+    try {
+      const [left, right] = InMemoryTransport.createLinkedPair();
+      await server.connect(left);
+      await client.connect(right);
+      const status = async () => {
+        const response = await client.callTool({
+          name: "list_subagents",
+          arguments: { pr: key, includeReports: true },
+        });
+        const content = response.content as { text: string }[];
+        return JSON.parse(content[0].text).result;
+      };
+      expect(await status()).toMatchObject([{ reviewer: "DB", run_status: "running" }]);
+      restarted.startPolling();
+      await restarted.turns.whenIdle(key);
+      expect(reopened.pendingChatReview(key)).toBeUndefined();
+      expect(await status()).toMatchObject([
+        {
+          reviewer: "DB",
+          run_status: "interrupted",
+          run_head_sha: pr.head,
+          report_head_sha: "older",
+          report: "previous report",
+        },
+      ]);
+    } finally {
+      await client.close();
+      await server.close();
+      restarted.close();
+      reopened.close();
+    }
+  });
+
   it("retains chat after failed triage until an explicit retry", async () => {
     const { store, service } = await setup();
     const id = store.beginChatReview(key, pr.head, "original patch");
@@ -2893,5 +2966,355 @@ it("keeps simultaneous native requests scoped to their chats with Auto on", asyn
   ]);
   await expect(ask(keys[0], "late")).rejects.toThrow();
   expect(service.snapshot().permissions).toEqual([]);
+  store.close();
+});
+
+it("starts detached chats on user input, resumes the thread and requires approval for MCP even in Auto", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  service.setAutoApprove(true);
+  const key = service.newChat();
+  expect(agent.contexts).toHaveLength(0);
+  expect(service.snapshot().prs).toEqual([]);
+  service.sendMessage(key, "hello");
+  await service.turns.whenIdle(key);
+  expect(calls).toEqual([]);
+  expect(agent.contexts[0].workingDirectory).toBeUndefined();
+  expect(agent.contexts[0].tools?.specs).not.toContainEqual(expect.objectContaining({ name: "CreateIssue" }));
+  expect(store.listChats()[0].title).toBe("hello");
+  const previous = store.getAgentThreadId(key);
+  expect(previous).toBeTruthy();
+  let denied = "";
+  agent.runTurn = async ({ tools, threadId }) => {
+    expect(threadId).toBe(previous);
+    await tools!.call("SetupMcp", { client: "codex" }).catch((e) => (denied = e.message));
+    return { text: "done", threadId };
+  };
+  service.sendMessage(key, "Set up Codex");
+  await vi.waitFor(() => expect(service.snapshot().permissions[0]?.tool).toBe("SetupMcp"));
+  service.decideTool(service.snapshot().permissions[0].id, false);
+  await service.turns.whenIdle(key);
+  expect(denied).toContain("denied");
+  expect(store.pendingChatMessages()).toEqual([]);
+  store.close();
+});
+
+it("adds a checkout and reviewer only on approval and preserves other repo settings", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = service.newChat();
+  agent.runTurn = async ({ tools, threadId }) => {
+    const propose = (key: string, value: object) =>
+      tools!.call("ProposeConfigChange", { key, value, reason: "requested" });
+    await propose("working_directory", { repo: "o/r", path: dir });
+    await propose("add_reviewer", { repo: "o/r", name: "DB", trigger: "SQL", instruction: "Check locks" });
+    return { text: "queued", threadId };
+  };
+  service.sendMessage(key, "configure o/r");
+  await service.turns.whenIdle(key);
+  expect(service.currentConfig.repositories["o/r"]).toBeUndefined();
+  const [checkout, reviewer] = service.snapshot().proposals;
+  expect(service.decideProposal(checkout.id, true)).toEqual({ ok: true });
+  expect(service.currentConfig.reviewAgents).toHaveLength(0);
+  expect(service.decideProposal(reviewer.id, true)).toEqual({ ok: true });
+  const saved = new ConfigFile(join(dir, "config.toml")).read();
+  expect(saved.repositories["o/r"].workingDirectory).toBe(realpathSync(dir));
+  expect(saved.reviewAgents).toMatchObject([{ repo: "o/r", name: "DB", instruction: "Check locks" }]);
+  store.close();
+});
+
+it("chooses tips from Codex registration, checkout and applicable reviewers", async () => {
+  const store = await Store.open(":memory:");
+  const codexHome = join(dir, "codex");
+  mkdirSync(codexHome);
+  vi.stubEnv("CODEX_HOME", codexHome);
+  try {
+    const service = makeService(store);
+    const chat = service.newChat();
+    expect(service.showTip(chat)).toBe("mcp");
+    writeFileSync(join(codexHome, "config.toml"), '[mcp_servers.reviewbuddy]\ncommand="node"\n');
+    expect(service.showTip(chat)).toBeNull();
+    const add = (number: number) =>
+      store.insertPr({ repo: "o/r", number, title: "", url: "", author: "", state: "open" }).key;
+    const key = add(1);
+    expect(service.showTip(key)).toBe("checkout");
+    const proposal = store.addProposal(
+      key,
+      "working_directory",
+      { repo: "o/r", path: realpathSync(dir) },
+      "test",
+    );
+    expect(service.decideProposal(proposal.id, true)).toEqual({ ok: true });
+    expect(service.showTip(key)).toBeNull();
+    expect(service.showTip(add(2))).toBe("reviewers");
+    service.saveReviewers([{ repo: "", name: "DB", instruction: "Check locks", trigger: "sql" }]);
+    expect(service.showTip(add(3))).toBeNull();
+  } finally {
+    vi.unstubAllEnvs();
+    store.close();
+  }
+});
+
+it("invokes slash skills only for the requesting chat turn and preserves the original transcript", async () => {
+  const store = await Store.open(":memory:");
+  try {
+    const service = makeService(store);
+    const folder = join(dir, "skills", "audit");
+    mkdirSync(folder, { recursive: true });
+    const path = join(folder, "SKILL.md");
+    writeFileSync(path, "Check boundaries.");
+    patchText += "+ Run /audit\n";
+    await service.addPr("o/r#7");
+    await service.turns.whenIdle("o/r#7");
+    expect(agent.contexts[0].skills).toBeUndefined();
+    for (const key of ["o/r#7", service.newChat()]) {
+      service.sendMessage(key, "Please /audit");
+      await service.turns.whenIdle(key);
+      expect(agent.contexts.at(-1)?.skills).toEqual([{ name: "audit", path }]);
+      expect(agent.prompts.at(-1)).toContain("Please $audit");
+      expect(store.listMessages(key).findLast((message) => message.role === "user")?.body).toBe(
+        "Please /audit",
+      );
+      service.sendMessage(key, "Explain `/audit`");
+      await service.turns.whenIdle(key);
+      expect(agent.contexts.at(-1)?.skills).toEqual([]);
+    }
+  } finally {
+    store.close();
+  }
+});
+
+it("lists effective reviewer scopes and progressively discloses prompts in standalone and PR chat", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = store.insertPr({ repo: "o/r", number: 7, author: "", title: "", url: "", state: "open" }).key;
+  const global = { name: "API", trigger: "routes", instruction: "Check auth", repo: "" };
+  const db = { name: "DB", trigger: "SQL", instruction: "Check locks", repo: "o/r" };
+  service.saveReviewers([global, db, { ...db, repo: "o/other", name: "Other" }]);
+  for (const chat of [service.newChat(), key]) {
+    const results: unknown[] = [];
+    agent.runTurn = async ({ tools, threadId }) => {
+      for (const query of [{}, { repo: "o/r", detail: "triggers" }, { repo: "o/r", detail: "instructions" }])
+        results.push(await tools!.call("ListReviewers", query));
+      if (chat === key)
+        await tools!.call("ListReviewers", { repo: "o/other" }).catch((e) => results.push(e.message));
+      return { text: "done", threadId };
+    };
+    service.sendMessage(chat, "list reviewers");
+    await service.turns.whenIdle(chat);
+    const names = [
+      { name: "API", scope: "global", repo: null },
+      { name: "DB", scope: "repository", repo: "o/r" },
+    ];
+    expect(results[0]).toEqual(chat === key ? names : names.slice(0, 1));
+    expect(results[1]).toEqual(names.map((entry, i) => ({ ...entry, trigger: [global, db][i].trigger })));
+    expect(results[2]).toEqual([
+      { ...global, ...names[0] },
+      { ...db, ...names[1] },
+    ]);
+    if (chat === key) expect(results[3]).toContain("this PR");
+  }
+  store.close();
+});
+
+it.each(["missing", "symlink"])("saves personal paths with an unchanged %s checkout", async (kind) => {
+  const store = await Store.open(":memory:");
+  try {
+    const workingDirectory = join(realpathSync(dir), kind);
+    if (kind === "symlink") symlinkSync(realpathSync(dir), workingDirectory);
+    const file = new ConfigFile(join(dir, "config.toml"));
+    file.save({ ...file.read(), repositories: { "o/r": { personalCodePaths: [], workingDirectory } } });
+    const service = makeService(store);
+    const draft = service.getSettings();
+    if (!draft.ok) throw new Error(draft.error);
+    const personalCodePaths = ["src/"];
+    const repositories = { "o/r": { personalCodePaths, workingDirectory: ` ${workingDirectory} ` } };
+    expect(await service.saveSettings(draft.revision, { repositories }, async () => true)).toEqual({
+      ok: true,
+    });
+    expect(file.read().repositories["o/r"]).toEqual({ personalCodePaths, workingDirectory });
+    await expect(
+      reviewPermissions(defaultConfig().agent, dir, process.execPath, workingDirectory),
+    ).rejects.toThrow(kind === "missing" ? "unavailable" : "different directory");
+  } finally {
+    store.close();
+  }
+});
+
+it("guides existing symlink checkouts through explicit canonical confirmation in Settings", async () => {
+  const store = await Store.open(":memory:");
+  try {
+    const checkout = join(realpathSync(dir), "checkout");
+    const alias = join(realpathSync(dir), "alias");
+    mkdirSync(checkout);
+    symlinkSync(checkout, alias);
+    const file = new ConfigFile(join(dir, "config.toml"));
+    const repositories = (workingDirectory: string) => ({
+      "o/r": { personalCodePaths: [], workingDirectory },
+    });
+    file.save({ ...file.read(), repositories: repositories(alias) });
+    const service = makeService(store);
+    const permissions = (path: string) =>
+      reviewPermissions(defaultConfig().agent, dir, process.execPath, path);
+    await expect(permissions(alias)).rejects.toThrow(checkout);
+    await expect(permissions(alias)).rejects.toThrow(
+      "Settings → Edit config → Repositories → Working directory",
+    );
+    const draft = service.getSettings();
+    if (!draft.ok) throw Error(draft.error);
+    const save = (path: string) =>
+      service.saveSettings(draft.revision, { repositories: repositories(path) }, async () => true);
+    const otherAlias = join(realpathSync(dir), "other-alias");
+    symlinkSync(checkout, otherAlias);
+    expect(await save(otherAlias)).toMatchObject({ ok: false, error: expect.stringContaining(checkout) });
+    expect(await save(join(dir, "missing"))).toMatchObject({ ok: false });
+    expect(file.read().repositories).toEqual(repositories(alias));
+    expect(await save(checkout)).toEqual({ ok: true });
+    expect(file.read().repositories).toEqual(repositories(checkout));
+    expect((await permissions(service.currentConfig.repositories["o/r"].workingDirectory)).checkout).toBe(
+      checkout,
+    );
+  } finally {
+    store.close();
+  }
+});
+
+it("pins the displayed checkout and leaves failed replacements pending", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = service.newChat();
+  const checkout = join(realpathSync(dir), "checkout");
+  const link = join(dir, "alias");
+  mkdirSync(checkout);
+  symlinkSync(checkout, link);
+  agent.runTurn = async ({ tools, threadId }) => {
+    await tools!.call("ProposeConfigChange", {
+      key: "working_directory",
+      value: { repo: "o/r", path: link },
+      reason: "requested",
+    });
+    return { text: "done", threadId };
+  };
+  service.sendMessage(key, "connect");
+  await service.turns.whenIdle(key);
+  const [proposal] = service.snapshot().proposals;
+  expect(proposal.value).toEqual({ repo: "o/r", path: checkout });
+  renameSync(link, link + "-old");
+  symlinkSync(dir, link);
+  expect(service.decideProposal(proposal.id, true)).toEqual({ ok: true });
+  renameSync(checkout, checkout + "-old");
+  symlinkSync(dir, checkout);
+  await expect(reviewPermissions(defaultConfig().agent, dir, process.execPath, checkout)).rejects.toThrow(
+    "different directory",
+  );
+  for (const path of [checkout, join(dir, "missing"), join(dir, "config.toml")]) {
+    const pending = store.addProposal(key, "working_directory", { repo: "o/r", path }, "test");
+    expect(service.decideProposal(pending.id, true)).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/directory/),
+    });
+    expect(store.getProposal(pending.id)?.status).toBe("pending");
+    expect(new ConfigFile(join(dir, "config.toml")).read().repositories["o/r"].workingDirectory).toBe(
+      checkout,
+    );
+  }
+  store.close();
+});
+
+it("retries a reviewer approval after TOML succeeds and SQLite fails, preserving conflicts", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = service.newChat();
+  const value = { repo: "o/r", name: "DB", trigger: "SQL", instruction: "Check locks" };
+  const proposal = store.addProposal(key, "add_reviewer", value, "test");
+  vi.spyOn(store, "setProposalStatus").mockImplementationOnce(() => {
+    throw Error("interrupted");
+  });
+  expect(() => service.decideProposal(proposal.id, true)).toThrow("interrupted");
+  expect(service.decideProposal(proposal.id, true)).toEqual({ ok: true });
+  expect(store.getProposal(proposal.id)?.status).toBe("approved");
+  const conflict = store.addProposal(key, "add_reviewer", { ...value, instruction: "Different" }, "test");
+  expect(service.decideProposal(conflict.id, true)).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("Duplicate"),
+  });
+  expect(store.getProposal(conflict.id)?.status).toBe("pending");
+  expect(service.currentConfig.reviewAgents).toMatchObject([value]);
+  store.close();
+});
+
+it.each(["missing", "archived", "dispatching"] as const)(
+  "handles a %s standalone thread without replaying active input",
+  async (reason) => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = service.newChat();
+    service.sendMessage(key, "earlier");
+    await service.turns.whenIdle(key);
+    expect(agent.contexts[0].history).toEqual([]);
+    store.setAgentThreadId(key, "old");
+    agent.runTurn = async (c) => {
+      agent.contexts.push(c);
+      if (c.threadId) {
+        if (reason === "dispatching") c.onChatDelivery?.("dispatching");
+        throw new ReviewThreadResumeError(reason === "archived" ? reason : "missing", c.threadId);
+      }
+      return { text: "recovered", threadId: "new" };
+    };
+    service.sendMessage(key, "current");
+    await service.turns.whenIdle(key);
+    expect(agent.contexts.slice(1).map((c) => c.threadId)).toEqual(
+      reason === "missing" ? ["old", ""] : ["old"],
+    );
+    expect(store.getAgentThreadId(key)).toBe(reason === "missing" ? "new" : "old");
+    const history = agent.contexts.at(-1)!.history;
+    expect(history.filter((m) => m.role === "user").map((m) => m.body)).toEqual(["earlier"]);
+    expect(history.some((m) => m.role === "agent")).toBe(true);
+    store.close();
+  },
+);
+
+it("uses the enabled catalog and reports a stale selection before dispatch", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = service.newChat();
+  const catalog = new Map<string, string | null>([
+    ["enabled", "/plugin/SKILL.md"],
+    ["disabled", null],
+  ]);
+  Object.assign(agent, { listSkills: async () => catalog });
+  expect([...(await service.skills())]).toEqual([["enabled", "/plugin/SKILL.md"]]);
+  service.sendMessage(key, "/enabled");
+  await service.turns.whenIdle(key);
+  expect(agent.contexts[0].skills).toEqual([{ name: "enabled", path: "/plugin/SKILL.md" }]);
+  catalog.clear();
+  service.sendMessage(key, "/enabled");
+  await service.turns.whenIdle(key);
+  expect(agent.contexts).toHaveLength(1);
+  expect(store.listMessages(key).at(-1)?.body).toContain("disabled or unavailable");
+  expect(store.pendingChatMessages()).toEqual([]);
+  store.close();
+});
+
+it("suppresses only the empty tip sentinel and keeps other answers", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  vi.spyOn(service, "showTip").mockReturnValue(null);
+  const key = service.newChat();
+  for (const text of ["none", "Here is the answer.", "none"]) {
+    const check = text !== "none" || !store.getAgentThreadId(key);
+    agent.runTurn = async ({ tools }) => {
+      if (check) await tools!.call("ShowTip", {});
+      return { text, threadId: "thread" };
+    };
+    service.sendMessage(key, check ? "/show-motd" : "what changed?");
+    await service.turns.whenIdle(key);
+  }
+  expect(
+    store
+      .listMessages(key)
+      .filter((m) => m.role === "agent")
+      .map((m) => m.body),
+  ).toEqual(["Here is the answer.", "none"]);
   store.close();
 });

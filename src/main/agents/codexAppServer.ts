@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import type { ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import type { Readable, Writable } from "node:stream";
@@ -161,6 +161,8 @@ const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
 // ReviewBuddy launches specialists itself so each launch goes through its limits and approvals.
 export const REVIEW_TOOL_CONFIG = {
   agents: { enabled: false },
+  // Supply a complete disabled entry even before the user has registered a transport.
+  mcp_servers: { reviewbuddy: { command: "/usr/bin/false", enabled: false } },
   features: { multi_agent: false, multi_agent_v2: false },
 } as const;
 
@@ -198,6 +200,8 @@ export class CodexAppServer {
         "request_permissions_tool",
         "-c",
         `agents.enabled=${REVIEW_TOOL_CONFIG.agents.enabled}`,
+        "-c",
+        'mcp_servers.reviewbuddy={command="/usr/bin/false",enabled=false}',
         ...Object.entries(REVIEW_TOOL_CONFIG.features).flatMap(([feature, enabled]) => [
           "-c",
           `features.${feature}=${enabled}`,
@@ -232,6 +236,9 @@ export class CodexAppServer {
       fields(await this.request("config/read", { cwd: this.cwd, includeLayers: false })).config,
     );
     if (fields(config.agents).enabled !== false) throw new Error(error);
+    const inbox = fields(config.mcp_servers).reviewbuddy;
+    if (inbox !== undefined && fields(inbox).enabled !== false)
+      throw new Error("ReviewBuddy MCP must be disabled for internal reviews.");
 
     const remaining = new Set(Object.keys(REVIEW_TOOL_CONFIG.features));
     let cursor: string | undefined;
@@ -246,6 +253,20 @@ export class CodexAppServer {
       cursor = typeof page.nextCursor === "string" ? page.nextCursor : undefined;
     } while (remaining.size && cursor);
     if (remaining.size) throw new Error(error);
+  }
+
+  async listSkills(refresh: boolean): Promise<Map<string, string | null>> {
+    await this.ready;
+    const response = fields(await this.request("skills/list", { cwds: [this.cwd], forceReload: refresh }));
+    const entries = Array.isArray(response.data) ? fields(response.data[0]).skills : undefined;
+    if (!Array.isArray(entries)) throw new Error("Codex did not return a skill catalog.");
+    const result = new Map<string, string | null>();
+    for (const item of entries) {
+      const { name, path, enabled } = fields(item);
+      if (typeof name !== "string" || result.get(name)) continue;
+      result.set(name, enabled === true && typeof path === "string" && isAbsolute(path) ? path : null);
+    }
+    return result;
   }
 
   close(): void {
@@ -418,7 +439,12 @@ export class CodexAppServer {
         ...turnOptions,
         ...defaults,
         threadId: id,
-        input: [{ type: "text", text: input, text_elements: [] }],
+        input: [
+          // Codex scans each text item for $mentions, even inside code and quoted patches.
+          // Preserve every character and let only the explicit skill items select skills.
+          ...input.split(/(?<=\$)/).map((text) => ({ type: "text", text, text_elements: [] })),
+          ...(conversation.skills ?? []).map(({ name, path }) => ({ type: "skill", name, path })),
+        ],
         outputSchema,
       })
         .then((result) => {

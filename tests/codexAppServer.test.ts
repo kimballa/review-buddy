@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  realpathSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -749,7 +757,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
       prKey: "o/r#7",
       threadId: "",
       history: [],
-      workingDirectory: checkout,
+      workingDirectory: realpathSync(checkout),
       onTool: (...event) => mainTools.push(event),
       onNativeReviewer: (event) => {
         if (event.tool) childTools.push(event);
@@ -1224,3 +1232,39 @@ it.each(["agents enabled", "managed v2"] as const)(
     }
   },
 );
+
+it("submits explicit skills alongside the text in turn/start", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-skill-input-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+ const send=message=>process.stdout.write(JSON.stringify(message)+"\\n");
+ require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+  const {method,id,params}=JSON.parse(line);
+  if(method==="initialize")send({id,result:{}});
+  ${nativeAgentPolicyReplies()}
+  if(method==="project/create")send({id,error:{code:-1,message:"unsupported"}});
+  if(method==="thread/start")send({id,result:{thread:{id:"main"},activePermissionProfile:{id:"reviewbuddy"},approvalsReviewer:"user"}});
+  if(method==="turn/start"){
+   require("node:fs").writeFileSync("inputs",JSON.stringify(params.input));
+   const turn={id:"turn",status:"completed"};
+   send({id,result:{turn}});
+   send({method:"turn/completed",params:{threadId:"main",turn}});
+  }
+ });
+ `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  const skill = { name: "audit", path: join(cwd, "audit", "SKILL.md") };
+  try {
+    await agent.runTurn({ prKey: "chat:1", threadId: "", history: [], skills: [skill] }, "$audit");
+    expect(JSON.parse(readFileSync(join(cwd, "inputs"), "utf8"))).toMatchObject([
+      { type: "text", text: "$" },
+      { type: "text", text: expect.stringContaining("audit") },
+      { type: "skill", ...skill },
+    ]);
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

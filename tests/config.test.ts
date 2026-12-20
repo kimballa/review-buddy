@@ -12,6 +12,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -263,11 +264,12 @@ instruction = "Review the docs."
   const view = settingsView(config, ["O/R", "team/pr"]);
   expect(view.hasGithubToken).toBe(true);
   expect(JSON.stringify(view)).not.toContain("saved-token");
+  const checkout = realpathSync(tmpdir());
   const edited = applySettings(config, {
     prefersReducedMotion: true,
     repositories: {
       "o/r": null,
-      "new/empty": { personalCodePaths: [], workingDirectory: " /new/checkout " },
+      "new/empty": { personalCodePaths: [], workingDirectory: ` ${checkout} ` },
     },
   });
   const saved = parseConfig(renderConfig(edited));
@@ -275,7 +277,7 @@ instruction = "Review the docs."
     reviewerLogin: "manual",
     prefersReducedMotion: true,
     agent: { githubToken: "saved-token" },
-    repositories: { "new/empty": { personalCodePaths: [], workingDirectory: "/new/checkout" } },
+    repositories: { "new/empty": { personalCodePaths: [], workingDirectory: checkout } },
     reviewAgents: config.reviewAgents,
     showDone: false,
   });

@@ -51,6 +51,17 @@ async function run() {
   });
   const detailReads = [];
   let reducedMotion = true;
+  const chats = [];
+  const sent = [];
+  ipcMain.handle("rb:newChat", () => {
+    chats.push({ key: "chat:1", title: "New conversation", detached: true });
+    window.webContents.send("rb:changed", {});
+    return "chat:1";
+  });
+  ipcMain.handle("rb:sendMessage", (_event, key, body) => {
+    sent.push([key, body]);
+    return { ok: true };
+  });
   ipcMain.handle("rb:getSnapshot", () => ({
     autoApprove: false,
     activity: {},
@@ -64,9 +75,11 @@ async function run() {
     ghAuth: { problem: "none" },
     permissions: [],
     proposals: [],
+    chats,
     prs: [pr],
   }));
-  ipcMain.handle("rb:getMessages", () => messages);
+  ipcMain.handle("rb:showTip", () => null);
+  ipcMain.handle("rb:getMessages", (_event, key) => (key === pr.key ? messages : []));
   ipcMain.handle("rb:getMessageDetails", (_event, key, id) => {
     assert.equal(key, pr.key);
     detailReads.push(id);
@@ -80,7 +93,14 @@ async function run() {
   });
   ipcMain.handle("rb:getIssues", () => []);
   ipcMain.handle("rb:getPrFiles", () => null);
-  ipcMain.handle("rb:listSkills", () => []);
+  ipcMain.handle("rb:listSkills", () => [
+    "first-look",
+    "setup-mcp",
+    "tools:audit",
+    "follow-up",
+    "a".repeat(200),
+    ...Array.from({ length: 12 }, (_, i) => "test-" + i),
+  ]);
 
   const render = (read, ...args) =>
     window.webContents.executeJavaScript(`(${read})(...${JSON.stringify(args)})`);
@@ -180,6 +200,79 @@ async function run() {
     { singleLine: true, caret: '"▮"', animation: "type-line", rowAnimation: "msg-enter" },
     { singleLine: false, caret: "none", animation: "none", rowAnimation: "msg-enter" },
   ]);
+
+  await render(() => document.querySelector(".chats button").click());
+  await waitFor(() =>
+    render(() => document.querySelector(".thread")?.textContent.includes("Send a message")),
+  );
+  assert.deepEqual(sent, []);
+  assert.equal(await render(() => document.querySelector(".pr-header .sync")), null);
+  await render(() => document.querySelector(".composer textarea").focus());
+  const key = (key) =>
+    render(
+      (key) =>
+        document
+          .querySelector(".composer textarea")
+          .dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })),
+      key,
+    );
+  const value = () => render(() => document.querySelector(".composer textarea").value);
+  const selected = () =>
+    render(() => document.querySelector(".skill-picker [aria-selected=true]")?.textContent);
+  await window.webContents.insertText("Hello /");
+  await waitFor(selected);
+  assert.deepEqual(
+    await render(() => {
+      const menu = document.querySelector(".skill-picker");
+      const box = document.querySelector(".composer textarea").getBoundingClientRect();
+      const rect = menu.getBoundingClientRect();
+      return [
+        rect.width === box.width,
+        rect.bottom <= box.top,
+        menu.scrollHeight > menu.clientHeight,
+        menu.clientHeight / menu.firstElementChild.offsetHeight,
+      ];
+    }),
+    [true, true, true, 10],
+  );
+  await key("ArrowDown");
+  assert.equal(await selected(), "/first-look");
+  await key("ArrowUp");
+  assert.equal(await selected(), "/" + "a".repeat(200));
+  await window.webContents.insertText("setp");
+  assert.equal(await selected(), "/setup-mcp");
+  await key("Enter");
+  assert.equal(await value(), "Hello /setup-mcp ");
+  await window.webContents.insertText("/fol");
+  await key("Tab");
+  assert.equal(await value(), "Hello /setup-mcp /follow-up ");
+  await window.webContents.insertText("/");
+  await key("Escape");
+  assert.equal(await selected(), undefined);
+  await window.webContents.insertText(" /");
+  await render(() => {
+    const row = document.querySelectorAll(".skill-picker [role=option]")[1];
+    row.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+  });
+  assert.equal(await selected(), "/first-look");
+  await render(() => document.querySelector(".skill-picker [aria-selected=true]").click());
+  assert.equal(await value(), "Hello /setup-mcp /follow-up / /first-look ");
+  await window.webContents.insertText("/tools:au");
+  assert.equal(await selected(), "/tools:audit");
+  await key("Tab");
+  assert.equal(await value(), "Hello /setup-mcp /follow-up / /first-look /tools:audit ");
+  assert.deepEqual(sent, []);
+  await window.webContents.insertText("\n```r\n/");
+  assert.equal(await selected(), undefined);
+  const finalDraft = await value();
+  await render(() =>
+    document
+      .querySelector(".composer textarea")
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+  );
+  await waitFor(() => sent.length > 0);
+  assert.deepEqual(sent, [["chat:1", finalDraft]]);
+  await waitFor(async () => (await value()) === "");
 }
 
 async function waitFor(check) {

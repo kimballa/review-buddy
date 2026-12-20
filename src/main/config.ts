@@ -11,19 +11,27 @@ import {
   openSync,
   readFileSync,
   readlinkSync,
+  statSync,
   realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { REPO_PATTERN } from "../shared/prInput";
 import { isPollInterval, MAX_POLL_SECONDS, MIN_POLL_SECONDS } from "../shared/settings";
 import type { AgentSandboxMode, RepositorySettings, SettingsFields, SettingsView } from "../shared/settings";
 import { isCursorPreference, toThemePreference } from "../shared/theme";
-import type { CursorPreference, ProposableConfigKey, Reviewer, ThemePreference } from "../shared/types";
+import type {
+  ConfigProposal,
+  CursorPreference,
+  ProposableConfigKey,
+  Reviewer,
+  ThemePreference,
+} from "../shared/types";
 import { log } from "./log";
 
 /** Agent settings from the `[agent]` table. */
@@ -353,6 +361,28 @@ ${[...repositories, renderReviewers(config.reviewAgents)].filter(Boolean).join("
 `;
 }
 
+export function checkoutPath(checkout: string, runtime: string): string {
+  return checkout.startsWith("~/") ? join(homedir(), checkout.slice(2)) : resolve(runtime, checkout);
+}
+
+export function requireCanonicalCheckout(path: string, target: string): void {
+  if (path !== target)
+    throw new Error(
+      `Repository checkout ${path} resolves to a different directory. If you trust the target, enter ${target} in Settings → Edit config → Repositories → Working directory and save.`,
+    );
+}
+
+/** A proposal authorizes the exact checkout shown in its approval card. */
+export function canonicalCheckout(path: string): string {
+  try {
+    const canonical = realpathSync(path);
+    if (statSync(canonical).isDirectory()) return canonical;
+  } catch {
+    /* Report the submitted path without platform-specific errors. */
+  }
+  throw new Error("Checkout must be an existing, accessible directory: " + path);
+}
+
 /**
  * Returns a copy of the configuration with one agent-proposable key changed.
  *
@@ -365,10 +395,51 @@ ${[...repositories, renderReviewers(config.reviewAgents)].filter(Boolean).join("
 export function applyConfigChange(
   config: AppConfig,
   key: ProposableConfigKey,
-  value: string | number | string[],
+  value: ConfigProposal["value"],
   repo?: string,
 ): AppConfig {
   switch (key) {
+    case "working_directory": {
+      if (
+        typeof value !== "object" ||
+        !("path" in value) ||
+        !isAbsolute(value.path) ||
+        !REPO_PATTERN.test(value.repo)
+      )
+        throw new Error("Specify a repository and absolute working directory.");
+      if (canonicalCheckout(value.path) !== value.path)
+        throw new Error("Checkout target changed. Request a new proposal for the canonical directory.");
+      const target = value.repo.toLowerCase();
+      return {
+        ...config,
+        repositories: {
+          ...config.repositories,
+          [target]: {
+            personalCodePaths: config.repositories[target]?.personalCodePaths ?? [],
+            workingDirectory: value.path,
+          },
+        },
+      };
+    }
+    case "add_reviewer": {
+      if (typeof value !== "object" || !("instruction" in value) || !REPO_PATTERN.test(value.repo))
+        throw new Error("Specify a repository and reviewer.");
+      const [candidate] = validateReviewers([value]);
+      // TOML may have committed before SQLite recorded the decision.
+      if (
+        config.reviewAgents.some(
+          (existing) =>
+            existing.repo === candidate.repo &&
+            existing.name === candidate.name &&
+            existing.trigger === candidate.trigger &&
+            existing.instruction === candidate.instruction &&
+            existing.model === candidate.model &&
+            existing.reasoning === candidate.reasoning,
+        )
+      )
+        return config;
+      return { ...config, reviewAgents: validateReviewers([...config.reviewAgents, candidate]) };
+    }
     case "default_repo":
       return { ...config, defaultRepo: String(value) };
     case "poll_interval_seconds":
@@ -510,9 +581,14 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
         throw new Error("Enter one personal code path per line.");
       }
       if (typeof workingDirectory !== "string") throw new Error("Working directory must be text.");
+      const directory = workingDirectory.trim();
+      if (directory && directory !== current.repositories[key]?.workingDirectory) {
+        const path = checkoutPath(directory, process.cwd());
+        requireCanonicalCheckout(path, canonicalCheckout(path));
+      }
       repositories[key] = {
         personalCodePaths: personalCodePaths.map((path: string) => path.trim()).filter(Boolean),
-        workingDirectory: workingDirectory.trim(),
+        workingDirectory: directory,
       };
     }
   }

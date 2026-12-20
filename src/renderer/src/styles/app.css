@@ -1329,7 +1329,44 @@ body.resizing {
   box-shadow: var(--panel-shadow);
 }
 
+.composer-input {
+  position: relative;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.skill-picker {
+  --option-height: 32px;
+  position: absolute;
+  inset: auto 0 calc(100% + 10px);
+  z-index: 5;
+  max-height: min(calc(10 * var(--option-height) + 2px), 55vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel-strong);
+  box-shadow: var(--panel-shadow);
+}
+
+.skill-picker [role="option"] {
+  padding: 0 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  font: 13px/var(--option-height) var(--font-mono);
+}
+
+.skill-picker [aria-selected="true"] {
+  background: var(--row-selected);
+  color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
+}
+
 .composer textarea {
+  min-width: 0;
   resize: none;
   line-height: 1.4;
   min-height: 58px;
@@ -2410,4 +2447,48 @@ dialog.dialog::backdrop {
   .topbar .logo {
     letter-spacing: 0;
   }
+}
+
+.chats {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 4px;
+  padding: 10px;
+  max-height: 25vh;
+  overflow: auto;
+}
+.chat-row {
+  background: transparent;
+  color: var(--text);
+  border: 0;
+  padding: 6px;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.chat-row:hover,
+.chat-row[aria-pressed="true"],
+.motd {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.motd {
+  margin: 8px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  font-size: 13px;
+}
+.motd span {
+  flex: 1 1 240px;
+}
+.motd strong {
+  color: var(--accent);
+  margin-right: 4px;
 }
