@@ -4,10 +4,19 @@
 // value means "follow the OS"), and saving re-reads the file (keeping hand edits) but refuses to overwrite a file
 // that is not valid TOML.
 
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  fsyncSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import {
   ConfigFile,
   applyConfigChange,
@@ -19,6 +28,11 @@ import {
 } from "../src/main/config";
 import type { AppConfig } from "../src/main/config";
 import { resolveAppPaths } from "../src/main/paths";
+
+vi.mock(import("node:fs"), async (importOriginal) => {
+  const fs = await importOriginal();
+  return { ...fs, fsyncSync: vi.fn(fs.fsyncSync) };
+});
 
 describe("resolveAppPaths", () => {
   it("uses ~/.config and ~/.local/share by default", () => {
@@ -162,6 +176,20 @@ describe("ConfigFile.update", () => {
       expect(file.loadError).toContain("not valid TOML");
       expect(() => file.update((fresh) => ({ ...fresh, theme: "dark" }))).toThrow(/not valid TOML/);
       expect(readFileSync(path, "utf8")).toBe('default_repo = "o/r"\npersonal_code_paths = [\n');
+    });
+  });
+
+  it("keeps the original config if syncing the replacement fails", () => {
+    withFile((path) => {
+      const file = new ConfigFile(path);
+      const original = file.load();
+      const contents = readFileSync(path, "utf8");
+      vi.mocked(fsyncSync).mockImplementationOnce(() => {
+        throw new Error("Simulated write failure");
+      });
+      expect(() => file.save({ ...original, autoApprove: true })).toThrow("Simulated write failure");
+      expect(readFileSync(path, "utf8")).toBe(contents);
+      expect(readdirSync(dirname(path))).toEqual(["config.toml"]);
     });
   });
 });

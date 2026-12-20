@@ -1,18 +1,20 @@
 // Loads, validates, and writes the hand-editable ReviewBuddy TOML preferences file.
 
+import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  constants,
   existsSync,
   fchmodSync,
   fstatSync,
-  ftruncateSync,
+  fsyncSync,
   mkdirSync,
   openSync,
   readFileSync,
+  renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { REPO_PATTERN } from "../shared/prInput";
@@ -635,15 +637,26 @@ export class ConfigFile {
    * @param config Configuration to persist.
    */
   save(config: AppConfig): void {
-    mkdirSync(dirname(this.path), { recursive: true });
+    const directory = dirname(this.path);
+    mkdirSync(directory, { recursive: true });
     const contents = renderConfig(config);
-    const fd = openSync(this.path, constants.O_WRONLY | constants.O_CREAT, 0o600);
+    const replacement = join(directory, `.reviewbuddy-config-${randomUUID()}.tmp`);
+    const fd = openSync(replacement, "wx", 0o600);
     try {
-      restrictConfigPermissions(fd);
-      ftruncateSync(fd);
-      writeFileSync(fd, contents, "utf8");
-    } finally {
-      closeSync(fd);
+      try {
+        writeFileSync(fd, contents, "utf8");
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(replacement, this.path);
+    } catch (error: unknown) {
+      try {
+        rmSync(replacement, { force: true });
+      } catch (cleanupError: unknown) {
+        log.error("config", "could not remove the temporary config file", cleanupError);
+      }
+      throw error;
     }
   }
 }

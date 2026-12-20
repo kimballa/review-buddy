@@ -42,24 +42,26 @@ function Section({
 
 function ConfigFields({
   settings,
+  autoApprove,
   changes,
   setChanges,
 }: {
   settings: SettingsView;
+  autoApprove: boolean;
   changes: SettingsChanges;
   setChanges: (changes: SettingsChanges) => void;
 }): ReactElement {
   const repoInputRef = useRef<HTMLInputElement>(null);
   const [newRepo, setNewRepo] = useState("");
   const [repoError, setRepoError] = useState("");
-  const current = { ...settings, ...changes };
+  const current = { ...settings, autoApprove, ...changes };
   const repositories = { ...settings.repositories, ...changes.repositories };
   const knownRepos = [...new Set([...settings.knownRepos, ...Object.keys(settings.repositories)])];
   const repoInput = newRepo.trim().toLowerCase();
 
   function change<Key extends keyof SettingsFields>(key: Key, value: SettingsFields[Key]): void {
     const next = { ...changes };
-    if (value === settings[key]) delete next[key];
+    if (value === settings[key] && (key !== "autoApprove" || value === autoApprove)) delete next[key];
     else next[key] = value;
     setChanges(next);
   }
@@ -218,6 +220,13 @@ function ConfigFields({
           />
           Auto mode
         </label>
+        {!autoApprove && settings.autoApprove && changes.autoApprove === undefined && (
+          <div className="config-wide">
+            <button type="button" className="btn" onClick={() => change("autoApprove", false)}>
+              Keep Auto off after restart
+            </button>
+          </div>
+        )}
         {(["reviewerSoftLimit", "reviewerHardLimit"] as const).map((key) => (
           <label key={key}>
             {key === "reviewerSoftLimit" ? "Reviewers before approval" : "Maximum reviewers per turn"}
@@ -363,11 +372,13 @@ function ConfigFields({
 }
 
 export function ConfigDialog({
+  autoApprove,
   onClose,
   onSaved,
 }: {
+  autoApprove: boolean;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (changes: SettingsChanges) => void;
 }): ReactElement {
   const dialog = useRef<HTMLDialogElement>(null);
   const [result, setResult] = useState<SettingsResult>();
@@ -401,7 +412,7 @@ export function ConfigDialog({
     setError("");
     try {
       const saved = await window.reviewBuddy.saveSettings(result.revision, changes);
-      if (saved.ok) onSaved();
+      if (saved.ok) onSaved(changes);
       else setError(saved.error);
     } catch {
       setError("Could not save settings.");
@@ -424,7 +435,12 @@ export function ConfigDialog({
         <h2 id="config-title">Edit config</h2>
         <div className="config-sections">
           {result?.ok && (
-            <ConfigFields settings={result.settings} changes={changes} setChanges={setChanges} />
+            <ConfigFields
+              settings={result.settings}
+              autoApprove={autoApprove}
+              changes={changes}
+              setChanges={setChanges}
+            />
           )}
           {!result && <p>Loading settings…</p>}
           {result?.ok === false && (

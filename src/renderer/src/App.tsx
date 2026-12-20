@@ -108,6 +108,7 @@ export function App(): ReactElement {
   const [showProposals, setShowProposals] = useState<boolean>(false);
   const [themeOverride, setThemeOverride] = useState<ThemePreference | undefined>(undefined);
   const [saveError, setSaveError] = useState<string>("");
+  const [autoSaveError, setAutoSaveError] = useState<string>("");
   // Width shown while dragging or saving; the saved config value applies when undefined.
   const [pendingListWidth, setPendingListWidth] = useState<number | undefined>(undefined);
   const [windowWidth, setWindowWidth] = useState<number>(window.innerWidth);
@@ -206,15 +207,14 @@ export function App(): ReactElement {
 
   function changeAutoApprove(enabled: boolean): void {
     startTransition(async () => {
-      setOptimisticAutoApprove(enabled);
+      if (!enabled) setOptimisticAutoApprove(false);
       try {
         const saved = await window.reviewBuddy.setAutoApprove(enabled);
-        showSaveResult(saved);
-        if (saved.ok) {
-          startTransition(() => setSnapshot((current) => current && { ...current, autoApprove: enabled }));
-        }
+        setAutoSaveError(saved.ok ? "" : saved.error);
+        const next = await window.reviewBuddy.getSnapshot();
+        startTransition(() => setSnapshot(next));
       } catch {
-        setSaveError("Could not save Auto mode.");
+        setAutoSaveError("Could not change Auto mode.");
       }
     });
   }
@@ -339,11 +339,15 @@ export function App(): ReactElement {
           />
         )}
       </div>
-      {(saveError || snapshot.config.configError) && (
+      {(autoSaveError || saveError || snapshot.config.configError) && (
         <div className="banner" role="alert">
-          <span>⚠ {saveError || snapshot.config.configError}</span>
-          {saveError && (
-            <button className="btn icon" aria-label="Dismiss" onClick={() => setSaveError("")}>
+          <span>⚠ {autoSaveError || saveError || snapshot.config.configError}</span>
+          {(autoSaveError || saveError) && (
+            <button
+              className="btn icon"
+              aria-label="Dismiss"
+              onClick={() => (autoSaveError ? setAutoSaveError("") : setSaveError(""))}
+            >
               ×
             </button>
           )}
@@ -411,8 +415,10 @@ export function App(): ReactElement {
       ))}
       {showConfig && (
         <ConfigDialog
+          autoApprove={snapshot.autoApprove}
           onClose={() => setShowConfig(false)}
-          onSaved={() => {
+          onSaved={(changes) => {
+            if (changes.autoApprove !== undefined) setAutoSaveError("");
             setThemeOverride(undefined);
             setShowConfig(false);
           }}
