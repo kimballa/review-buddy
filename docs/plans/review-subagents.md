@@ -112,7 +112,7 @@ The chat area contains a “...” button at the top that opens a popup menu lis
 
 At least for now, user steering messages are not provided to subagents; we clear and disable the user’s message box and Send btn for subagents; restore functionality and any user-entered text when we flip back to `ReviewBuddy (main)`.
 
-**Where they are configured.** A review agents section in `config.toml` holds the global set. Review agents sections can also nest under any repository-specific section, so each repo can carry its own overrides, for example one for the Warp repo and another for the Review Buddy repo. The layout below is illustrative; exact table names are still to be settled.
+**Where they are configured.** A review agents section in `config.toml` holds the global set. Review agents sections can also nest under any repository-specific section, so each repo can carry its own overrides. The layout below is illustrative; exact table names are still to be settled.
 
 ```toml
 # Global review agents: each [[review_agents]] header adds one record to the list.

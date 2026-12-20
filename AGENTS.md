@@ -83,11 +83,11 @@ Do not copy the app into `/Applications`; the README tells users how.
 
 ## App icon
 
-`build/icon.svg` is the hand-edited source. After editing it, re-render the PNG used by
+`assets/icon.svg` is the hand-edited source. After editing it, re-render the PNG used by
 electron-builder (which makes the `.icns` itself) and by the dev window and Dock:
 
 ```sh
-rsvg-convert -w 1024 -h 1024 build/icon.svg -o build/icon.png   # brew install librsvg
+rsvg-convert -w 1024 -h 1024 assets/icon.svg -o assets/icon.png   # brew install librsvg
 ```
 
 ## Layout
@@ -97,7 +97,7 @@ rsvg-convert -w 1024 -h 1024 build/icon.svg -o build/icon.png   # brew install l
 - `src/renderer/`: React UI and styles.
 - `src/shared/`: pure logic used by both sides (PR input parsing, sections, CI status, code refs).
 - `tests/`: unit tests; keep logic in pure functions under `src/shared/` where possible so it can be tested without Electron.
-- `bin/`: launcher scripts. `build/`: packaging resources (the icon).
+- `bin/`: launcher scripts. `assets/`: app icons and README wordmarks.
 
 ## Conventions
 

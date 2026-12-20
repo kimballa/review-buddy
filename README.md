@@ -1,6 +1,13 @@
 # ReviewBuddy
 
-A local Electron app that gives you a curated inbox of the pull requests you review, and agentic support in focusing your review attention.
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/wordmark.png">
+  <img src="assets/wordmark-animated.webp" width="360" height="80" alt="Review//Buddy">
+</picture>
+
+A curated inbox of the pull requests you review, and agentic support in focusing your review attention.
+
+<img src="assets/demo-dark.webp" width="800" alt="ReviewBuddy in dark mode with the pull request queue and an agent review">
 
 Requirements and scope: [docs/requirements.md](docs/requirements.md).
 
@@ -56,33 +63,15 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
 - **+** adds a PR: a number (in `default_repo`), `owner/repo#123`, or a GitHub PR URL.
 - The left pane groups PRs into categories. Drag rows to reorder them or move them between any two
   sections. Closed and merged PRs move to Done automatically and stop being polled.
-- **+ TAG** next to a PR's tags (in its row or the conversation header) adds your own tag (up to 32
-  characters, no duplicates of its other tags in any case). Your tags show in magenta beside the
-  agent's tag; hover or focus one to reveal × and remove it. Tags are stored in the state database.
-- Each row has a CI dot.
-  - The dot **breathes** only while CI is running. The animation stops when motion is reduced (see
-    `prefers_reduced_motion`).
-  - Its **color** shows how the last completed run did: green passed, red failed, yellow when no
-    run has completed yet. A running PR whose previous run failed breathes red.
-  - Finished runs show steadily in their own color. Gray means no checks.
-- The `repo#N` text (and the full `owner/repo#N` in the conversation header) is a link that opens
-  the PR on GitHub in your default browser, as does ↗. Click × below the arrow to stop tracking
-  the PR. Adding it again restores its conversation, tags, and local issues.
-- The right pane is a conversation with the agent: first look, follow-ups, your questions, and
-  an activity feed (new commits, thread resolutions, CI results, agent handoffs, reclassifications).
-  Code references in agent text, such as `service.py:38`, `src/foo.ts:120-135`, `path/x.py#L38`, or
-  just `service.py`, become links with a ↗ icon when the path matches one of the PR's changed files
-  (exactly, or as a unique path suffix). A line inside a diff hunk opens the PR's Files view at that
-  line; a reference without a line opens the file's diff there; other lines open the file at the
-  PR's head commit. Ambiguous paths, files outside the PR, and code inside fenced blocks stay plain.
-  The agent does not need to write URLs.
-  Press Enter to send; ⌘↵ (Ctrl+Enter on Windows/Linux) or Shift+Enter inserts a new line.
-  If you send a message while the agent is mid-turn, it is queued. GitHub activity that arrives
-  mid-turn becomes one follow-up turn once the current turn ends; that follow-up covers everything from the last reviewed commit to the current head.
-  After a restart or a failed turn, a PR whose current head the agent has not reviewed gets one
-  catch-up turn (a first look or a follow-up) on its next poll.
-- Agents analyze each new PR and each later push, sort it into a section, tag it, and give you a
-  short read on what changed and where to look.
+- Use **+ TAG** (in the PR row or the conversation header) to add your own tags beside
+  agent-managed tags.
+- Each row has a CI dot that shows the last status and whether CI is running.
+- The right pane is a conversation with the agent: first look, follow-ups, your questions, and an
+  activity feed. The agent revisits its recommendation when new commits arrive.
+- Agents tag PRs and give you a short read on what changed and where to look.
+- Ask ReviewBuddy in chat to launch a specialist reviewer for a focused review.
+- Use **Issues** to track findings from you, ReviewBuddy, and its specialist reviewers within each PR.
+- Agents can inspect a local checkout for a deeper review when one is configured for the repository.
 - The agent can query GitHub on its own (for example with `gh`) only if you opt in to `[agent]
   network_access` (see below).
 - Agents sort PRs among the four active sections; only you (or a closed or merged PR) move a PR to
@@ -132,30 +121,17 @@ Set `kind = "fake"` to use canned replies.
 
 ## Customizing reviews
 
-Filter by **mine** to see PRs you authored. Click the ellipsis on a handoff to see the template
-used for that turn. Open **Settings → Prompts directory** to edit prompts. ReviewBuddy restores
-missing files on startup and keeps your changes. Codex runs in the [runtime](runtime/.agents/skills/)
-directory so it can discover the bundled skills alongside your personal skills. The
-**ReviewBuddy-agents** Codex project groups conversations from the source checkout and the
-packaged app, which uses `$XDG_DATA_HOME/ReviewBuddy/runtime`. Read-only conversations start
-directly in their runtime directory without creating a Git worktree.
+Filter by **mine** to see PRs you authored. Open **Settings → Prompts directory** to edit prompts.
+ReviewBuddy restores missing files on startup and keeps your changes. Codex automatically detects
+your personal skills.
 
 Use **Settings → Review agents** to add specialist reviewers. After the first look, ReviewBuddy
-chooses reviewers by trigger and incorporates their findings. Click a reviewer’s name or use the
-conversation menu to open their review in a tab. You can also ask for a specialist in chat,
-including a one-off review without configuring it first. The menu shows native Codex child threads
-and their status when ReviewBuddy runs through App Server.
-
-**Issues** tracks findings locally for each PR. Discuss attaches a finding to the main conversation
-(Cmd/Ctrl+Enter sends it). Post comment opens an editable GitHub draft for you to confirm.
-**Auto** lets agents change local issues and launch reviewers across PRs for this session.
-Changes to user-created issues always require approval except for status-only edits. The original
-author stays on the issue. GitHub posting always requires confirmation.
+chooses reviewers by trigger and incorporates their findings. You can also ask for a specialist in
+chat, including a one-off review without configuring it first.
 
 Under **Edit config → Agent**, set the reviewer limits per turn. The soft limit (default 3)
 controls automatic first-look launches and how many chat launches Auto permits before asking.
-The hard limit (default 8) rejects additional launches. In TOML, set `reviewer_soft_limit` and
-`reviewer_hard_limit` under `[agent]`.
+The hard limit (default 8) rejects additional launches.
 
 Specialists in a turn share one patch. When a newer revision arrives, ReviewBuddy gives them
 60 seconds to finish and allows another 30 seconds for the main agent to wrap up. If chat triage
@@ -169,7 +145,3 @@ after you confirm.
 Tell ReviewBuddy about a lasting preference, such as “I own src/orders/.” It can use
 `ProposeConfigChange` to suggest personal code paths for that repository, a default repository,
 or a polling interval. Changes wait for your approval in **Proposals**, even in Auto mode.
-
-Agents return structured `reviewbuddy-classification`, `reviewbuddy-questions`, and
-`reviewbuddy-config-proposal` fenced JSON blocks. ReviewBuddy applies them (moves the PR, records a
-reclassification note, queues proposals) and renders them as inline cards.

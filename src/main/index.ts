@@ -47,7 +47,7 @@ const REMEMBER_WINDOW: boolean = !DEMO && !process.env.REVIEWBUDDY_CAPTURE_DIR;
 const WINDOW_SAVE_DELAY_MS: number = 500;
 
 /** Dev-only window and Dock icon; packaged builds use the icon in the app bundle. */
-const DEV_ICON: string = join(app.getAppPath(), "build", "icon.png");
+const DEV_ICON: string = join(app.getAppPath(), "assets", "icon.png");
 
 // Started now so the shell runs while the window loads; awaited before anything spawns gh or codex.
 const loginPathReady: Promise<void> = applyLoginShellPath().catch((error: unknown) => {
