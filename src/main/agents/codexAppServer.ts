@@ -115,7 +115,10 @@ const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
 };
 
 // ReviewBuddy launches specialists itself so each launch goes through its limits and approvals.
-export const REVIEW_FEATURES = { multi_agent: false, multi_agent_v2: false };
+export const REVIEW_TOOL_CONFIG = {
+  agents: { enabled: false },
+  features: { multi_agent: false, multi_agent_v2: false },
+} as const;
 
 export class CodexAppServer {
   private readonly child: ChildProcessByStdio<Writable, Readable, null>;
@@ -143,7 +146,9 @@ export class CodexAppServer {
         "app-server",
         "--enable",
         "request_permissions_tool",
-        ...Object.entries(REVIEW_FEATURES).flatMap(([feature, enabled]) => [
+        "-c",
+        `agents.enabled=${REVIEW_TOOL_CONFIG.agents.enabled}`,
+        ...Object.entries(REVIEW_TOOL_CONFIG.features).flatMap(([feature, enabled]) => [
           "-c",
           `features.${feature}=${enabled}`,
         ]),
@@ -168,6 +173,29 @@ export class CodexAppServer {
         this.close();
         throw error;
       });
+  }
+
+  /** Managed settings can override feature flags, and an enabled v2 flag takes precedence over agents.enabled. */
+  private async verifyNativeAgentsDisabled(): Promise<void> {
+    const error = "Codex could not confirm that native subagents are disabled for ReviewBuddy.";
+    const config = fields(
+      fields(await this.request("config/read", { cwd: this.cwd, includeLayers: false })).config,
+    );
+    if (fields(config.agents).enabled !== false) throw new Error(error);
+
+    const remaining = new Set(Object.keys(REVIEW_TOOL_CONFIG.features));
+    let cursor: string | undefined;
+    do {
+      const page = fields(await this.request("experimentalFeature/list", { cursor, limit: 200 }));
+      if (!Array.isArray(page.data)) throw new Error(error);
+      for (const value of page.data) {
+        const feature = fields(value);
+        if (typeof feature.name === "string" && remaining.delete(feature.name) && feature.enabled !== false)
+          throw new Error(error);
+      }
+      cursor = typeof page.nextCursor === "string" ? page.nextCursor : undefined;
+    } while (remaining.size && cursor);
+    if (remaining.size) throw new Error(error);
   }
 
   close(): void {
@@ -202,6 +230,8 @@ export class CodexAppServer {
     await this.ready;
     signal?.throwIfAborted();
     if (this.turns.has(threadId)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
+    await this.verifyNativeAgentsDisabled();
+    signal?.throwIfAborted();
     // Start directly in the existing runtime directory, including for read-only turns.
     const params = { ...options, cwd: this.cwd };
     const result = fields(

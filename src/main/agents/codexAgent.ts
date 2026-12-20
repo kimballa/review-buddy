@@ -1,7 +1,7 @@
 // Codex agent: runs turns on the user's own Codex account, lazily loading the SDK.
 
 import { realpath } from "node:fs/promises";
-import { CodexAppServer, REVIEW_FEATURES } from "./codexAppServer";
+import { CodexAppServer, REVIEW_TOOL_CONFIG } from "./codexAppServer";
 import { reviewPermissions } from "./codexPermissions";
 import type { AgentConfig } from "../config";
 import { errorText, log } from "../log";
@@ -74,7 +74,7 @@ export class CodexAgent implements ReviewAgent {
     codexPathOverride: string | undefined,
   ): ConstructorParameters<CodexModule["Codex"]>[0] {
     const options: NonNullable<ConstructorParameters<CodexModule["Codex"]>[0]> = {
-      config: { features: REVIEW_FEATURES },
+      config: REVIEW_TOOL_CONFIG,
     };
     if (codexPathOverride) options.codexPathOverride = codexPathOverride;
     if (this.config.githubToken) {

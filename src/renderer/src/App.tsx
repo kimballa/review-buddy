@@ -317,7 +317,7 @@ export function App(): ReactElement {
             </div>
           </>
         )}
-        <Tooltip content="Allow ReviewBuddy issue changes and reviewer launches up to the soft limit. Specialist issue writes and edits to user findings beyond status still require approval.">
+        <Tooltip content="Auto-approve routine issue changes and reviewer launches up to the soft limit. Additional file reads, specialist writes, and edits to user findings beyond status require approval.">
           <label className="auto-mode">
             <input
               type="checkbox"

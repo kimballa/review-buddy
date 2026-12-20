@@ -369,9 +369,9 @@ describe("ReviewService", () => {
       };
       service.sendMessage(key, "Record an issue");
       await vi.waitFor(() =>
-        expect(service.snapshot().permission).toMatchObject({ key, tool: "CreateIssue" }),
+        expect(service.snapshot().permissions[0]).toMatchObject({ key, tool: "CreateIssue" }),
       );
-      service.decideTool(service.snapshot().permission!.id, false);
+      service.decideTool(service.snapshot().permissions[0]!.id, false);
       await service.turns.whenIdle(key);
       expect(service.issues(key)).toEqual([]);
     } finally {
@@ -1623,9 +1623,12 @@ it("can run a one-off review without a pending card or saved reviewer", async ()
   };
   service.sendMessage(key, "Start the security reviewer");
   await vi.waitFor(() =>
-    expect(service.snapshot().permission).toMatchObject({ agent: "Security", tool: "CreateIssue" }),
+    expect(service.snapshot().permissions[0]).toMatchObject({
+      conversationId: "reviewer:Security",
+      tool: "CreateIssue",
+    }),
   );
-  service.decideTool(service.snapshot().permission!.id, true);
+  service.decideTool(service.snapshot().permissions[0]!.id, true);
   await service.turns.whenIdle(key);
   expect(agent.prompts.some((prompt) => prompt.includes("Check session expiry."))).toBe(true);
   expect(service.issues(key)).toMatchObject([
@@ -2085,13 +2088,19 @@ describe("chat review controls", () => {
     service.saveIssue(key, { body: "Original issue" });
     service.sendMessage(key, "Review the docs");
     await vi.waitFor(() =>
-      expect(service.snapshot().permission).toMatchObject({ agent: "Docs", tool: "CreateIssue" }),
+      expect(service.snapshot().permissions[0]).toMatchObject({
+        conversationId: "reviewer:Docs",
+        tool: "CreateIssue",
+      }),
     );
-    service.decideTool(service.snapshot().permission!.id, false);
+    service.decideTool(service.snapshot().permissions[0]!.id, false);
     await vi.waitFor(() =>
-      expect(service.snapshot().permission).toMatchObject({ agent: "Docs", tool: "EditIssue" }),
+      expect(service.snapshot().permissions[0]).toMatchObject({
+        conversationId: "reviewer:Docs",
+        tool: "EditIssue",
+      }),
     );
-    service.decideTool(service.snapshot().permission!.id, true);
+    service.decideTool(service.snapshot().permissions[0]!.id, true);
     await service.turns.whenIdle(key);
     expect(service.issues(key)).toMatchObject([{ body: "Original issue", status: "resolved" }]);
     expect(service.messages(key)).toContainEqual(

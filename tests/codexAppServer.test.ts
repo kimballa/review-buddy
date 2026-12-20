@@ -6,6 +6,20 @@ import { CodexAgent } from "../src/main/agents/codexAgent";
 import type { AgentConversation, NativeReviewerEvent } from "../src/main/agents/agent";
 import { parseConfig } from "../src/main/config";
 
+function nativeAgentPolicyReplies(reply = "(id, result) => send({ id, result })"): string {
+  return `
+    if (method === "config/read" && params.includeLayers === false) {
+      return (${reply})(id, { config: { agents: { enabled: false } } });
+    }
+    if (method === "experimentalFeature/list") {
+      return (${reply})(id, { data: [
+        { name: "multi_agent", enabled: false },
+        { name: "multi_agent_v2", enabled: false },
+      ] });
+    }
+  `;
+}
+
 it.each(["recreate", "start", "metadata", "neither"] as const)(
   "recovers after deleting the project (failure at %s)",
   async (failsAt) => {
@@ -15,6 +29,7 @@ it.each(["recreate", "start", "metadata", "neither"] as const)(
       `
     const { createInterface } = require("node:readline");
     const assert = require("node:assert/strict");
+    assert.ok(process.argv.includes("agents.enabled=false"));
     assert.ok(process.argv.includes("features.multi_agent=false"));
     assert.ok(process.argv.includes("features.multi_agent_v2=false"));
     const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
@@ -29,6 +44,7 @@ it.each(["recreate", "start", "metadata", "neither"] as const)(
     createInterface({ input: process.stdin }).on("line", (line) => {
       const { id, method, params } = JSON.parse(line);
       if (method === "initialize") send({ id, result: {} });
+      ${nativeAgentPolicyReplies()}
       if (method === "project/create") {
         if (!params.metadata) {
           if (deleted) {
@@ -117,6 +133,7 @@ it("keeps both runtime roots when two App Server processes share a project", asy
       createInterface({ input: process.stdin }).on("line", (line) => {
         const { id, method, params } = JSON.parse(line);
         if (method === "initialize") respond(id, {});
+        ${nativeAgentPolicyReplies("respond")}
         if (method === "project/create") respond(id, { project: { id: "shared" } });
         if (method === "project/read") {
           respond(id, { project: { roots: JSON.parse(readFileSync(rootsFile, "utf8")) } });
@@ -171,6 +188,7 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
     createInterface({ input: process.stdin }).on("line", (line) => {
       const { id, method, params } = JSON.parse(line);
       if (method === "initialize") send({ id, result: {} });
+      ${nativeAgentPolicyReplies()}
       if (method === "project/create") {
         assert.equal(params.name, "ReviewBuddy-agents");
         assert.deepEqual(params.roots, [{ path: ${JSON.stringify(packagedRuntime)} }]);
@@ -336,6 +354,7 @@ it("registers dynamic tools and limits calls to the active turn", async () => {
  require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const {id,method,params,result}=JSON.parse(line);
  if(method==="initialize")send({id,result:{}});
+ ${nativeAgentPolicyReplies()}
  if(method==="project/create")send({id,error:{code:-1,message:"unsupported"}});
  if(method==="thread/start")send({id,result:{thread:{id:params.dynamicTools[0].name==="ListIssues"?threadId:null},activePermissionProfile:{id:params.permissions},approvalsReviewer:params.approvalsReviewer}});
  if(method==="turn/start"){
@@ -383,6 +402,7 @@ it.each(["acknowledged", "rejected"] as const)(
  require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const {id,method,params}=JSON.parse(line);
  if(method==="initialize")send({id,result:{}});
+ ${nativeAgentPolicyReplies()}
  if(method==="project/create")send({id,error:{code:-1,message:"unsupported"}});
  if(method==="thread/start")send({id,result:{thread:{id:"specialist"},activePermissionProfile:{id:params.permissions},approvalsReviewer:params.approvalsReviewer}});
  if(method==="thread/resume")send({id,result:{thread:{id:"specialist",status:{type:"idle"}},activePermissionProfile:{id:params.permissions},approvalsReviewer:params.approvalsReviewer}});
@@ -450,6 +470,7 @@ it.each(["missing", "archived", "active"] as const)(
  require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const {id,method,params}=JSON.parse(line);
  if(method==="initialize")send({id,result:{}});
+ ${nativeAgentPolicyReplies()}
  if(method==="thread/resume"){
  const threadId=params.threadId;
  if(status==="active")send({id,result:{thread:{id:threadId,status:{type:"active"}}}});
@@ -489,6 +510,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
     require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
       const {id, method, params, result} = JSON.parse(line);
       if (method === "initialize") send({id, result: {}});
+      ${nativeAgentPolicyReplies()}
       if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
       if (method === "thread/start") {
         assert.deepEqual(params.runtimeWorkspaceRoots, [realpathSync("checkout")]);
@@ -635,6 +657,7 @@ it("keeps native approvals with the child turn after the parent moves on", async
     require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
       const {id, method, params, result} = JSON.parse(line);
       if (method === "initialize") send({id, result: {}});
+      ${nativeAgentPolicyReplies()}
       if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
       if (method === "thread/start" || method === "thread/resume") send({id, result: {
         thread: {id: params.threadId ?? "parent"},
@@ -731,6 +754,7 @@ it("blocks a new turn after a failed interrupt until Codex reports the thread id
     require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
       const {id, method, params} = JSON.parse(line);
       if (method === "initialize") send({id, result: {}});
+      ${nativeAgentPolicyReplies()}
       if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
       if (method === "thread/start" || method === "thread/resume") send({id, result: {
         thread: {id: "parent", status: {type: method === "thread/resume" && resumes++ === 0 ? "active" : "idle"}},
@@ -777,3 +801,39 @@ it("blocks a new turn after a failed interrupt until Codex reports the thread id
     rmSync(cwd, { recursive: true, force: true });
   }
 }, 10_000);
+
+it.each(["agents enabled", "managed v2"] as const)(
+  "refuses to start or resume a review when Codex reports %s",
+  async (policy) => {
+    const cwd = mkdtempSync(join(tmpdir(), "rb-native-policy-"));
+    writeFileSync(
+      join(cwd, "app-server"),
+      `
+      const enabled = ${JSON.stringify(policy === "agents enabled")};
+      const send = (id, result) => process.stdout.write(JSON.stringify({id, result}) + "\\n");
+      require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
+        const {id, method} = JSON.parse(line);
+        if (method === "initialized") return;
+        if (method === "initialize") return send(id, {});
+        if (method === "config/read") return send(id, { config: { agents: { enabled } } });
+        if (method === "experimentalFeature/list") return send(id, { data: [
+          { name: "multi_agent", enabled: false },
+          { name: "multi_agent_v2", enabled: true },
+        ] });
+        throw new Error("Unexpected work before validating the native agent policy: " + method);
+      });
+      `,
+    );
+    const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+    try {
+      for (const threadId of ["", "existing"]) {
+        await expect(agent.runTurn({ prKey: "o/r#7", threadId, history: [] }, "review")).rejects.toThrow(
+          "Codex could not confirm that native subagents are disabled",
+        );
+      }
+    } finally {
+      agent.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);

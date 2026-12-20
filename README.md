@@ -133,8 +133,8 @@ chat, including a one-off review without configuring it first.
 
 Under **Edit config → Agent**, set the limits for specialist launches managed by ReviewBuddy. The soft limit (default 3)
 controls automatic first-look launches and how many chat launches Auto permits before asking.
-The hard limit (default 8) rejects additional launches. ReviewBuddy disables Codex's native child tools
-so specialist launches go through these controls.
+The hard limit (default 8) rejects additional launches. Before starting reviews, ReviewBuddy checks
+that Codex's native child tools are disabled so specialists go through these controls.
 
 Specialists in a turn share one patch. When a newer revision arrives, ReviewBuddy gives them
 60 seconds to finish and allows another 30 seconds for the main agent to wrap up. If chat triage
