@@ -231,7 +231,8 @@ describe("ReviewService", () => {
     await service.turns.whenIdle("o/r#7");
     writeFileSync(path, "Changed");
     expect(agent.prompts[0]).toContain("Custom https://github.com/o/r/pull/7");
-    expect(service.messages("o/r#7").find((m) => m.template)?.template).toBe(template);
+    const handoff = service.messages("o/r#7").find((m) => m.hasPrompt)!;
+    expect(service.messageDetails("o/r#7", handoff.id)?.prompt).toBe(template);
     store.close();
   });
 
@@ -1033,7 +1034,16 @@ describe("ReviewService", () => {
     agent.runTurn = async (context, prompt) => {
       context.onNativeReviewer?.({ threadId: "child-thread", status: "Running" });
       expect(service.snapshot().activity[context.prKey].runningReviewers).toContain("native:child-thread");
+      const call = { id: "read-file", input: '{"command":"cat notes.md"}' };
+      const tool = { threadId: "child-thread", tool: "Reading files." };
+      context.onNativeReviewer?.({ ...tool, toolCall: call });
+      const started = service.messages(context.prKey).find(({ role }) => role === "tool");
+      expect(started?.toolCall).toBe("pending");
       context.onNativeReviewer?.({ threadId: "child-thread", reasoningSummary: "Checking the patch." });
+      context.onNativeReviewer?.({ ...tool, toolCall: { ...call, output: "file contents" } });
+      expect(service.messages(context.prKey).filter(({ role }) => role === "tool")).toMatchObject([
+        { id: started?.id, toolCall: "complete" },
+      ]);
       expect(
         service.messages(context.prKey).some(({ launch }) => launch === "Codex · Subagent · thread"),
       ).toBe(true);
@@ -1053,15 +1063,18 @@ describe("ReviewService", () => {
     expect(native.map(({ role, body }) => [role, body])).toEqual([
       ["activity", "Launching Codex · Safety · thread..."],
       ["activity", "Running"],
+      ["tool", "Reading files."],
       ["reasoning", "Checking the patch."],
       ["activity", "Complete"],
       ["agent", "Child review"],
     ]);
-    expect(native.slice(1).map(({ reviewer }) => reviewer)).toEqual(Array(4).fill("Codex · Safety · thread"));
+    expect(native.slice(1).map(({ reviewer }) => reviewer)).toEqual(Array(5).fill("Codex · Safety · thread"));
     store.close();
 
     const reopened = await Store.open(path);
     try {
+      const tool = reopened.listMessages("o/r#7").find(({ role }) => role === "tool")!;
+      expect(reopened.messageDetails("o/r#7", tool.id)?.toolCall?.output).toBe("file contents");
       expect(
         reopened
           .listMessages("o/r#7")

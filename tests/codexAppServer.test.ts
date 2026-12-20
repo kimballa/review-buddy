@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { CodexAgent } from "../src/main/agents/codexAgent";
-import type { AgentConversation, NativeReviewerEvent } from "../src/main/agents/agent";
+import type { AgentConversation, AgentToolCall, NativeReviewerEvent } from "../src/main/agents/agent";
 import { parseConfig } from "../src/main/config";
+import { Store } from "../src/main/store";
+import { MAX_TOOL_PAYLOAD_BYTES } from "../src/main/toolPayload";
 
 function nativeAgentPolicyReplies(reply = "(id, result) => send({ id, result })"): string {
   return `
@@ -19,6 +21,151 @@ function nativeAgentPolicyReplies(reply = "(id, result) => send({ id, result })"
     }
   `;
 }
+
+it("keeps handling App Server notifications with deep and oversized tool data", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-tool-preview-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+    const deep = "[".repeat(20000) + "0" + "]".repeat(20000);
+    createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params} = JSON.parse(line);
+      if (method === "initialize") send({id, result: {}});
+      ${nativeAgentPolicyReplies()}
+      if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
+      if (method === "thread/start") send({id, result: {
+        thread: {id: "main"}, activePermissionProfile: {id: "reviewbuddy"}, approvalsReviewer: "user",
+      }});
+      if (method === "turn/start") {
+        const turn = {id: "review", status: "completed"};
+        send({id, result: {turn}});
+        process.stdout.write(
+          '{"method":"item/completed","params":{"threadId":"main","turnId":"review","item":' +
+          '{"id":"deep","type":"mcpToolCall","tool":"Deep","arguments":' + deep + ',"result":' + deep + '}}}\\n'
+        );
+        send({method: "item/completed", params: {
+          threadId: "main", turnId: "review", item: {
+            id: "big", type: "mcpToolCall", tool: "Big",
+            arguments: {path: "a".repeat(1000000)}, result: {text: "🧪".repeat(200000)},
+          },
+        }});
+        send({method: "turn/completed", params: {threadId: "main", turn}});
+      }
+    });
+    `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  const calls: AgentToolCall[] = [];
+  try {
+    await agent.runTurn(
+      {
+        prKey: "o/r#7",
+        threadId: "",
+        history: [],
+        onTool: (_, call) => {
+          if (call) calls.push(call);
+        },
+      },
+      "Review",
+    );
+    expect(calls).toHaveLength(2);
+    expect(calls[0].input).toContain("nesting truncated");
+    expect(calls[0].output).toContain("nesting truncated");
+    for (const preview of [calls[1].input, calls[1].output!]) {
+      expect(Buffer.byteLength(preview)).toBeLessThanOrEqual(MAX_TOOL_PAYLOAD_BYTES);
+      expect(preview).toContain("truncated");
+    }
+    expect(calls[1].output).toContain("🧪");
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it("updates tool rows after their turn and reconciles disconnected calls when Codex replays a result", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-tool-results-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const { existsSync } = require("node:fs");
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+    const item = (id, status) => ({id, status, type: "commandExecution", command: "cat notes.md"});
+    const event = (method, value) => ({method, params: {threadId: "main", turnId: "first", item: value}});
+    const thread = {thread: {id: "main"}, activePermissionProfile: {id: "reviewbuddy"}, approvalsReviewer: "user"};
+    let resumed = false;
+    createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params} = JSON.parse(line);
+      if (method === "initialize") send({id, result: {}});
+      ${nativeAgentPolicyReplies()}
+      if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
+      if (method === "thread/start") send({id, result: thread});
+      if (method === "thread/resume") {
+        resumed = true;
+        const completion = event("item/completed", {...item("replay", "completed"), aggregatedOutput: "replayed output"});
+        process.stdout.write([JSON.stringify({id, result: thread}), JSON.stringify(completion), ""].join("\\n"));
+      }
+      if (method === "turn/start") {
+        const turn = {id: resumed ? "next" : "first", status: "completed"};
+        send({id, result: {turn}});
+        if (!resumed) {
+          send(event("item/started", item("late", "inProgress")));
+          send(event("item/started", item("replay", "inProgress")));
+        }
+        send({method: "turn/completed", params: {threadId: "main", turn}});
+        if (!resumed) {
+          const poll = setInterval(() => {
+            if (!existsSync("turn-returned")) return;
+            clearInterval(poll);
+            send(event("item/completed", {...item("late", "completed"), aggregatedOutput: "late output"}));
+            process.stdout.end(() => process.exit(0));
+          }, 10);
+        }
+      }
+    });
+    `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  const path = join(cwd, "state.sqlite");
+  let store = await Store.open(path);
+  const prKey = "o/r#7";
+  const messages = () => store.listMessages(prKey);
+  const conversation: AgentConversation = {
+    prKey,
+    threadId: "",
+    history: [],
+    model: "default",
+    reasoning: "medium",
+    onTool: (description, call) => store.recordToolActivity(prKey, description, call, {}),
+  };
+  try {
+    const { threadId } = await agent.runTurn(conversation, "Review");
+    const [late, replay] = messages();
+    expect(late.toolCall).toBe("pending");
+    expect(replay.toolCall).toBe("pending");
+    writeFileSync(join(cwd, "turn-returned"), "");
+    await vi.waitFor(() => {
+      const [finished, disconnected] = messages();
+      expect(finished.toolCall).toBe("complete");
+      expect(store.messageDetails(prKey, finished.id)?.toolCall?.output).toContain("late output");
+      expect(disconnected.toolCall).toBe("unavailable");
+    });
+
+    store.close();
+    store = await Store.open(path);
+    expect(messages()[1].toolCall).toBe("unavailable");
+    expect(store.messageDetails(prKey, replay.id)?.toolCall?.input).toContain("cat notes.md");
+    await agent.runTurn({ ...conversation, threadId }, "Continue");
+    expect(messages().map(({ id }) => id)).toEqual([late.id, replay.id]);
+    expect(store.messageDetails(prKey, replay.id)?.toolCall?.output).toContain("replayed output");
+  } finally {
+    agent.close();
+    store.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
 
 it.each(["recreate", "start", "metadata", "neither"] as const)(
   "recovers after deleting the project (failure at %s)",
@@ -556,11 +703,21 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         assert.equal(params.approvalPolicy.granular.request_permissions, true);
         assert.equal(params.approvalPolicy.granular.sandbox_approval, false);
         send({id, result: {turn: {id: "current"}}});
+        const search = {
+          id: "search", type: "commandExecution", command: "rg -n needle",
+          commandActions: [{type: "search", query: "needle"}],
+        };
         event("item/started", {threadId: "main", turnId: "current", item: {
-          type: "commandExecution", commandActions: [{type: "search", query: "secret"}],
+          ...search, status: "inProgress",
+        }});
+        event("item/completed", {threadId: "main", turnId: "current", item: {
+          ...search, status: "completed", aggregatedOutput: "notes.md:1:needle\\n", exitCode: 0,
         }});
         event("thread/started", {thread: {id: "specialist", parentThreadId: "main"}});
-        event("item/started", {threadId: "specialist", turnId: "child", item: {type: "mcpToolCall", tool: "ReadFile"}});
+        event("item/completed", {threadId: "specialist", turnId: "child", item: {
+          id: "read-file", type: "mcpToolCall", tool: "ReadFile",
+          arguments: {path: "notes.md"}, result: {content: [{type: "text", text: "needle"}]},
+        }});
         send({id: "read", method: "item/permissions/requestApproval", params: {
           threadId: "specialist", turnId: "child", reason: "Read the notes", permissions: {
             network: {enabled: true},
@@ -582,7 +739,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
     `,
   );
   const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
-  const mainTools: string[] = [];
+  const mainTools: Parameters<NonNullable<AgentConversation["onTool"]>>[] = [];
   const childTools: NativeReviewerEvent[] = [];
   const approvals: unknown[] = [];
   try {
@@ -591,7 +748,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
       threadId: "",
       history: [],
       workingDirectory: checkout,
-      onTool: (description) => mainTools.push(description),
+      onTool: (...event) => mainTools.push(event),
       onNativeReviewer: (event) => {
         if (event.tool) childTools.push(event);
       },
@@ -600,9 +757,25 @@ it("limits mixed native grants to user-approved reads on the same thread", async
       },
     };
     const { threadId } = await agent.runTurn(conversation, "Review");
-    expect(mainTools).toEqual(["Searching files."]);
-    expect(childTools).toEqual([
-      { threadId: "specialist", tool: "Calling ReadFile." },
+    expect(mainTools.map(([description]) => description)).toEqual(["Searching files.", "Searching files."]);
+    const [started, completed] = mainTools.map(([, call]) => call!);
+    expect(started.id).toBe(completed.id);
+    expect(started.output).toBeUndefined();
+    expect(JSON.parse(started.input)).toMatchObject({ command: "rg -n needle" });
+    expect(JSON.parse(completed.output!)).toEqual({
+      status: "completed",
+      aggregatedOutput: "notes.md:1:needle\n",
+      exitCode: 0,
+    });
+    expect(childTools).toMatchObject([
+      {
+        threadId: "specialist",
+        tool: "Calling ReadFile.",
+        toolCall: {
+          input: expect.stringContaining('"path": "notes.md"'),
+          output: expect.stringContaining('"text": "needle"'),
+        },
+      },
       { threadId: "specialist", tool: "Requested filesystem read access." },
     ]);
     expect(approvals).toEqual([

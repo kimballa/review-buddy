@@ -158,6 +158,17 @@ let skillRoots: string[] = [];
 
 async function createService(): Promise<ReviewService | undefined> {
   const paths: AppPaths = DEMO ? demoPaths() : resolveAppPaths(process.env, homedir());
+  let store: Store;
+  try {
+    store = await Store.open(paths.databaseFile);
+  } catch (error: unknown) {
+    log.error("app", "Could not open the state database", error);
+    dialog.showErrorBox(
+      "ReviewBuddy could not open its database",
+      paths.databaseFile + "\n" + (error instanceof Error ? error.message : String(error)),
+    );
+    return undefined;
+  }
   const packagedRuntime = join(paths.dataDir, "runtime");
   const runtime = app.isPackaged ? packagedRuntime : join(app.getAppPath(), "runtime");
   if (app.isPackaged) {
@@ -199,17 +210,6 @@ async function createService(): Promise<ReviewService | undefined> {
       agent: { ...config.agent, kind: "fake" },
     };
     configFile.save(config);
-  }
-  let store: Store;
-  try {
-    store = await Store.open(paths.databaseFile);
-  } catch (error: unknown) {
-    log.error("app", "Could not open the state database", error);
-    dialog.showErrorBox(
-      "ReviewBuddy could not open its database",
-      paths.databaseFile + "\n" + (error instanceof Error ? error.message : String(error)),
-    );
-    return undefined;
   }
   const github: GitHubClient = createGitHub(config);
   if (DEMO && store.listPrs().length === 0) await seedDemo(store);
@@ -318,6 +318,17 @@ function registerIpc(service: ReviewService): void {
       service.decideTool(id, allow);
   });
   ipcMain.handle(IPC.getMessages, (_event, key: unknown) => service.messages(String(key)));
+  ipcMain.handle(IPC.getMessageDetails, (event, key: unknown, id: unknown) =>
+    mainWindow &&
+    event.sender === mainWindow.webContents &&
+    event.senderFrame === mainWindow.webContents.mainFrame &&
+    typeof key === "string" &&
+    typeof id === "number" &&
+    Number.isSafeInteger(id) &&
+    id > 0
+      ? service.messageDetails(key, id)
+      : null,
+  );
   ipcMain.handle(IPC.addUserTag, (_event, key: unknown, tag: unknown) =>
     typeof key === "string" && typeof tag === "string"
       ? service.addUserTag(key, tag)

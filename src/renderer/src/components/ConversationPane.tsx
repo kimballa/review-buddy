@@ -1,7 +1,7 @@
 // Right-pane view of one PR: header with summary, the agent conversation and activity feed, and a composer.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent, ReactElement, RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject } from "react";
 import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
@@ -10,6 +10,7 @@ import type {
   AgentActivity,
   CommentLocation,
   ConversationMessage,
+  MessageDetails,
   ToolPermission,
   TrackedPr,
 } from "../../../shared/types";
@@ -30,7 +31,7 @@ import { TagChips } from "./TagChips";
 import { Tooltip } from "./Tooltip";
 
 /** Length of the `msg-enter` animation in app.css, plus a frame of slack for keeping the view pinned. */
-const ENTER_FOLLOW_MS: number = 240;
+const ENTER_FOLLOW_MS: number = 220;
 
 /** Composer hint for the platform's newline chord. */
 const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "Ctrl+↵";
@@ -75,6 +76,43 @@ function timeOf(iso: string): string {
   });
 }
 
+function StatusText({
+  text,
+  children,
+  animate,
+  working = false,
+}: {
+  text: string;
+  children: ReactNode;
+  animate: boolean;
+  working?: boolean;
+}): ReactElement {
+  const line = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!animate) return;
+    const wrapper = line.current;
+    const content = wrapper?.firstElementChild;
+    if (!wrapper || !content) return;
+    const measure = (): void => {
+      const lineHeight = parseFloat(getComputedStyle(content).lineHeight);
+      wrapper.toggleAttribute("data-single-line", content.getBoundingClientRect().height <= lineHeight + 1);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [animate]);
+  return (
+    <div
+      ref={line}
+      className={working ? "thinking typed-line" : "activity-text typed-line"}
+      style={{ "--status-characters": Math.max(1, [...text].length) } as CSSProperties}
+    >
+      <div className="typed-text">{children}</div>
+    </div>
+  );
+}
+
 function MessageView({
   message,
   agentName,
@@ -83,6 +121,9 @@ function MessageView({
   select,
   onPostQuestions,
   skills,
+  reducedMotion,
+  followDetails,
+  entering,
 }: {
   message: ConversationMessage;
   agentName: string;
@@ -91,51 +132,122 @@ function MessageView({
   select: (id: string) => void;
   onPostQuestions: (markdown: string) => void;
   skills: ReadonlySet<string>;
+  reducedMotion: boolean;
+  followDetails: () => void;
+  entering: boolean;
 }): ReactElement {
-  const { launch } = message;
+  const { launch, hasPrompt, toolCall, prKey, id } = message;
   const [expanded, setExpanded] = useState(false);
+  const [details, setDetails] = useState<MessageDetails | null>();
+  const [hadOutputOnMount] = useState(toolCall === "complete");
+  useEffect(() => {
+    if (!expanded) return;
+    let current = true;
+    const receive = (value: MessageDetails | null): void => {
+      if (current) setDetails(value);
+    };
+    void window.reviewBuddy.getMessageDetails(prKey, id).then(receive, () => receive(null));
+    return () => {
+      current = false;
+    };
+  }, [expanded, prKey, id, toolCall]);
+  useLayoutEffect(() => {
+    if (expanded && details) followDetails();
+  }, [expanded, details, followDetails]);
   if (message.role === "activity" || message.role === "tool") {
+    const detailsLabel = toolCall ? "tool details" : "prompt";
+    const detailsId = `activity-details-${message.id}`;
     return (
       <>
         <div className="msg activity">
           <span className="prompt">›</span>
           <span className="time">{timeOf(message.createdAt)}</span>
-          {message.role === "tool" ? (
-            <span>{message.body}</span>
-          ) : launch ? (
-            <span>
-              Launching{" "}
-              <a
-                href="#conversation"
-                onClick={(e) => {
-                  e.preventDefault();
-                  select(reviewerConversationId(launch, message.nativeThreadId));
-                }}
-              >
-                {launch}
-              </a>
-              ...
-            </span>
-          ) : (
-            <Markdown source={displayReclassification(message.body)} fileIndex={fileIndex} />
-          )}
-          {message.template && (
-            <Tooltip content={expanded ? "Hide prompt" : "Show prompt"}>
+          <StatusText text={message.body} animate={entering}>
+            {message.role === "tool" ? (
+              message.body
+            ) : launch ? (
+              <>
+                Launching{" "}
+                <a
+                  href="#conversation"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    select(reviewerConversationId(launch, message.nativeThreadId));
+                  }}
+                >
+                  {launch}
+                </a>
+                ...
+              </>
+            ) : (
+              <Markdown source={displayReclassification(message.body)} fileIndex={fileIndex} />
+            )}
+          </StatusText>
+          {(toolCall || hasPrompt) && (
+            <Tooltip content={`${expanded ? "Hide" : "Show"} ${detailsLabel}`}>
               <button
                 className="prompt-toggle"
-                aria-label="Toggle prompt"
+                type="button"
+                aria-label={`Toggle ${detailsLabel}`}
                 aria-expanded={expanded}
-                onClick={() => setExpanded(!expanded)}
+                aria-controls={detailsId}
+                onClick={() => {
+                  if (expanded && reducedMotion) setDetails(undefined);
+                  setExpanded(!expanded);
+                }}
               >
                 …
               </button>
             </Tooltip>
           )}
         </div>
-        {expanded && (
-          <pre className="prompt-panel">
-            <PromptText text={message.template ?? ""} />
-          </pre>
+        {(toolCall || hasPrompt) && (
+          <div
+            className="activity-details"
+            id={detailsId}
+            data-expanded={expanded}
+            inert={!expanded}
+            aria-live={toolCall ? "off" : undefined}
+            onTransitionEnd={(event) => {
+              if (
+                !expanded &&
+                event.target === event.currentTarget &&
+                event.propertyName === "grid-template-rows"
+              )
+                setDetails(undefined);
+            }}
+          >
+            <div className="activity-details-clip">
+              {details?.toolCall ? (
+                <pre className="prompt-panel tool-panel">
+                  <strong>Input</strong>
+                  {"\n"}
+                  {details.toolCall.input}
+                  {"\n\n"}
+                  <strong>Output</strong>
+                  {"\n"}
+                  {(details.toolCall.output ??
+                    (toolCall === "pending"
+                      ? "No output recorded yet."
+                      : toolCall === "complete"
+                        ? "Loading output…"
+                        : "Output unavailable.")) ||
+                    "No output returned."}
+                </pre>
+              ) : details?.prompt ? (
+                <pre className="prompt-panel">
+                  <PromptText text={details.prompt} />
+                </pre>
+              ) : expanded ? (
+                <pre className="prompt-panel">{details === null ? "Details unavailable." : "Loading…"}</pre>
+              ) : null}
+            </div>
+          </div>
+        )}
+        {toolCall && (
+          <span className="tool-announcement" role="status">
+            {!hadOutputOnMount && toolCall === "complete" ? "Tool call finished." : null}
+          </span>
         )}
       </>
     );
@@ -290,6 +402,10 @@ export function ConversationPane({
   const viewedThread = useRef("");
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const lastId: number = messages?.at(-1)?.id ?? 0;
+  const followDetails = useCallback((): void => {
+    const thread = threadRef.current;
+    if (thread && followThread.current) thread.scrollTop = thread.scrollHeight;
+  }, []);
 
   // Newest message already present when this PR's conversation loaded; only later ones animate in,
   // so the first render and switching PRs never animate. Set during render (not in an effect) so
@@ -408,6 +524,7 @@ export function ConversationPane({
     !reviewerId && activity
       ? `${queuedCount > 0 ? ` · ${queuedCount} message(s) queued` : ""}${activity.pendingFollowUp ? " · follow-up pending" : ""}`
       : "";
+  const workingText = `${reviewer || agentName} is working${queueStatus}`;
 
   return (
     <section className="content" aria-label={`Conversation for ${pr.key}`} onKeyDown={typeInComposer}>
@@ -562,19 +679,6 @@ export function ConversationPane({
           >
             {messages?.length === 0 && <div className="msg activity">No activity yet.</div>}
             {entries.map(({ message, reasoning }) => {
-              if (reasoning) {
-                return (
-                  <details className="reasoning" key={message.id}>
-                    <summary>Reasoning</summary>
-                    <ReactMarkdown
-                      allowedElements={["p", "strong", "em", "ul", "ol", "li", "pre", "code", "br"]}
-                      unwrapDisallowed
-                    >
-                      {reasoning.join("\n\n")}
-                    </ReactMarkdown>
-                  </details>
-                );
-              }
               const entering: boolean = message.id > appendedAfter && !settled.has(message.id);
               return (
                 <div
@@ -587,24 +691,41 @@ export function ConversationPane({
                   }}
                 >
                   <div className="msg-clip">
-                    <MessageView
-                      message={message}
-                      agentName={reviewer || agentName}
-                      select={select}
-                      fileIndex={fileIndex}
-                      queued={activity?.queuedMessageIds.includes(message.id) ?? false}
-                      onPostQuestions={onPostComment}
-                      skills={skills}
-                    />
+                    {reasoning ? (
+                      <details className="reasoning">
+                        <summary>Reasoning</summary>
+                        <ReactMarkdown
+                          allowedElements={["p", "strong", "em", "ul", "ol", "li", "pre", "code", "br"]}
+                          unwrapDisallowed
+                        >
+                          {reasoning.join("\n\n")}
+                        </ReactMarkdown>
+                      </details>
+                    ) : (
+                      <MessageView
+                        message={message}
+                        agentName={reviewer || agentName}
+                        select={select}
+                        fileIndex={fileIndex}
+                        queued={activity?.queuedMessageIds.includes(message.id) ?? false}
+                        onPostQuestions={onPostComment}
+                        skills={skills}
+                        reducedMotion={reducedMotion}
+                        followDetails={followDetails}
+                        entering={entering}
+                      />
+                    )}
                   </div>
                 </div>
               );
             })}
             {running && (
               <div className="status">
-                <span className="thinking">
-                  {reviewer || agentName} is working{queueStatus}
-                </span>
+                <div className="msg-clip">
+                  <StatusText key={reviewerId} text={workingText} animate={!reducedMotion} working>
+                    {workingText}
+                  </StatusText>
+                </div>
               </div>
             )}
           </div>

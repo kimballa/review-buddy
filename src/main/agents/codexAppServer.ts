@@ -9,8 +9,9 @@ import { DatabaseSync } from "node:sqlite";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { errorText, log } from "../log";
+import { renderToolPreview } from "../toolPayload";
 import { ReviewThreadResumeError } from "./agent";
-import type { AgentConversation, AgentReply, NativeReviewerEvent } from "./agent";
+import type { AgentConversation, AgentReply, AgentToolCall, NativeReviewerEvent } from "./agent";
 import { requestedReads } from "./codexPermissions";
 
 type RecordValue = Record<string, unknown>;
@@ -19,6 +20,7 @@ type Route = {
   report: (event: NativeReviewerEvent) => void;
   child: boolean;
   onReadApproval?: AgentConversation["onReadApproval"];
+  onTool?: AgentConversation["onTool"];
   childTurn?: { id: string; ended: boolean };
   name?: string;
   status?: NativeReviewerEvent["status"];
@@ -29,7 +31,6 @@ type Turn = {
   id?: string;
   cancelled?: boolean;
   onReasoning?: AgentConversation["onReasoning"];
-  onTool?: AgentConversation["onTool"];
   lifecycle: AbortController;
   pendingReasoning: Map<string, string[]>;
   replies: Map<string, string>;
@@ -50,7 +51,6 @@ function fields(value: unknown): RecordValue {
   return value && typeof value === "object" ? (value as RecordValue) : {};
 }
 
-/** Names and action types are enough to show progress without retaining command arguments or outputs. */
 function toolDescription(item: RecordValue): string | undefined {
   switch (item.type) {
     case "commandExecution": {
@@ -83,6 +83,42 @@ function toolDescription(item: RecordValue): string | undefined {
     default:
       return undefined;
   }
+}
+
+const TOOL_OUTPUT_FIELDS = new Set([
+  "aggregatedOutput",
+  "exitCode",
+  "durationMs",
+  "status",
+  "output",
+  "result",
+  "results",
+  "error",
+  "contentItems",
+  "success",
+  "agentsStates",
+  "agentStatus",
+  "newThreadId",
+  "generationId",
+  "savedPath",
+  "failure",
+]);
+
+function toolCallDetails(id: string, item: RecordValue, completed: boolean): AgentToolCall {
+  const input = renderToolPreview(
+    item,
+    (key, value) => key !== "id" && key !== "type" && value != null && !TOOL_OUTPUT_FIELDS.has(key),
+  );
+  if (!completed) return { id, input };
+  const output = renderToolPreview(
+    Object.fromEntries([...TOOL_OUTPUT_FIELDS].map((key) => [key, item[key]])),
+    (_, value) => value != null,
+  );
+  return {
+    id,
+    input,
+    output: output === "{}" ? "" : output,
+  };
 }
 
 class AppServerError extends Error {
@@ -128,6 +164,10 @@ export class CodexAppServer {
   private readonly turns = new Map<string, Turn>();
   private readonly routes = new Map<string, Route>();
   private readonly approvals = new Map<string | number, PendingReadApproval>();
+  private readonly pendingToolCalls = new Map<
+    string,
+    { threadId: string; description: string; call: AgentToolCall }
+  >();
   private readonly unconfirmedTurns = new Map<string, string | undefined>();
   private models?: Promise<RecordValue[]>;
   private nextId = 0;
@@ -210,6 +250,11 @@ export class CodexAppServer {
     this.approvals.clear();
     this.pending.clear();
     this.turns.clear();
+    for (const { threadId, description, call } of this.pendingToolCalls.values()) {
+      const route = this.routes.get(threadId);
+      if (route) this.reportTool(route, threadId, description, { ...call, disconnected: true });
+    }
+    this.pendingToolCalls.clear();
     for (const [threadId, route] of this.routes) {
       if (route.child && (!route.status || route.status === "Running")) {
         this.reportChild(route, { threadId, status: "Interrupted" });
@@ -232,6 +277,9 @@ export class CodexAppServer {
     if (this.turns.has(threadId)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
     await this.verifyNativeAgentsDisabled();
     signal?.throwIfAborted();
+    const route: Route = { report: (event) => onNativeReviewer?.(event), child: false, onTool };
+    // Replayed tool events can arrive in the same batch as the resume response.
+    if (threadId) this.routes.set(threadId, route);
     // Start directly in the existing runtime directory, including for read-only turns.
     const params = { ...options, cwd: this.cwd };
     const result = fields(
@@ -266,7 +314,8 @@ export class CodexAppServer {
     const defaults = threadId ? await this.generationDefaults(turnOptions) : {};
     signal?.throwIfAborted();
     if (this.turns.has(id)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
-    this.routes.set(id, { report: (event) => onNativeReviewer?.(event), onReadApproval, child: false });
+    route.onReadApproval = onReadApproval;
+    this.routes.set(id, route);
     const lifecycle = new AbortController();
     const final = new Promise<string>((resolve, reject) => {
       this.turns.set(id, {
@@ -276,7 +325,6 @@ export class CodexAppServer {
         resolve,
         reject,
         onReasoning,
-        onTool,
         lifecycle,
         tools,
       });
@@ -692,9 +740,9 @@ export class CodexAppServer {
     this.childAgent(parent, thread.id, reconcile ? status : undefined, name);
   }
 
-  private reportTool(route: Route, threadId: string, description: string): void {
-    if (route.child) route.report({ threadId, tool: description });
-    else this.turns.get(threadId)?.onTool?.(description);
+  private reportTool(route: Route, threadId: string, description: string, call?: AgentToolCall): void {
+    if (route.child) route.report({ threadId, tool: description, ...(call && { toolCall: call }) });
+    else route.onTool?.(description, call);
   }
 
   private notification(method: string, params: RecordValue): void {
@@ -716,14 +764,21 @@ export class CodexAppServer {
     if (!route) return;
     const turn = this.turns.get(id);
     const item = fields(params.item);
-    if (route.child || (turn && (!turn.id || params.turnId === turn.id))) {
-      const description =
-        method === "item/autoApprovalReview/started"
-          ? "Codex is reviewing a permission request."
-          : method === "item/started"
-            ? toolDescription(item)
-            : undefined;
-      if (description) this.reportTool(route, id, description);
+    const activeTurn = route.child || (turn && (!turn.id || params.turnId === turn.id));
+    if (activeTurn && method === "item/autoApprovalReview/started")
+      this.reportTool(route, id, "Codex is reviewing a permission request.");
+    if (method === "item/started" || method === "item/completed") {
+      const description = toolDescription(item);
+      if (description && typeof item.id === "string" && typeof params.turnId === "string") {
+        // Command output can arrive after its turn ends or during a later turn.
+        const callId = JSON.stringify([id, params.turnId, item.id]);
+        const call = toolCallDetails(callId, item, method === "item/completed");
+        if (method === "item/started") this.pendingToolCalls.set(callId, { threadId: id, description, call });
+        else this.pendingToolCalls.delete(callId);
+        this.reportTool(route, id, description, call);
+      } else if (activeTurn && description && method === "item/started") {
+        this.reportTool(route, id, description);
+      }
     }
     if ((method === "item/started" || method === "item/completed") && item.type === "collabAgentToolCall") {
       const states = fields(item.agentsStates);

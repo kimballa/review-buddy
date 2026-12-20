@@ -4,7 +4,7 @@ import { templateFor } from "./skills";
 import { rollUpCi } from "../shared/ciStatus";
 import type { CheckContext } from "../shared/ciStatus";
 import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
-import type { CiResult, MessageRole, PrRef, PrState, SectionId } from "../shared/types";
+import type { CiResult, MessageRole, PrRef, PrState, SectionId, ToolCallDetails } from "../shared/types";
 import { issueDiscussion } from "../shared/issueDiscussion";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
 import type { Store } from "./store";
@@ -25,7 +25,7 @@ interface DemoPr {
   unresolved: number;
   tag: string;
   summary: string;
-  messages: Array<{ role: MessageRole; body: string }>;
+  messages: Array<{ role: MessageRole; body: string; toolCall?: ToolCallDetails }>;
 }
 
 function run(name: string, status: string, conclusion: string | null): CheckContext {
@@ -55,6 +55,18 @@ const DEMO_PRS: DemoPr[] = [
     messages: [
       { role: "activity", body: "Added to the queue (14 files, +612 −88)." },
       { role: "activity", body: "Handed to Codex: first look." },
+      {
+        role: "tool",
+        body: "Searching files.",
+        toolCall: {
+          input: JSON.stringify({ command: "rg -n 'status' db/migrations" }, null, 2),
+          output: JSON.stringify(
+            { aggregatedOutput: "db/migrations/0412_order_status.sql:3:ADD COLUMN status;" },
+            null,
+            2,
+          ),
+        },
+      },
       {
         role: "reasoning",
         body: "**Checking the migration and transaction boundary**\n\nThe migration backfills existing orders. I’ll check whether the status change and ledger debit commit together.",
@@ -359,10 +371,15 @@ export async function seedDemo(store: Store): Promise<void> {
       triageTag: demo.tag,
     });
     store.movePr(pr.key, demo.section, Number.MAX_SAFE_INTEGER);
-    for (const message of demo.messages)
-      store.addMessage(pr.key, message.role, message.body, {
-        template: message.body.startsWith("Handed to") ? templateFor("on-first-look") : "",
-      });
+    for (const [index, message] of demo.messages.entries()) {
+      if (message.toolCall) {
+        store.recordToolActivity(pr.key, message.body, { id: `demo-${index}`, ...message.toolCall }, {});
+      } else {
+        store.addMessage(pr.key, message.role, message.body, {
+          template: message.body.startsWith("Handed to") ? templateFor("on-first-look") : "",
+        });
+      }
+    }
   }
   const key = "kimballa/review-buddy#1412";
   const reviewer = "Migration Reviewer";

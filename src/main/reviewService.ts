@@ -27,6 +27,7 @@ import type {
   ConfigProposal,
   ConversationMessage,
   IssueLocation,
+  MessageDetails,
   PostCommentResult,
   PrRef,
   Reviewer,
@@ -695,6 +696,10 @@ export class ReviewService {
    */
   messages(key: string): ConversationMessage[] {
     return this.deps.store.listMessages(key);
+  }
+
+  messageDetails(key: string, id: number): MessageDetails | null {
+    return this.deps.store.messageDetails(key, id);
   }
 
   /**
@@ -1876,10 +1881,14 @@ export class ReviewService {
               true,
               paths,
             ),
-          onTool: (description) => {
-            if (signal.aborted) return;
+          onTool: (description, call) => {
+            if (
+              trackingSignal.aborted ||
+              (signal.aborted && call?.output === undefined && !call?.disconnected)
+            )
+              return;
             try {
-              this.deps.store.addMessage(key, "tool", description, { reviewer });
+              this.deps.store.recordToolActivity(key, description, call, { reviewer });
               this.deps.onChange(key);
             } catch (error: unknown) {
               log.error("agent", "could not record tool activity", error);
@@ -1950,7 +1959,7 @@ export class ReviewService {
         changed = true;
       }
       if (event.tool) {
-        store.addMessage(key, "tool", event.tool, { reviewer, nativeThreadId });
+        store.recordToolActivity(key, event.tool, event.toolCall, { reviewer, nativeThreadId });
         changed = true;
       }
       if (event.reasoningSummary?.trim()) {
