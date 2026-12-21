@@ -30,6 +30,9 @@ pnpm format      # prettier --write on src, tests, scripts
 
 - One test file: `pnpm vitest run tests/<file>.test.ts`; one case: add `-t "<name substring>"`.
 - `pnpm test:renderer` runs the approval interaction test in a local Electron window with mock data.
+  Run browser tests headless and Electron tests in hidden windows by default. Run tests that
+  require native window focus, including `pnpm test:renderer`, on an isolated desktop or CI
+  runner to preserve the user's desktop focus.
 - Check formatting of specific files: `pnpm exec prettier --check <files>`.
 - CI (`.github/workflows/ci.yml`) runs typecheck, lint, and test on PRs to `main` via
   `pull_request_target` (the workflow from `main`, read-only token, no secrets). Keep it that way:
