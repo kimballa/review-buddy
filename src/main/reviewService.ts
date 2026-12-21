@@ -1559,7 +1559,7 @@ export class ReviewService {
     const pr: TrackedPr | undefined = this.deps.store.getPr(key);
     if (!pr || !isPolledSection(pr.section)) return;
     // Also read the last running head in case its CI finished before a new push.
-    const previousHead = pr.ciStatus === "pending" ? this.previousCiRetries.get(key) || pr.headSha : "";
+    const previousHead = pr.ciStatus === "pending" ? pr.headSha : "";
     let snap: PrSnapshot;
     try {
       snap = await this.deps.github.fetchPr(refOf(pr), await this.reviewerLogin(), previousHead || undefined);
@@ -1570,16 +1570,26 @@ export class ReviewService {
       return;
     }
     if (!current() || !this.deps.store.getPr(key)) return;
-    if (
-      previousHead &&
-      previousHead !== snap.headSha &&
-      snap.previousHeadCiUnavailable &&
-      snap.ci.status === "pending"
-    ) {
-      this.previousCiRetries.set(key, previousHead);
-    } else {
-      this.previousCiRetries.delete(key);
+
+    let retryHead: string | undefined;
+    if (snap.ci.status === "pending") {
+      if (previousHead && previousHead !== snap.headSha && snap.previousHeadCiUnavailable) {
+        retryHead = previousHead;
+      }
+      const olderHead = this.previousCiRetries.get(key);
+      const latestResult = nextLastCiResult(null, snap.previousHeadCi?.status ?? "none");
+      if (olderHead && latestResult === null) {
+        // An older retry can fill in the last result while the immediately previous head is unresolved.
+        const older = await this.deps.github
+          .fetchPr(refOf(pr), await this.reviewerLogin(), olderHead)
+          .catch(() => null);
+        if (!current() || !this.deps.store.getPr(key)) return;
+        if (!older || older.previousHeadCiUnavailable) retryHead ??= olderHead;
+        else snap.previousHeadCi = older.previousHeadCi;
+      }
     }
+    if (retryHead) this.previousCiRetries.set(key, retryHead);
+    else this.previousCiRetries.delete(key);
     this.noteGhSuccess();
     this.processSnapshot(pr, snap, "poll");
   }
