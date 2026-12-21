@@ -1,7 +1,7 @@
 // Codex enforces the filesystem boundary. ReviewBuddy grants user-approved reads for one turn.
-import { lstat, realpath, stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { checkoutPath, requireCanonicalCheckout, type AgentTurnSettings } from "../config";
 import { codexHome, personalSkillRoots } from "../skillFiles";
 import { findOnPath } from "../toolPaths";
@@ -83,15 +83,21 @@ export async function reviewPermissions(
 
 async function installedSkillReads(): Promise<Record<string, "read">> {
   const home = homedir();
+  const codexDirectory = codexHome(process.env, home);
+  const [userSkills, codexSkills] = personalSkillRoots(process.env, home);
   const roots = [
-    ...personalSkillRoots(process.env, home),
-    join(codexHome(process.env, home), "plugins", "cache"),
+    [home, userSkills],
+    [codexDirectory, codexSkills],
+    [codexDirectory, join(codexDirectory, "plugins", "cache")],
   ];
   const reads: Record<string, "read"> = {};
-  for (const root of roots) {
+  for (const [base, root] of roots) {
     try {
-      // A symlink in place of a skill root could grant access to an unrelated directory.
-      if ((await lstat(root)).isDirectory()) reads[await realpath(root)] = "read";
+      // Resolve the user's home directories, then reject redirects anywhere below them.
+      const expected = join(await realpath(base), relative(base, root));
+      if ((await realpath(root)) === expected && (await stat(expected)).isDirectory()) {
+        reads[expected] = "read";
+      }
     } catch {
       // Skill roots are optional and may be removed while Codex is running.
     }

@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +14,7 @@ import { expect, it, vi } from "vitest";
 import { CodexAgent } from "../src/main/agents/codexAgent";
 import type { AgentConversation, AgentToolCall, NativeReviewerEvent } from "../src/main/agents/agent";
 import { ReviewStopTimeoutError, ReviewThreadBusyError, USER_STOPPED_TURN } from "../src/main/agents/agent";
+import { reviewPermissions } from "../src/main/agents/codexPermissions";
 import { parseConfig } from "../src/main/config";
 import { Store } from "../src/main/store";
 import { MAX_TOOL_PAYLOAD_BYTES } from "../src/main/toolPayload";
@@ -683,6 +685,32 @@ it.each(["missing", "archived", "active"] as const)(
     }
   },
 );
+
+it("keeps a redirected plugin cache outside the automatic read grants", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rb-redirected-plugin-cache-")));
+  try {
+    const home = join(root, "codex-home");
+    const skills = join(home, "skills");
+    const outside = join(root, "outside");
+    const runtime = join(root, "runtime");
+    mkdirSync(runtime);
+    mkdirSync(skills, { recursive: true });
+    mkdirSync(join(outside, "cache"), { recursive: true });
+    symlinkSync(outside, join(home, "plugins"), "junction");
+    vi.stubEnv("CODEX_HOME", home);
+
+    const { config } = await reviewPermissions(parseConfig("").agent, runtime, process.execPath, undefined);
+    for (const profile of ["reviewbuddy", "reviewbuddy-write", "reviewbuddy-network"]) {
+      const filesystem = ["permissions", profile, "filesystem"];
+      expect(config).toHaveProperty([...filesystem, skills], "read");
+      expect(config).not.toHaveProperty([...filesystem, join(outside, "cache")]);
+      expect(config).not.toHaveProperty([...filesystem, join(home, "plugins", "cache")]);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 it("limits mixed native grants to user-approved reads on the same thread", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "rb-read-approval-"));

@@ -16,8 +16,9 @@ type ThreadOptions = Parameters<CodexInstance["startThread"]>[0];
 /**
  * Agent backed by the local Codex App Server, with the SDK fallback when no CLI is on PATH.
  *
- * The default sandbox permits reads in the PR checkout and installed skills. Native permission
- * requests always go through ReviewBuddy so a grant includes only the reads the user approves.
+ * The default sandbox permits reads in the PR checkout and standard skill directories. Native
+ * permission requests always go through ReviewBuddy so a grant includes only the reads the user
+ * approves.
  */
 export class CodexAgent implements ReviewAgent {
   /** @inheritdoc */
@@ -198,7 +199,7 @@ export class CodexAgent implements ReviewAgent {
             ? `Use the configured checkout as the shell working directory for this PR: ${checkout}.`
             : "",
           settings.sandboxMode !== "danger-full-access"
-            ? "Read installed skills and their bundled references directly. For local files outside the sandbox, use request_permissions to ask for read access to the specific paths."
+            ? "Read files in the standard skill directories and Codex plugin cache directly when their resolved paths are inside the sandbox. For local files outside the sandbox, use request_permissions to ask for read access to the specific paths."
             : "",
         ]
           .filter(Boolean)
