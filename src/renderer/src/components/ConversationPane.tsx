@@ -422,6 +422,9 @@ export function ConversationPane({
   const visibleTabs = [...new Set([...tabs, ...needsApproval, ...timedOutChats])].filter((id) =>
     reviewers.has(id),
   );
+  const hiddenConversationCount = reviewers.size - visibleTabs.length;
+  const conversationsLabel =
+    hiddenConversationCount > 0 ? `Conversations (${hiddenConversationCount} without tabs)` : "Conversations";
   const reviewerId = reviewers.has(choice) ? choice : "";
   const chatPermissions = permissions.filter(({ conversationId }) => conversationId === reviewerId);
   const revealApproval =
@@ -834,16 +837,21 @@ export function ConversationPane({
                 {pr.done ? "Unarchive" : "Archive"}
               </button>
             )}
-            <Tooltip content="Conversations">
+            <Tooltip content={conversationsLabel}>
               <button
                 className="btn icon"
-                aria-label="Conversations"
+                aria-label={conversationsLabel}
                 popoverTarget="conversations"
                 disabled={reviewers.size === 0}
               >
                 <ConversationsIcon />
               </button>
             </Tooltip>
+            {hiddenConversationCount > 0 && (
+              <span className="badge-count" aria-hidden="true">
+                {hiddenConversationCount}
+              </span>
+            )}
             <Tooltip content={attached ? "Close review" : "Close conversation"}>
               <button
                 className="btn icon"
@@ -864,8 +872,13 @@ export function ConversationPane({
               </button>
               {[...reviewers].map(([id, name]) => (
                 <button key={id} aria-pressed={id === reviewerId} onClick={() => select(id)}>
-                  {name}
-                  {nativeStatuses.has(id) && ` · ${nativeStatuses.get(id)}`}
+                  <span>
+                    {name}
+                    {nativeStatuses.has(id) && ` · ${nativeStatuses.get(id)}`}
+                  </span>
+                  {!visibleTabs.includes(id) && (
+                    <span className="conversation-dot" role="img" aria-label="No open tab" />
+                  )}
                 </button>
               ))}
             </div>

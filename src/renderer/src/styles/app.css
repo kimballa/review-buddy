@@ -389,8 +389,14 @@ body.resizing {
 }
 
 .topbar > .badge-count {
-  position: absolute;
   position-anchor: --settings-button;
+}
+[popovertarget="conversations"] + .badge-count {
+  position-anchor: --conversation-button;
+}
+.topbar > .badge-count,
+[popovertarget="conversations"] + .badge-count {
+  position: absolute;
   top: anchor(bottom);
   left: anchor(right);
   translate: -50% -50%;
@@ -1855,6 +1861,19 @@ body.resizing {
 .popup button[aria-pressed="true"] {
   background: var(--row-hover);
   color: var(--accent);
+}
+#conversations button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.conversation-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: auto;
+  border-radius: 50%;
+  background: var(--accent);
 }
 .prompt-toggle {
   align-self: start;
