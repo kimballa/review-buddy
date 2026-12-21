@@ -13,6 +13,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { reviewPermissions } from "../src/main/agents/codexPermissions";
 import { createMcpServer } from "../src/main/mcp/mcpServer";
+import { startPrIntake } from "../src/main/mcp/prIntake";
+import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { seedPrompts } from "../src/main/skills";
 import {
@@ -212,6 +214,55 @@ function agentMessages(store: Store, key: string): number {
 }
 
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+it("adds a PR and starts one first look through MCP, including concurrent and repeat requests", async () => {
+  const file = join(dir, "review.sqlite");
+  const store = await Store.open(file);
+  const service = makeService(store);
+  const mcp = createMcpServer(file);
+  const client = new Client({ name: "test", version: "1" });
+  const key = "o/r#7";
+  async function add(pr: string) {
+    const result = await client.callTool({ name: "add_pr", arguments: { pr } });
+    const content = result.content as { text: string }[];
+    return result.isError ? content[0].text : JSON.parse(content[0].text);
+  }
+  try {
+    const [left, right] = InMemoryTransport.createLinkedPair();
+    await mcp.connect(left);
+    await client.connect(right);
+    expect(await add(key)).toMatch(/Open ReviewBuddy/);
+    const intake = await startPrIntake(file, (ref) => service.trackPr(ref));
+    try {
+      expect(await add("https://github.com/o/r/stack/7")).toMatch(/Specify one PR/);
+      graphqlDelayMs = 30;
+      const results = await Promise.all([add("https://github.com/O/R/pull/7/files"), add(key)]);
+      expect(results).toEqual(
+        expect.arrayContaining([
+          { key, status: "added" },
+          { key, status: "already_tracking" },
+        ]),
+      );
+      await service.turns.whenIdle(key);
+      expect(store.listPrs()).toMatchObject([{ key, title: "Add status column" }]);
+      expect(agent.prompts.filter((prompt) => prompt.includes("[skill:first-look]"))).toHaveLength(1);
+
+      signedOut = true;
+      expect(await add(key)).toEqual({ key, status: "already_tracking" });
+      expect(await add("o/r#8")).toMatch(/gh auth login/);
+      expect(store.listPrs()).toHaveLength(1);
+    } finally {
+      const closed = once(intake, "close");
+      intake.close();
+      await closed;
+    }
+  } finally {
+    await client.close();
+    await mcp.close();
+    service.close();
+    store.close();
+  }
+});
 
 describe("ReviewService", () => {
   it("keeps same-section tags in the app while logging only the PR key and section", async () => {

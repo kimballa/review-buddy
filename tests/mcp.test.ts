@@ -7,7 +7,7 @@ import { expect, it } from "vitest";
 import { createMcpServer } from "../src/main/mcp/mcpServer";
 import { Store } from "../src/main/store";
 
-it("exposes only PR-scoped saved findings and final responses while the app is writing", async () => {
+it("reads PR-scoped saved findings and final responses while the app is writing", async () => {
   const dir = mkdtempSync(join(tmpdir(), "rb-mcp-"));
   const file = join(dir, "state.sqlite");
   const store = await Store.open(file);
@@ -18,6 +18,7 @@ it("exposes only PR-scoped saved findings and final responses while the app is w
     await server.connect(left);
     await client.connect(right);
     expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual([
+      "add_pr",
       "latest_analysis",
       "list_issues",
       "list_subagents",

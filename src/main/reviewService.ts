@@ -167,8 +167,8 @@ export class ReviewService {
   private pollTimer: ReturnType<typeof setInterval> | undefined;
   private polling: boolean = false;
   private resumedReviewerRequests: boolean = false;
-  /** PR keys whose add request is in flight, so concurrent adds of one PR report a duplicate. */
-  private readonly adding: Set<string> = new Set();
+  /** Shared with MCP callers that request a PR while it is being added. */
+  private readonly adding = new Map<string, Promise<AddPrResult>>();
   /** In-flight poll per PR key, shared by overlapping callers (timer and manual Sync). */
   private readonly polls: Map<string, Promise<void>> = new Map();
   /** Head SHA for which a catch-up turn was already requested in this process, keyed by PR. */
@@ -571,6 +571,18 @@ export class ReviewService {
     return parsed.stack ? this.addStack(parsed.ref) : this.addPrRef(parsed.ref);
   }
 
+  /** Ensures a single PR is tracked for an external MCP caller. */
+  async trackPr(ref: PrRef): Promise<AddPrResult> {
+    const key = prKey(ref);
+    const pending = this.adding.get(key);
+    const result = await (pending ?? this.addPrRef(ref));
+    if (pending || !result.ok) {
+      const tracked = this.findTracked(key);
+      if (tracked) return { ok: true, key: tracked.key, alreadyTracked: true };
+    }
+    return result;
+  }
+
   private async addStack({ repo, number }: PrRef): Promise<AddPrResult> {
     let numbers: number[];
     try {
@@ -611,7 +623,16 @@ export class ReviewService {
     const key: string = prKey(ref);
     const duplicate: AddPrResult = { ok: false, error: `${key} is already in the queue.` };
     if (this.adding.has(key) || this.findTracked(key)) return duplicate;
-    this.adding.add(key);
+    const pending = this.fetchAndAddPr(ref, key, duplicate);
+    this.adding.set(key, pending);
+    try {
+      return await pending;
+    } finally {
+      this.adding.delete(key);
+    }
+  }
+
+  private async fetchAndAddPr(ref: PrRef, key: string, duplicate: AddPrResult): Promise<AddPrResult> {
     let snap: PrSnapshot;
     try {
       snap = await this.deps.github.fetchPr(ref, await this.reviewerLogin());
@@ -634,8 +655,6 @@ export class ReviewService {
       log.warn("app", `could not add ${key}: ${error instanceof Error ? error.message : String(error)}`);
       await this.noteGhFailure(error, true);
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
-    } finally {
-      this.adding.delete(key);
     }
     this.applySnapshot(key, snap);
     log.info(

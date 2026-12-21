@@ -4,6 +4,7 @@ import { z } from "zod";
 import { parseDirectives } from "../../shared/directives";
 import { parsePrInput, prKey } from "../../shared/prInput";
 import { readIssues } from "../readIssues";
+import { addPrThroughApp } from "./prIntake";
 
 export function createMcpServer(databaseFile: string): McpServer {
   const server = new McpServer(
@@ -32,6 +33,22 @@ export function createMcpServer(databaseFile: string): McpServer {
       db.close();
     }
   }
+
+  server.registerTool(
+    "add_pr",
+    {
+      description:
+        "Track one GitHub pull request in the running ReviewBuddy app. A new PR starts the normal first look. If ReviewBuddy already tracks the PR, return its existing key.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      inputSchema: { pr },
+    },
+    async ({ pr }) => {
+      const result = await addPrThroughApp(databaseFile, pr);
+      if (!result.ok) throw new Error(result.error);
+      const status = result.alreadyTracked ? "already_tracking" : "added";
+      return { content: [{ type: "text", text: JSON.stringify({ key: result.key, status }) }] };
+    },
+  );
 
   server.registerTool(
     "list_issues",
