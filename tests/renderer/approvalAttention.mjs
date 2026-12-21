@@ -712,7 +712,13 @@ async function run() {
     recoveredPermissionTimeout: true,
   };
   window.webContents.send("rb:changed", {});
-  await waitFor(() => viewedTimeouts.includes(36), "the saved notice should still be acknowledged");
+  await waitFor(() => {
+    if (!window.isFocused()) {
+      app.focus({ steal: true });
+      window.focus();
+    }
+    return viewedTimeouts.includes(36);
+  }, "the saved notice should still be acknowledged");
   assert.equal(
     await render(() => document.activeElement === window.focusedTimeoutNotice),
     true,
