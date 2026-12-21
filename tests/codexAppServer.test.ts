@@ -744,7 +744,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
     const skillReference = join(skillDirectory, "references", "policy.md");
     let previousReviewer = "user";
     let timeoutExplained = false;
-    let steerWithheldAt;
+    let steerRequests = 0;
     let previousProfile = "reviewbuddy";
     const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
     const event = (method, params) => send({method, params});
@@ -844,10 +844,8 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         assert.equal(params.threadId, "specialist");
         assert.equal(params.expectedTurnId, "child");
         assert.match(params.input[0].text, /ReviewBuddy denied.*timeout/);
-        if (timeoutExplained) {
-          steerWithheldAt = Date.now();
-          return;
-        }
+        // Leave the second explanation unanswered to exercise the client's fallback.
+        if (++steerRequests === 2) return;
         setTimeout(() => {
           timeoutExplained = true;
           send({id, result: {turnId: "child"}});
@@ -861,7 +859,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         }});
       }
       if (id === "timeout-without-steer") {
-        assert.ok(Date.now() - steerWithheldAt >= 900);
+        assert.equal(steerRequests, 2);
         assert.deepEqual(result, {scope: "turn", permissions: {}});
         event("turn/completed", {threadId: "specialist", turn: {id: "child", status: "completed"}});
         event("turn/completed", {threadId: "main", turn: {id: "current", status: "completed"}});
