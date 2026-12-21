@@ -2,8 +2,10 @@
 // and the truncated-patch advice only suggests `gh` when the agent has network access.
 
 import { describe, expect, it } from "vitest";
+import { DEFAULT_PATCH_PREVIEW_BYTES } from "../src/shared/settings";
 import type { ReviewThread } from "../src/main/github";
-import { firstLookPrompt, formatThreads, MAX_PATCH_CHARS, MAX_THREADS_CHARS } from "../src/main/skills";
+import { patchPreview } from "../src/main/patchFiles";
+import { firstLookPrompt, formatThreads, MAX_THREADS_CHARS } from "../src/main/skills";
 import type { PromptContext } from "../src/main/skills";
 
 const context: PromptContext = {
@@ -32,9 +34,15 @@ describe("prompt bounds", () => {
   });
 
   it("suggests gh for truncated patches only when network access is on", () => {
-    const patch: string = "+".repeat(MAX_PATCH_CHARS + 10);
+    const patch: string = "+".repeat(DEFAULT_PATCH_PREVIEW_BYTES + 10);
     const details = { body: "", threads: [] };
-    expect(firstLookPrompt(context, patch, details)).toContain("base your judgment on the portion shown");
+    expect(firstLookPrompt(context, patch, details)).toContain("Base your judgment on the portion shown");
     expect(firstLookPrompt({ ...context, networkAccess: true }, patch, details)).toContain("use gh pr diff");
+  });
+
+  it("limits previews by both line count and UTF-8 byte count without splitting a character", () => {
+    expect(patchPreview("one\ntwo\nthree", 40, 2)).toBe("one\ntwo\n");
+    expect(patchPreview("+é😀\n", 6, 10)).toBe("+é");
+    expect(patchPreview("+é😀\n", 8, 1)).toBe("+é😀\n");
   });
 });

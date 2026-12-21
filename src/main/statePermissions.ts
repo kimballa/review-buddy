@@ -42,6 +42,10 @@ function protectWindowsDatabase(file: string, directory: string): void {
       throw new Error(`ReviewBuddy state needs an owner-controlled regular file: ${path}`);
     return true;
   });
+  protectWindowsPaths([directory, ...existing]);
+}
+
+function protectWindowsPaths(paths: string[]): void {
   const powershell = join(
     process.env.SystemRoot ?? "C:\\Windows",
     "System32",
@@ -61,9 +65,7 @@ function protectWindowsDatabase(file: string, directory: string): void {
     {
       env: {
         ...process.env,
-        REVIEWBUDDY_PRIVATE_STATE_PATHS: JSON.stringify(
-          [directory, ...existing].map((path) => resolve(path)),
-        ),
+        REVIEWBUDDY_PRIVATE_STATE_PATHS: JSON.stringify(paths.map((path) => resolve(path))),
       },
       windowsHide: true,
     },
@@ -91,6 +93,21 @@ export function protectDatabaseFiles(file: string): void {
     protectWindowsDatabase(file, directory);
     return;
   }
+  protectPrivateDirectory(directory);
+  try {
+    closeSync(openSync(file, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  restrictStateFile(file, true);
+  protectDatabaseSidecars(file, true);
+}
+
+export function protectPrivateDirectory(directory: string): void {
+  if (process.platform === "win32") {
+    protectWindowsPaths([directory]);
+    return;
+  }
   const fd = openSync(directory, constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     const stat = fstatSync(fd);
@@ -101,13 +118,6 @@ export function protectDatabaseFiles(file: string): void {
   } finally {
     closeSync(fd);
   }
-  try {
-    closeSync(openSync(file, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-  }
-  restrictStateFile(file, true);
-  protectDatabaseSidecars(file, true);
 }
 
 export function protectDatabaseSidecars(file: string, clearAcl = false): void {

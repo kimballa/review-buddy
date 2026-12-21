@@ -34,6 +34,7 @@ type Route = {
 };
 type Turn = {
   tools?: AgentConversation["tools"];
+  toolBudget?: { remaining: number; nativeCalls: Set<string>; interrupt: () => void; error: Error };
   id?: string;
   cancelled?: boolean;
   onReasoning?: AgentConversation["onReasoning"];
@@ -365,7 +366,12 @@ export class CodexAppServer {
     outputSchema: RecordValue | undefined,
     conversation: AgentConversation,
   ): Promise<AgentReply> {
-    const { onNativeReviewer, onReasoning, onTool, onReadApproval, tools, signal } = conversation;
+    const { onNativeReviewer, onReasoning, onTool, onReadApproval, tools } = conversation;
+    const maxToolCalls = options.isolatedDynamicTools ? null : conversation.settings?.maxToolCalls;
+    const budgetController = maxToolCalls == null ? undefined : new AbortController();
+    const signal = budgetController
+      ? AbortSignal.any([budgetController.signal, ...(conversation.signal ? [conversation.signal] : [])])
+      : conversation.signal;
     const mainKey = conversation.mainConversation ? conversation.prKey : undefined;
     const retainedThread = mainKey ? this.unconfirmedMainThreads.get(mainKey) : undefined;
     threadId ||= retainedThread ?? "";
@@ -406,7 +412,7 @@ export class CodexAppServer {
     if (typeof id !== "string") throw new Error("Codex App Server did not return a thread ID.");
     if (options.isolatedDynamicTools && result.isolatedDynamicTools !== true) {
       this.unsubscribeEphemeralThread(id);
-      throw new Error("Chat titles require a Codex CLI with isolated tool support.");
+      throw new Error("This turn requires a Codex CLI with isolated tool support.");
     }
     if (signal?.aborted && options.ephemeral) this.unsubscribeEphemeralThread(id);
     if (!options.ephemeral) conversation.onThread?.(id);
@@ -452,6 +458,15 @@ export class CodexAppServer {
         },
         lifecycle,
         tools,
+        toolBudget:
+          maxToolCalls == null
+            ? undefined
+            : {
+                remaining: maxToolCalls,
+                nativeCalls: new Set<string>(),
+                error: new Error(`Agent reached the tool call limit of ${maxToolCalls} for this turn.`),
+                interrupt: () => budgetController!.abort(active.toolBudget!.error),
+              },
       };
       this.turns.set(id, active);
     });
@@ -551,6 +566,9 @@ export class CodexAppServer {
         this.unconfirmedMainThreads.delete(mainKey);
       }
       return { text, threadId: id };
+    } catch (error) {
+      if (budgetController?.signal.aborted) throw budgetController.signal.reason;
+      throw error;
     } finally {
       clearTimeout(confirmation);
       clearTimeout(stopDeadline);
@@ -754,12 +772,23 @@ export class CodexAppServer {
         params.namespace != null
       )
         throw new Error("Unavailable tool or turn.");
+      this.spendToolCall(turn);
       text = JSON.stringify(await turn.tools.call(params.tool, params.arguments));
       success = true;
     } catch (error) {
       text = error instanceof Error ? error.message : "Tool failed";
     }
     if (!this.closed) this.write({ id, result: { success, contentItems: [{ type: "inputText", text }] } });
+  }
+
+  private spendToolCall(turn: Turn): void {
+    const budget = turn.toolBudget;
+    if (!budget) return;
+    if (budget.remaining === 0) {
+      budget.interrupt();
+      throw budget.error;
+    }
+    budget.remaining--;
   }
 
   private async readApproval(id: string | number, params: RecordValue): Promise<void> {
@@ -976,6 +1005,21 @@ export class CodexAppServer {
       this.reportTool(route, id, "Codex is reviewing a permission request.");
     if (method === "item/started" || method === "item/completed") {
       const description = toolDescription(item);
+      const budget = turn?.toolBudget;
+      if (
+        turn &&
+        budget &&
+        params.turnId === turn.id &&
+        !turn.cancelled &&
+        description &&
+        item.type !== "dynamicToolCall" &&
+        typeof item.id === "string" &&
+        !budget.nativeCalls.has(item.id)
+      ) {
+        budget.nativeCalls.add(item.id);
+        if (budget.remaining === 0) budget.interrupt();
+        else budget.remaining--;
+      }
       if (description && typeof item.id === "string" && typeof params.turnId === "string") {
         // Command output can arrive after its turn ends or during a later turn.
         const callId = JSON.stringify([id, params.turnId, item.id]);

@@ -39,6 +39,85 @@ function nativeAgentPolicyReplies(reply = "(id, result) => send({ id, result })"
   `;
 }
 
+it.each([0, 2])("applies a tool call limit of %i without resuming an isolated turn", async (limit) => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-tool-limit-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const assert = require("node:assert/strict");
+    const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+    const event = (method, params) => send({method, params});
+    const noTools = ${limit === 0};
+    const finish = (status) => event("turn/completed", {threadId: "review", turn: {id: "turn", status}});
+    require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params, result} = JSON.parse(line);
+      if (method === "initialize") send({id, result: {}});
+      ${nativeAgentPolicyReplies()}
+      if (method === "project/create") send({id, error: {code: -1, message: "unsupported"}});
+      if (method === "thread/resume") assert.fail("An isolated turn must start fresh");
+      if (method === "thread/start") {
+        if (noTools) {
+          assert.equal(params.ephemeral, true);
+          assert.equal(params.isolatedDynamicTools, true);
+          assert.deepEqual(params.dynamicTools, []);
+          assert.deepEqual(params.environments, []);
+          send({id, result: {thread: {id: "review"}, isolatedDynamicTools: true}});
+        } else send({id, result: {
+          thread: {id: "review"}, activePermissionProfile: {id: params.permissions}, approvalsReviewer: "user",
+        }});
+      }
+      if (method === "turn/start") {
+        send({id, result: {turn: {id: "turn"}}});
+        event("turn/started", {threadId: "review", turn: {id: "turn"}});
+        if (noTools) {
+          assert(params.input.every((item) => item.type === "text"));
+          event("item/completed", {threadId: "review", turnId: "turn", item: {type: "agentMessage", text: "Done"}});
+          finish("completed");
+          return;
+        }
+        const shell = {threadId: "review", turnId: "turn", item: {type: "commandExecution", id: "shell"}};
+        event("item/started", shell);
+        event("item/completed", shell);
+        send({id: "tool", method: "item/tool/call", params: {threadId: "review", turnId: "turn", tool: "ListIssues"}});
+      }
+      if (id === "tool") {
+        assert.equal(result.success, true);
+        event("item/started", {threadId: "review", turnId: "turn", item: {type: "mcpToolCall", id: "extra"}});
+      }
+      if (method === "turn/interrupt") {
+        send({id, result: {}});
+        finish("interrupted");
+      }
+      if (method === "thread/unsubscribe") send({id, result: {}});
+    });
+  `,
+  );
+  const config = parseConfig(`[agent]\nmax_tool_calls=${limit}`);
+  const agent = new CodexAgent(config.agent, cwd, process.execPath);
+  const call = vi.fn(async () => []);
+  try {
+    const result = agent.runTurn(
+      {
+        prKey: "o/r#7",
+        threadId: limit === 0 ? "previous-thread" : "",
+        history: [],
+        tools: { specs: [{ name: "ListIssues" }], call },
+      },
+      "Review this patch.",
+    );
+    if (limit === 0) {
+      await expect(result).resolves.toEqual({ text: "Done", threadId: "" });
+      expect(call).not.toHaveBeenCalled();
+    } else {
+      await expect(result).rejects.toThrow("tool call limit of 2");
+      expect(call).toHaveBeenCalledTimes(1);
+    }
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 it("confirms a repeated Codex archive or restore against the saved rollout", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "rb-codex-archive-"));
   writeFileSync(
@@ -801,6 +880,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         assert.equal(params.approvalPolicy.granular.request_permissions, true);
         assert.equal(params.approvalPolicy.granular.sandbox_approval, false);
         send({id, result: {turn: {id: "current"}}});
+        event("turn/started", {threadId: "main", turn: {id: "current"}});
         if (params.input[0].text.startsWith("Review manually again")) {
           send({id: "skill", method: "item/permissions/requestApproval", params: {
             threadId: "main", turnId: "current",

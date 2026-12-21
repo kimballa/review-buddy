@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { RunnableMigration } from "umzug";
 
 export const permissionTimeouts: RunnableMigration<DatabaseSync> = {
-  name: "023-permission-timeouts",
+  name: "024-permission-timeouts",
   async up({ context: db }) {
     db.exec(`
       ALTER TABLE messages ADD COLUMN unseen_permission_timeout INTEGER NOT NULL DEFAULT 0;

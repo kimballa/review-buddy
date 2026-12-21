@@ -69,7 +69,14 @@ function ConfigFields({
   }
 
   function textInput(
-    key: "defaultRepo" | "reviewerLogin" | "model" | "reasoningEffort" | "ghPath" | "codexPath",
+    key:
+      | "defaultRepo"
+      | "reviewerLogin"
+      | "model"
+      | "reasoningEffort"
+      | "ghPath"
+      | "codexPath"
+      | "patchTempDirectory",
     label: string,
     placeholder: string,
     { list, wide }: { list?: string; wide?: boolean } = {},
@@ -250,6 +257,38 @@ function ConfigFields({
             <option key={level} value={level} />
           ))}
         </datalist>
+        {(
+          [
+            ["patchPreviewBytes", "Max patch preview bytes"],
+            ["patchPreviewLines", "Max patch preview lines"],
+            ["maxPatchApiCalls", "Max patch API calls"],
+          ] as const
+        ).map(([key, label]) => (
+          <label key={key}>
+            {label}
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={Number.isNaN(current[key]) ? "" : current[key]}
+              onChange={(event) => change(key, event.target.valueAsNumber)}
+            />
+          </label>
+        ))}
+        {textInput("patchTempDirectory", "Patch temp directory", settings.defaultPatchTempDirectory)}
+        <label>
+          Max tool calls per turn
+          <input
+            type="number"
+            min={0}
+            step={1}
+            placeholder="Unlimited"
+            value={current.maxToolCalls ?? ""}
+            onChange={(event) =>
+              change("maxToolCalls", event.target.value === "" ? null : event.target.valueAsNumber)
+            }
+          />
+        </label>
         <label>
           Sandbox mode
           <select

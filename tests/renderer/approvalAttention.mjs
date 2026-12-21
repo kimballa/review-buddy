@@ -545,10 +545,13 @@ async function run() {
   await waitFor(() => render(reviewUpdated), "declining the live acknowledgement should restore the border");
   assert.equal(await render((selector) => document.activeElement?.matches(selector), composer), true);
   declineLiveReviewView = false;
-  await waitFor(
-    () => viewedUpdates.some(({ id }) => id === 30),
-    "the visible live reply should retry acknowledgement without reactivating the PR",
-  );
+  await waitFor(() => {
+    if (!window.isFocused()) {
+      app.focus({ steal: true });
+      window.focus();
+    }
+    return viewedUpdates.some(({ id }) => id === 30);
+  }, "the visible live reply should retry acknowledgement without reactivating the PR");
   await waitFor(
     async () => !(await render(reviewUpdated)),
     "the successful live retry should clear the border",

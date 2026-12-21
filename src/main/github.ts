@@ -9,8 +9,24 @@ import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
 import { elapsed, log } from "./log";
 import { COMMENT_OUTCOME_UNKNOWN } from "../shared/types";
 import type { CommentLocation, PrRef, PrState } from "../shared/types";
+import { diffFileContents, hasAllHunks, patchFromFiles } from "./filePatch";
 
 const GITHUB_HOST = "github.com";
+export const MAX_PR_DIFF_FILES = 300;
+const FILES_PER_PAGE = 100;
+const MAX_LISTED_FILES = 3_000;
+const MAX_RECONSTRUCTED_HUNK_BYTES = 32 * 1024 * 1024;
+const MAX_RECONSTRUCTED_BLOB_RESPONSE = 16 * 1024 * 1024;
+const FILE_FIELDS = ".[] | {filename, previous_filename, status, patch, additions, deletions, sha}";
+
+export function isDiffTooLarge(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /HTTP 406\b|diff (?:exceeded|is too large)|List pull requests files|ERR_CHILD_PROCESS_STDIO_MAXBUFFER/i.test(
+      error.message,
+    )
+  );
+}
 
 /** Longest PR description, in characters, kept from GitHub. */
 export const MAX_BODY_CHARS: number = 8_000;
@@ -61,6 +77,8 @@ export interface PrSnapshot {
   state: PrState;
   /** Head commit SHA. */
   headSha: string;
+  /** Tip of the PR's base branch. */
+  baseSha: string;
   /** Login (or name) of the head commit author. */
   headAuthor: string;
   /** Rolled-up CI status of the head commit. */
@@ -93,6 +111,15 @@ export interface ChangedFile {
   status: string;
   /** The file's unified-diff hunks; empty when GitHub omits them (binary or very large files). */
   patch: string;
+  previousPath?: string;
+  blobSha?: string;
+  additions?: number;
+  deletions?: number;
+}
+
+export interface ReviewPatch {
+  patch: string;
+  incomplete: boolean;
 }
 
 /**
@@ -124,6 +151,13 @@ export interface GitHubClient {
    * @param ref PR reference.
    */
   fetchDiff(ref: PrRef): Promise<string>;
+  /** Assembles a review patch from per-file responses when the full diff is unavailable. */
+  fetchDiffFromFiles(
+    ref: PrRef,
+    revision: Pick<PrSnapshot, "headSha" | "baseSha" | "changedFiles">,
+    maxApiCalls: number,
+    signal?: AbortSignal,
+  ): Promise<ReviewPatch>;
   /**
    * Lists the PR's changed files at its current head.
    *
@@ -164,7 +198,11 @@ export interface GitHubClient {
 }
 
 /** Runs `gh` with arguments and optional private request input, and resolves with stdout. */
-export type GhRunner = (args: string[], input?: string) => Promise<string>;
+export type GhRunner = (
+  args: string[],
+  input?: string,
+  options?: { signal?: AbortSignal; maxBuffer?: number },
+) => Promise<string>;
 
 export class GhCommentError extends Error {
   constructor(
@@ -193,7 +231,7 @@ const PR_QUERY: string = `query($owner: String!, $name: String!, $number: Int!, 
     pullRequest(number: $number) {
       title url state isDraft additions deletions changedFiles body
       author { login }
-      headRefOid
+      headRefOid baseRefOid
       comments { totalCount }
       reviewThreads(first: 100) {
         nodes {
@@ -255,25 +293,34 @@ export function summarizeGhArgs(args: readonly string[]): string {
  * @returns A runner that keeps private request input out of logs and error messages.
  */
 export function ghRunner(executable: string = "gh"): GhRunner {
-  return (args: string[], input?: string): Promise<string> =>
+  return (args, input, options): Promise<string> =>
     new Promise((resolve, reject) => {
       const started: number = Date.now();
       const summary: string = summarizeGhArgs(args);
-      const child = execFile(executable, args, { maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
-        if (error) {
-          const failure =
-            input === undefined
-              ? new Error(
-                  `gh ${args[0]} failed: ${ghErrorDetail(stderr) || error.code || error.signal || "unknown error"}`,
-                )
-              : commentError(error, stderr);
-          log.warn("gh", `gh ${summary} failed after ${elapsed(started)}: ${failure.message}`);
-          reject(failure);
-        } else {
-          log.info("gh", `gh ${summary} (${elapsed(started)})`);
-          resolve(stdout);
-        }
-      });
+      const child = execFile(
+        executable,
+        args,
+        { maxBuffer: 64 * 1024 * 1024, ...options },
+        (error, stdout, stderr) => {
+          if (options?.signal?.aborted) {
+            reject(options.signal.reason);
+            return;
+          }
+          if (error) {
+            const failure =
+              input === undefined
+                ? new Error(
+                    `gh ${args[0]} failed: ${ghErrorDetail(stderr) || error.code || error.signal || "unknown error"}`,
+                  )
+                : commentError(error, stderr);
+            log.warn("gh", `gh ${summary} failed after ${elapsed(started)}: ${failure.message}`);
+            reject(failure);
+          } else {
+            log.info("gh", `gh ${summary} (${elapsed(started)})`);
+            resolve(stdout);
+          }
+        },
+      );
       if (input !== undefined) {
         // The execFile callback reports failure if gh exits before reading the request.
         child.stdin?.on("error", () => undefined);
@@ -434,6 +481,7 @@ export function parsePrResponse(
     author: text(obj(pr.author).login),
     state,
     headSha: text(pr.headRefOid) || text(commit.oid),
+    baseSha: text(pr.baseRefOid),
     headAuthor: text(obj(commitAuthor.user).login) || text(commitAuthor.name),
     ci: rollUpCi(checkContexts(commit, workflowPullRequests)),
     previousHeadCi: repository.previous
@@ -461,7 +509,8 @@ export class GhCliClient implements GitHubClient {
    * @param run Command runner; tests inject a stub.
    */
   constructor(run: GhRunner = ghRunner()) {
-    this.run = (args, input) => run(args[0] === "api" ? [...args, "--hostname", GITHUB_HOST] : args, input);
+    this.run = (args, input, options) =>
+      run(args[0] === "api" ? [...args, "--hostname", GITHUB_HOST] : args, input, options);
   }
 
   /** @inheritdoc */
@@ -555,19 +604,160 @@ export class GhCliClient implements GitHubClient {
     const stdout: string = await this.run([
       "api",
       "--paginate",
-      `repos/${ref.repo}/pulls/${ref.number}/files?per_page=100`,
+      `repos/${ref.repo}/pulls/${ref.number}/files?per_page=${FILES_PER_PAGE}`,
       "--jq",
-      ".[] | {filename, status, patch}",
+      FILE_FIELDS,
     ]);
     const currentHead = await this.run(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", ".head.sha"]);
     if (currentHead.trim() !== headSha) throw new Error("The PR head changed while loading the diff.");
+    return this.parseChangedFiles(stdout);
+  }
+
+  private parseChangedFiles(stdout: string): ChangedFile[] {
     return stdout
       .split("\n")
       .filter((line: string) => line.trim() !== "")
       .map((line: string): ChangedFile => {
         const file: Json = obj(JSON.parse(line));
-        return { path: text(file.filename), status: text(file.status), patch: text(file.patch) };
+        return {
+          path: text(file.filename),
+          status: text(file.status),
+          patch: text(file.patch),
+          ...(typeof file.sha === "string" && file.sha && { blobSha: file.sha }),
+          ...(typeof file.previous_filename === "string" && { previousPath: file.previous_filename }),
+          ...(typeof file.additions === "number" && { additions: file.additions }),
+          ...(typeof file.deletions === "number" && { deletions: file.deletions }),
+        };
       });
+  }
+
+  /** @inheritdoc */
+  async fetchDiffFromFiles(
+    ref: PrRef,
+    revision: Pick<PrSnapshot, "headSha" | "baseSha" | "changedFiles">,
+    maxApiCalls: number,
+    signal?: AbortSignal,
+  ): Promise<ReviewPatch> {
+    const { headSha, baseSha, changedFiles } = revision;
+    let remaining = maxApiCalls;
+    const api = (endpoint: string, ...args: string[]): Promise<string> => {
+      signal?.throwIfAborted();
+      remaining--;
+      return this.run(["api", endpoint, ...args], undefined, {
+        signal,
+        ...(endpoint.includes("/git/blobs/") && { maxBuffer: MAX_RECONSTRUCTED_BLOB_RESPONSE }),
+      });
+    };
+    const files: ChangedFile[] = [];
+    const notes = [
+      "# GitHub serves these file-list pages from the live PR. Follow-ups refresh whole-PR coverage.",
+    ];
+    let patchBytes = 0;
+    let byteLimitHit = false;
+    const keepPatch = (file: ChangedFile, patch: string): boolean => {
+      const total = patchBytes - Buffer.byteLength(file.patch) + Buffer.byteLength(patch);
+      if (total > MAX_RECONSTRUCTED_HUNK_BYTES) {
+        byteLimitHit = true;
+        return false;
+      }
+      patchBytes = total;
+      file.patch = patch;
+      return true;
+    };
+    const endpoint = `repos/${ref.repo}/pulls/${ref.number}/files?per_page=${FILES_PER_PAGE}`;
+    for (let page = 1; remaining > 0; page++) {
+      let batch: ChangedFile[];
+      try {
+        batch = this.parseChangedFiles(await api(`${endpoint}&page=${page}`, "--jq", FILE_FIELDS));
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (page === 1) throw error;
+        notes.push(`# GitHub's file list stopped at page ${page}.`);
+        break;
+      }
+      for (const file of batch) {
+        const patch = file.patch;
+        file.patch = "";
+        keepPatch(file, patch);
+        files.push(file);
+      }
+      if (batch.length < FILES_PER_PAGE || files.length >= Math.min(changedFiles, MAX_LISTED_FILES)) break;
+    }
+    let capped = remaining === 0 && files.length < changedFiles;
+    const incomplete = files.filter((file) => (file.additions || file.deletions) && !hasAllHunks(file));
+    let baseBlobs = new Map<string, string>();
+    if (incomplete.some((file) => file.status !== "added") && baseSha) {
+      if (remaining >= 3) {
+        try {
+          const mergeBase = (
+            await api(`repos/${ref.repo}/compare/${baseSha}...${headSha}`, "--jq", ".merge_base_commit.sha")
+          ).trim();
+          if (/^[a-f0-9]{40}$/.test(mergeBase)) {
+            const tree = await api(
+              `repos/${ref.repo}/git/trees/${mergeBase}?recursive=1`,
+              "--jq",
+              '.tree[] | select(.type == "blob") | {path,sha}',
+            );
+            baseBlobs = new Map(
+              tree
+                .split("\n")
+                .filter(Boolean)
+                .map((line) => {
+                  const entry = obj(JSON.parse(line));
+                  return [text(entry.path), text(entry.sha)];
+                }),
+            );
+          }
+        } catch {
+          signal?.throwIfAborted();
+          log.warn("gh", `could not resolve base file objects for ${ref.repo}#${ref.number}`);
+        }
+      } else {
+        capped = true;
+      }
+    }
+    const read = async (sha: string): Promise<string> => {
+      const encoded = await api(`repos/${ref.repo}/git/blobs/${sha}`, "--jq", ".content");
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        Buffer.from(encoded, "base64"),
+      );
+    };
+    for (const file of incomplete) {
+      const beforeSha = file.status === "added" ? "" : baseBlobs.get(file.previousPath || file.path);
+      const afterSha = file.status === "removed" ? "" : file.blobSha;
+      const needed = Number(file.status !== "added") + Number(file.status !== "removed");
+      if (remaining < needed) {
+        capped = true;
+        continue;
+      }
+      if (
+        beforeSha === undefined ||
+        afterSha === undefined ||
+        [beforeSha, afterSha].some((sha) => sha && !/^[a-f0-9]{40}$/.test(sha))
+      )
+        continue;
+      try {
+        const before = beforeSha ? await read(beforeSha) : "";
+        const after = afterSha ? await read(afterSha) : "";
+        const patch = await diffFileContents(before, after, signal);
+        if (patch && keepPatch(file, patch)) {
+          // A locally generated diff can group edits differently from GitHub's diff.
+          delete file.additions;
+          delete file.deletions;
+        }
+      } catch {
+        signal?.throwIfAborted();
+        // Keep the per-file response when GitHub cannot supply the underlying blob.
+      }
+    }
+    signal?.throwIfAborted();
+    if (capped) notes.push(`# Patch reconstruction was limited to ${maxApiCalls} GitHub API calls.`);
+    if (byteLimitHit)
+      notes.push("# Some hunks were omitted to keep the reconstructed patch within its size limit.");
+    return {
+      patch: [...notes, patchFromFiles(files, changedFiles)].join("\n"),
+      incomplete: true,
+    };
   }
 
   /** @inheritdoc */

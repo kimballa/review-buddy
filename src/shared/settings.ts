@@ -2,6 +2,13 @@ import type { CursorPreference, SaveResult, ThemePreference } from "./types";
 
 export const MIN_POLL_SECONDS = 15;
 export const MAX_POLL_SECONDS = 24 * 60 * 60;
+export const DEFAULT_PATCH_PREVIEW_BYTES = 120_000;
+export const DEFAULT_PATCH_PREVIEW_LINES = 3_000;
+export const DEFAULT_MAX_PATCH_API_CALLS = 100;
+
+export function isPatchLimit(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
 
 export function isPollInterval(value: unknown): value is number {
   return (
@@ -26,6 +33,11 @@ export interface SettingsFields {
   prefersReducedMotion: boolean | null;
   defaultRepo: string;
   pollIntervalSeconds: number;
+  patchPreviewBytes: number;
+  patchPreviewLines: number;
+  maxPatchApiCalls: number;
+  maxToolCalls: number | null;
+  patchTempDirectory: string;
   autoApprove: boolean;
   reviewerSoftLimit: number;
   reviewerHardLimit: number;
@@ -45,6 +57,7 @@ export interface RepositorySettings {
 }
 
 export interface SettingsView extends SettingsFields {
+  defaultPatchTempDirectory: string;
   hasGithubToken: boolean;
   repositories: Record<string, RepositorySettings>;
   knownRepos: string[];

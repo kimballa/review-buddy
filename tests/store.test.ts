@@ -107,7 +107,8 @@ describe("SQLite migrations", () => {
       "020-codex-threads",
       "021-codex-archive-uncertainty",
       "022-first-look-pending",
-      "023-permission-timeouts",
+      "023-patch-files",
+      "024-permission-timeouts",
     ]);
     expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_context'").get()).toBeUndefined();
     check.close();
