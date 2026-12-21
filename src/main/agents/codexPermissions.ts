@@ -1,7 +1,9 @@
 // Codex enforces the filesystem boundary. ReviewBuddy grants user-approved reads for one turn.
-import { realpath, stat } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { lstat, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { checkoutPath, requireCanonicalCheckout, type AgentTurnSettings } from "../config";
+import { codexHome, personalSkillRoots } from "../skillFiles";
 import { findOnPath } from "../toolPaths";
 
 const READ_PROFILE = "reviewbuddy";
@@ -48,6 +50,7 @@ export async function reviewPermissions(
     ":minimal": "read",
     ":workspace_roots": { ".": "read" },
     ...binaryReads,
+    ...(await installedSkillReads()),
   };
   // Register every scoped profile when opening the thread, so a running App Server can switch
   // profiles on a later turn without changing an active turn's sandbox.
@@ -76,6 +79,24 @@ export async function reviewPermissions(
       approvalPolicy: profile === FULL_PROFILE ? "never" : READ_APPROVAL_POLICY,
     },
   };
+}
+
+async function installedSkillReads(): Promise<Record<string, "read">> {
+  const home = homedir();
+  const roots = [
+    ...personalSkillRoots(process.env, home),
+    join(codexHome(process.env, home), "plugins", "cache"),
+  ];
+  const reads: Record<string, "read"> = {};
+  for (const root of roots) {
+    try {
+      // A symlink in place of a skill root could grant access to an unrelated directory.
+      if ((await lstat(root)).isDirectory()) reads[await realpath(root)] = "read";
+    } catch {
+      // Skill roots are optional and may be removed while Codex is running.
+    }
+  }
+  return reads;
 }
 
 async function executableReads(paths: Array<string | undefined>): Promise<Record<string, "read">> {

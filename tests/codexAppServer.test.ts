@@ -687,7 +687,10 @@ it.each(["missing", "archived", "active"] as const)(
 it("limits mixed native grants to user-approved reads on the same thread", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "rb-read-approval-"));
   const checkout = join(cwd, "checkout");
+  const codexHome = join(cwd, "codex-home");
   mkdirSync(checkout);
+  mkdirSync(join(codexHome, "skills"), { recursive: true });
+  mkdirSync(join(codexHome, "plugins", "cache"), { recursive: true });
   writeFileSync(
     join(cwd, "app-server"),
     `
@@ -706,6 +709,12 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         assert.deepEqual(params.runtimeWorkspaceRoots, [realpathSync("checkout")]);
         assert.equal(params.approvalsReviewer, "user");
         assert.equal(params.approvalPolicy.granular.sandbox_approval, false);
+        const codexHome = realpathSync(process.env.CODEX_HOME);
+        for (const { filesystem } of Object.values(params.config.permissions)) {
+          assert.equal(filesystem[realpathSync(codexHome + "/skills")], "read");
+          assert.equal(filesystem[realpathSync(codexHome + "/plugins/cache")], "read");
+          assert.equal(filesystem[codexHome], undefined);
+        }
         assert.equal(params.config.permissions.reviewbuddy.network.enabled, false);
         assert.equal(params.config.permissions["reviewbuddy-write"].network.enabled, false);
         assert.equal(params.config.permissions["reviewbuddy-network"].network.enabled, true);
@@ -786,6 +795,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
   const childTools: NativeReviewerEvent[] = [];
   const approvals: unknown[] = [];
   try {
+    vi.stubEnv("CODEX_HOME", codexHome);
     const conversation: AgentConversation = {
       prKey: "o/r#7",
       threadId: "",
@@ -853,6 +863,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
     await agent.runTurn({ ...conversation, threadId }, "Review manually again");
     expect(approvals).toHaveLength(3);
   } finally {
+    vi.unstubAllEnvs();
     agent.close();
     rmSync(cwd, { recursive: true, force: true });
   }
