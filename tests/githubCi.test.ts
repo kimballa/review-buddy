@@ -88,8 +88,16 @@ it.each([
 
 it.each([
   { oldConclusion: "cancelled", newPr: 7, expected: { status: "passing", detail: "All 2 checks passed" } },
-  { oldConclusion: "failure", newPr: 7, expected: { status: "failing" } },
-  { oldConclusion: "cancelled", newPr: 8, expected: { status: "failing" } },
+  {
+    oldConclusion: "failure",
+    newPr: 7,
+    expected: { status: "failing", detail: "2 failing: Backend (${{ matrix.suite }}), verify" },
+  },
+  {
+    oldConclusion: "cancelled",
+    newPr: 8,
+    expected: { status: "failing", detail: "2 failing: Backend (${{ matrix.suite }}), verify" },
+  },
 ])(
   "only supersedes a cancelled workflow with a newer run for the same PR ($oldConclusion, PR $newPr)",
   async ({ oldConclusion, newPr, expected }) => {
@@ -113,7 +121,7 @@ it.each([
         })),
       });
     });
-    expect((await new GhCliClient(run).fetchPr(pr, "reviewer")).ci).toMatchObject(expected);
+    expect((await new GhCliClient(run).fetchPr(pr, "reviewer")).ci).toEqual(expected);
   },
 );
 
