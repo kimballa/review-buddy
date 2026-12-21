@@ -31,9 +31,11 @@ import { DemoGitHub, seedDemo } from "./demo";
 import { GhCliClient, ghRunner } from "./github";
 import type { GhRunner, GitHubClient } from "./github";
 import { resolveAppPaths } from "./paths";
+import { startPrIntake } from "./mcp/prIntake";
 import type { AppPaths } from "./paths";
 import { addLogSecret, log } from "./log";
 import { ReviewService } from "./reviewService";
+import { lockReviewService } from "./reviewServiceLock";
 import { applyLoginShellPath } from "./shellPath";
 import { personalSkillRoots } from "./skillFiles";
 import { seedPrompts } from "./skills";
@@ -152,8 +154,7 @@ function logToolPaths(config: AppConfig): void {
     log.info("app", "codex: not found on PATH; using the Codex CLI installed with the SDK in node_modules");
 }
 
-async function createService(): Promise<ReviewService | undefined> {
-  const paths: AppPaths = DEMO ? demoPaths() : resolveAppPaths(process.env, homedir());
+async function createService(paths: AppPaths): Promise<ReviewService | undefined> {
   let store: Store;
   try {
     store = await Store.open(paths.databaseFile);
@@ -524,7 +525,20 @@ function createWindow(service: ReviewService): BrowserWindow {
 
 void app.whenReady().then(async () => {
   if (process.platform === "darwin" && !app.isPackaged && existsSync(DEV_ICON)) app.dock?.setIcon(DEV_ICON);
-  const service = await createService();
+  const paths = DEMO ? demoPaths() : resolveAppPaths(process.env, homedir());
+  try {
+    const lock = lockReviewService(paths.databaseFile);
+    if (!lock) {
+      log.info("app", "ReviewBuddy is already running with this database");
+      return app.quit();
+    }
+    app.on("quit", () => lock.close());
+  } catch (error) {
+    log.error("app", "could not lock the state database for ReviewBuddy", error);
+    dialog.showErrorBox("ReviewBuddy could not start", paths.databaseFile + "\n" + String(error));
+    return app.quit();
+  }
+  const service = await createService(paths);
   if (!service) return app.quit();
   registerIpc(service);
   installMenu(service);
@@ -550,6 +564,12 @@ void app.whenReady().then(async () => {
   logToolPaths(service.currentConfig);
   void service.checkGhAuth();
   service.startPolling();
+  try {
+    const stopIntake = await startPrIntake(paths.databaseFile, (ref) => service.trackPr(ref));
+    app.on("before-quit", stopIntake);
+  } catch (error) {
+    log.error("app", "could not start MCP PR intake", error);
+  }
 });
 
 app.on("window-all-closed", () => {

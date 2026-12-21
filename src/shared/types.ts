@@ -269,7 +269,7 @@ export const COMMENT_OUTCOME_UNKNOWN =
   "ReviewBuddy could not confirm whether GitHub posted the comment. Check the PR before posting again.";
 
 /** Result of an add-PR request. */
-export type AddPrResult = { ok: true; key: string } | { ok: false; error: string };
+export type AddPrResult = { ok: true; key: string; alreadyTracked?: true } | { ok: false; error: string };
 
 export interface Reviewer {
   repo: string;

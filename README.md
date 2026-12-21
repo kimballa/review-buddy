@@ -80,7 +80,7 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
 - **Stop** interrupts an active turn. In the main conversation it also stops active specialists and
   pauses queued work, including across restarts, until you click **Resume** or send a new message.
 - Use **Issues** to track findings from you, ReviewBuddy, and its specialist reviewers within each PR.
-- [Connect Codex or Claude Code via MCP](#mcp-setup) so your coding agent can read ReviewBuddy’s
+- [Connect Codex or Claude Code via MCP](#mcp-setup) so your coding agent can add PRs and read ReviewBuddy’s
   findings and fix them in your checkout.
 - Agents can inspect a local checkout for a deeper review when one is configured for the repository.
 - The agent can query GitHub on its own (for example with `gh`) only if you opt in to `[agent]
@@ -135,17 +135,19 @@ Set `kind = "fake"` to use canned replies.
 ## MCP setup
 
 Open ReviewBuddy once, then run the command for your client and start a new session.
-Or ask ReviewBuddy to `/setup-mcp` for Codex or Claude Code. Access is read-only for
-all tracked PRs, even when the app is closed. Try “Show open issues by priority,
-the latest analysis and specialist reports for my-gh-username/my-repo#123.”
+Or ask ReviewBuddy to `/setup-mcp` for Codex or Claude Code. Try “Add my-gh-username/my-repo#123
+to ReviewBuddy.” The `add_pr` tool requires the app to be running and starts the usual first look
+for a new PR. Calling it again returns the existing PR. Add `--allow-add-pr` to your existing
+ReviewBuddy MCP command to enable it, then start a new session. Registrations without this flag
+can read saved issues, analysis, and specialist reports for tracked PRs even when the app is closed.
 
 ### Run from the repo
 
 ```sh
 pnpm install && pnpm build
 db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
-codex mcp add reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
-claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
+codex mcp add reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db" --allow-add-pr
+claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db" --allow-add-pr
 ```
 
 ### Setup for installed app users
@@ -153,8 +155,8 @@ claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --dat
 ```sh
 app=/Applications/ReviewBuddy.app/Contents
 db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
-codex mcp add reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
-claude mcp add --scope user reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
+codex mcp add reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db" --allow-add-pr
+claude mcp add --scope user reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db" --allow-add-pr
 ```
 
 ## Customizing reviews

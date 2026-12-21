@@ -106,6 +106,7 @@ describe("SQLite migrations", () => {
       "019-chat-done",
       "020-codex-threads",
       "021-codex-archive-uncertainty",
+      "022-first-look-pending",
     ]);
     expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_context'").get()).toBeUndefined();
     check.close();

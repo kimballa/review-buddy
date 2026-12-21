@@ -13,6 +13,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { reviewPermissions } from "../src/main/agents/codexPermissions";
 import { createMcpServer } from "../src/main/mcp/mcpServer";
+import { startPrIntake } from "../src/main/mcp/prIntake";
+import { lockReviewService } from "../src/main/reviewServiceLock";
 import { createHash } from "node:crypto";
 import { seedPrompts } from "../src/main/skills";
 import {
@@ -212,6 +214,143 @@ function agentMessages(store: Store, key: string): number {
 }
 
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+it("adds a PR and starts one first look through MCP, including concurrent and repeat requests", async () => {
+  const file = join(dir, "review.sqlite");
+  const store = await Store.open(file);
+  const service = makeService(store);
+  const mcp = createMcpServer(file, true);
+  const client = new Client({ name: "test", version: "1" });
+  const key = "o/r#7";
+  const track = vi.spyOn(service, "trackPr");
+  const originalFetchPr = GhCliClient.prototype.fetchPr;
+  let releaseFetch!: () => void;
+  const held = new Promise<void>((resolve) => (releaseFetch = resolve));
+  const fetchPr = vi.spyOn(GhCliClient.prototype, "fetchPr").mockImplementationOnce(async function (
+    this: GhCliClient,
+    ...args
+  ) {
+    await held;
+    return originalFetchPr.apply(this, args);
+  });
+  let appClosed = false;
+  async function add(pr: string) {
+    const result = await client.callTool({ name: "add_pr", arguments: { pr } });
+    const content = result.content as { text: string }[];
+    return result.isError ? content[0].text : JSON.parse(content[0].text);
+  }
+  try {
+    const [left, right] = InMemoryTransport.createLinkedPair();
+    await mcp.connect(left);
+    await client.connect(right);
+    expect(await add(key)).toMatch(/Open ReviewBuddy/);
+    const stopIntake = await startPrIntake(file, (ref) => service.trackPr(ref));
+    try {
+      expect(await add("https://github.com/o/r/stack/7")).toMatch(/Specify one PR/);
+      service.turns.pause(key);
+      const first = add("https://github.com/O/R/pull/7/files");
+      await vi.waitFor(() => expect(fetchPr).toHaveBeenCalledTimes(1));
+      const second = add(key);
+      await vi.waitFor(() => expect(track).toHaveBeenCalledTimes(2));
+      releaseFetch();
+      expect(await Promise.all([first, second])).toEqual([
+        { key, status: "added" },
+        { key, status: "already_tracking" },
+      ]);
+      expect(fetchPr).toHaveBeenCalledTimes(1);
+      service.turns.resume(key);
+      await service.turns.whenIdle(key);
+      expect(store.listPrs()).toMatchObject([{ key, title: "Add status column" }]);
+      expect(agent.prompts.filter((prompt) => prompt.includes("[skill:first-look]"))).toHaveLength(1);
+
+      signedOut = true;
+      expect(await add(key)).toEqual({ key, status: "already_tracking" });
+      expect(await add("o/r#8")).toMatch(/gh auth login/);
+      expect(store.listPrs()).toHaveLength(1);
+      signedOut = false;
+      expect(await add("o/r#8")).toEqual({ key: "o/r#8", status: "added" });
+      await service.turns.whenIdle("o/r#8");
+      expect(store.getPr("o/r#8")?.lastReviewedSha).toBe(pr.head);
+      expect(
+        agent.contexts.filter(
+          (context, i) => context.prKey === "o/r#8" && agent.prompts[i].includes("[skill:first-look]"),
+        ),
+      ).toHaveLength(1);
+      store.createIssue(key, "User", { body: "Saved finding", status: "open" });
+    } finally {
+      releaseFetch();
+      stopIntake();
+    }
+    service.close();
+    store.close();
+    appClosed = true;
+    expect(await add(key)).toMatch(/Open ReviewBuddy/);
+    const saved = await client.callTool({ name: "list_issues", arguments: { pr: key } });
+    expect(saved.isError).toBeFalsy();
+    expect(JSON.parse((saved.content as { text: string }[])[0].text).result).toEqual(
+      expect.arrayContaining([expect.objectContaining({ body: "Saved finding" })]),
+    );
+  } finally {
+    fetchPr.mockRestore();
+    await client.close();
+    await mcp.close();
+    if (!appClosed) {
+      service.close();
+      store.close();
+    }
+  }
+});
+
+it("rolls back an incomplete add and recovers a queued first look after restart, even in Done", async () => {
+  const file = join(dir, "review.sqlite");
+  const key = "o/r#7";
+  const store = await Store.open(file);
+  const service = makeService(store);
+  pr.state = "MERGED";
+  const addMessage = vi.spyOn(store, "addMessage").mockImplementationOnce(() => {
+    throw new Error("Could not save the activity");
+  });
+  try {
+    expect(await service.addPr(key)).toMatchObject({ ok: false });
+    expect(store.getPr(key)).toBeUndefined();
+    expect(store.pendingFirstLooks()).toEqual([]);
+    service.turns.pause(key);
+    expect(await service.addPr(key)).toEqual({ ok: true, key });
+    expect(store.pendingFirstLooks()).toEqual([key]);
+    store.movePr(key, "done", 0);
+  } finally {
+    addMessage.mockRestore();
+    service.close();
+    store.close();
+  }
+
+  const reopened = await Store.open(file);
+  const restarted = makeService(reopened);
+  try {
+    restarted.startPolling();
+    await restarted.turns.whenIdle(key);
+    expect(reopened.getPr(key)?.lastReviewedSha).toBe(pr.head);
+    expect(reopened.pendingFirstLooks()).toEqual([]);
+    expect(agent.prompts.filter((prompt) => prompt.includes("[skill:first-look]"))).toHaveLength(1);
+  } finally {
+    restarted.close();
+    reopened.close();
+  }
+});
+
+it("allows a single review service per database and releases ownership on close", () => {
+  const file = join(dir, "review.sqlite");
+  const lock = lockReviewService(file);
+  expect(lock).toBeDefined();
+  try {
+    expect(lockReviewService(file)).toBeUndefined();
+  } finally {
+    lock?.close();
+  }
+  const replacement = lockReviewService(file);
+  expect(replacement).toBeDefined();
+  replacement?.close();
+});
 
 describe("ReviewService", () => {
   it("keeps same-section tags in the app while logging only the PR key and section", async () => {

@@ -441,7 +441,7 @@ export class Store {
     this.transaction(() => {
       const row = this.db
         .prepare(
-          `UPDATE prs SET tracked=0, turns_paused=0, deferred_follow_up=NULL, reviewer_selection_retry_sha='',
+          `UPDATE prs SET tracked=0, turns_paused=0, first_look_pending=0, deferred_follow_up=NULL, reviewer_selection_retry_sha='',
              reviewer_selection_retry_patch='', reviewer_selection_retry_request_id=NULL
            WHERE key=? AND tracked=1 RETURNING section,position`,
         )
@@ -550,6 +550,17 @@ export class Store {
       )
       .run(key, pr.repo, pr.number, pr.title, pr.url, pr.author, pr.state, Number(row.next), now, now);
     return this.getPr(key) as TrackedPr;
+  }
+
+  setFirstLookPending(key: string, pending: boolean): void {
+    this.db.prepare("UPDATE prs SET first_look_pending=? WHERE key=?").run(Number(pending), key);
+  }
+
+  pendingFirstLooks(): string[] {
+    return this.db
+      .prepare("SELECT key FROM prs WHERE tracked=1 AND first_look_pending=1 ORDER BY added_at")
+      .all()
+      .map(({ key }) => String(key));
   }
 
   /**

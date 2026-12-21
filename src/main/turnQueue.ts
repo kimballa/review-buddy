@@ -270,6 +270,11 @@ export class TurnQueue {
     return state !== undefined && (!!state.running || this.hasWorkPending(state));
   }
 
+  hasFirstLook(prKey: string): boolean {
+    const state = this.states.get(prKey);
+    return !!state?.firstLookPending || state?.running?.kind === "firstLook";
+  }
+
   /**
    * Lists PR keys with any agent activity.
    *

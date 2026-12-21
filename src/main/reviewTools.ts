@@ -74,7 +74,7 @@ export function reviewerList(value: unknown, agents: Reviewer[], currentRepo?: s
 
 export const setupMcpTool = tool(
   "SetupMcp",
-  "Request explicit permission to register read-only ReviewBuddy MCP for the user.",
+  "Request explicit permission to register ReviewBuddy MCP with access to saved reviews and PR tracking.",
   { client: { type: "string", enum: ["codex", "claude"] } },
   ["client"],
 );
