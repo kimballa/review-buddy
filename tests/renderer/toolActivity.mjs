@@ -74,6 +74,7 @@ async function run() {
     },
     ghAuth: { problem: "none" },
     permissions: [],
+    unseenPermissionTimeouts: [],
     proposals: [],
     chats,
     prs: [pr],

@@ -13,6 +13,7 @@ import type {
   ConversationMessage,
   MessageDetails,
   ToolPermission,
+  PermissionTimeoutNotice,
   Chat,
   TrackedPr,
 } from "../../../shared/types";
@@ -30,6 +31,7 @@ import { Markdown } from "./Markdown";
 import { PromptText } from "./PromptText";
 import { useSkillPicker } from "../useSkillPicker";
 import { useSkillNames } from "../useSkillNames";
+import { useAcknowledgeWhenVisible } from "../useAcknowledgeWhenVisible";
 import { PrLink } from "./PrLink";
 import { TagChips } from "./TagChips";
 import { Tooltip } from "./Tooltip";
@@ -46,7 +48,7 @@ const MIN_VISIBLE_REPLY_HEIGHT = 16;
 /** Composer hint for the platform's newline chord. */
 const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "Ctrl+↵";
 
-export type ApprovalChat = Pick<ToolPermission, "id" | "conversationId">;
+export type ApprovalChat = Pick<ToolPermission, "id" | "conversationId"> & { timedOut?: true };
 
 /** Props for the conversation pane. */
 export interface ConversationPaneProps {
@@ -62,6 +64,7 @@ export interface ConversationPaneProps {
   /** Agent activity for the PR, if any. */
   activity: AgentActivity | undefined;
   permissions: ToolPermission[];
+  permissionTimeouts: PermissionTimeoutNotice[];
   approvalChat?: ApprovalChat;
   revealedApprovalRef: RefObject<ApprovalChat | undefined>;
   reviewUpdate?: { messageId: number };
@@ -78,8 +81,18 @@ export interface ConversationPaneProps {
   onPostComment: (body: string, location?: CommentLocation) => void;
 }
 
-function ApprovalDot(): ReactElement {
-  return <i className="approval-dot" role="img" aria-label="Approval needed" />;
+function ApprovalDot({ label = "Approval needed" }: { label?: string }): ReactElement {
+  return <i className="approval-dot" role="img" aria-label={label} />;
+}
+
+function PermissionTimeoutMessage({ message }: { message: ConversationMessage }): ReactElement {
+  const ref = useRef<HTMLDivElement>(null);
+  useAcknowledgeWhenVisible(ref, message.id, window.reviewBuddy.viewPermissionTimeout);
+  return (
+    <div className="msg system" ref={ref}>
+      ⚠ {message.body}
+    </div>
+  );
 }
 
 function timeOf(iso: string): string {
@@ -359,6 +372,7 @@ export function ConversationPane({
   messages: allMessages,
   activity,
   permissions,
+  permissionTimeouts,
   approvalChat,
   revealedApprovalRef,
   reviewUpdate,
@@ -401,10 +415,16 @@ export function ConversationPane({
     if (nativeThreadId && role === "activity") nativeStatuses.set(id, body);
   }
   const needsApproval = new Set(permissions.map(({ conversationId }) => conversationId));
-  const visibleTabs = [...new Set([...tabs, ...needsApproval])].filter((id) => reviewers.has(id));
+  const timedOutIds = new Set(permissionTimeouts.map(({ id }) => id));
+  const timedOutChats = new Set(permissionTimeouts.map(({ conversationId }) => conversationId));
+  const visibleTabs = [...new Set([...tabs, ...needsApproval, ...timedOutChats])].filter((id) =>
+    reviewers.has(id),
+  );
   const reviewerId = reviewers.has(choice) ? choice : "";
   const chatPermissions = permissions.filter(({ conversationId }) => conversationId === reviewerId);
-  const revealApproval = !showIssues && chatPermissions.some(({ id }) => id === approvalChat?.id);
+  const revealApproval =
+    !showIssues && !approvalChat?.timedOut && chatPermissions.some(({ id }) => id === approvalChat?.id);
+  const timeoutRef = useRef<HTMLDivElement>(null);
   const approvalRef = useRef<HTMLElement>(null);
   const reviewUpdateRef = useRef<HTMLDivElement>(null);
   const reviewer = reviewers.get(reviewerId) ?? "";
@@ -413,6 +433,8 @@ export function ConversationPane({
       (message.reviewer ? reviewerConversationId(message.reviewer, message.nativeThreadId) : "") ===
       reviewerId,
   );
+  const revealTimeout =
+    !showIssues && approvalChat?.timedOut && messages?.some(({ id }) => id === approvalChat.id);
   const revealReviewUpdate =
     !showIssues && !reviewerId && messages?.some(({ id }) => id === requestedUpdateId);
   const entries: Array<{ message: ConversationMessage; reasoning?: string[] }> = [];
@@ -507,6 +529,15 @@ export function ConversationPane({
     frame = requestAnimationFrame(follow);
     return () => cancelAnimationFrame(frame);
   }, [lastId, pr.key, reviewerId, animatingAppend, running, showIssues]);
+
+  useLayoutEffect(() => {
+    const notice = timeoutRef.current;
+    if (!revealTimeout || !notice || revealedApprovalRef.current === approvalChat) return;
+    notice.scrollIntoView({ block: "nearest" });
+    notice.focus({ preventScroll: true });
+    followThread.current = false;
+    revealedApprovalRef.current = approvalChat;
+  }, [approvalChat, revealTimeout, revealedApprovalRef]);
 
   useLayoutEffect(() => {
     const thread = threadRef.current;
@@ -807,7 +838,12 @@ export function ConversationPane({
       </header>
       <nav className="review-tabs" aria-label="Review tabs">
         <button aria-pressed={!reviewerId && !showIssues} onClick={() => select("")}>
-          Agent{needsApproval.has("") && <ApprovalDot />}
+          Agent
+          {needsApproval.has("") ? (
+            <ApprovalDot />
+          ) : (
+            timedOutChats.has("") && <ApprovalDot label="Permission escalation timed out" />
+          )}
         </button>
         {attached && (
           <button aria-pressed={showIssues} onClick={() => select("issues")}>
@@ -818,9 +854,13 @@ export function ConversationPane({
           <span key={id}>
             <button aria-pressed={reviewerId === id} onClick={() => select(id)}>
               {reviewers.get(id)}
-              {needsApproval.has(id) && <ApprovalDot />}
+              {needsApproval.has(id) ? (
+                <ApprovalDot />
+              ) : (
+                timedOutChats.has(id) && <ApprovalDot label="Permission escalation timed out" />
+              )}
             </button>
-            {tabs.includes(id) && !needsApproval.has(id) && (
+            {tabs.includes(id) && !needsApproval.has(id) && !timedOutChats.has(id) && (
               <button
                 aria-label={"Close " + reviewers.get(id)}
                 onClick={() => {
@@ -868,12 +908,19 @@ export function ConversationPane({
             )}
             {entries.map(({ message, reasoning }) => {
               const entering: boolean = message.id > appendedAfter && !settled.has(message.id);
+              const timeoutTarget = revealTimeout && message.id === approvalChat?.id;
               return (
                 <div
                   key={message.id}
-                  ref={message.id === reviewUpdateMessageId ? reviewUpdateRef : undefined}
+                  ref={
+                    timeoutTarget
+                      ? timeoutRef
+                      : message.id === reviewUpdateMessageId
+                        ? reviewUpdateRef
+                        : undefined
+                  }
                   role={message.role === "agent" ? "article" : undefined}
-                  tabIndex={message.role === "agent" ? -1 : undefined}
+                  tabIndex={message.role === "agent" || timeoutTarget ? -1 : undefined}
                   className={`msg-slot${entering ? " enter" : ""}`}
                   onAnimationEnd={(event) => {
                     if (event.target === event.currentTarget) {
@@ -892,6 +939,8 @@ export function ConversationPane({
                           {reasoning.join("\n\n")}
                         </ReactMarkdown>
                       </details>
+                    ) : timedOutIds.has(message.id) ? (
+                      <PermissionTimeoutMessage message={message} />
                     ) : (
                       <MessageView
                         message={message}

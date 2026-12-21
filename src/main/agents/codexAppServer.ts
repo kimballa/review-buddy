@@ -11,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { errorText, log } from "../log";
 import { renderToolPreview } from "../toolPayload";
 import {
+  PermissionTimeoutError,
   ReviewStopTimeoutError,
   ReviewThreadBusyError,
   ReviewThreadResumeError,
@@ -801,7 +802,15 @@ export class CodexAppServer {
         }
         signal.throwIfAborted();
         granted = { fileSystem };
-      } catch {
+      } catch (error: unknown) {
+        if (error instanceof PermissionTimeoutError && !signal.aborted) {
+          // Queue context on the waiting turn before releasing it with an empty grant.
+          void this.request("turn/steer", {
+            threadId,
+            expectedTurnId: turnId,
+            input: [{ type: "text", text: error.message, text_elements: [] }],
+          }).catch(() => log.warn("agent", "could not send permission timeout context"));
+        }
         // An empty grant declines the request without granting write or network access.
       } finally {
         this.approvals.delete(id);

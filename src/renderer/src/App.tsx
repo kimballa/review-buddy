@@ -251,6 +251,8 @@ export function App(): ReactElement {
   // Undefined until the selected PR's conversation has loaded.
   const messages: ConversationMessage[] | undefined =
     conversation.key === effectiveKey ? conversation.messages : undefined;
+  const permissionTimeouts = snapshot.unseenPermissionTimeouts;
+  const timeoutPrs = new Set(permissionTimeouts.map(({ key }) => key));
   const proposalCount = snapshot.proposals.length;
   const proposalBadge = proposalCount > 0 ? <span className="badge-count">{proposalCount}</span> : null;
   const agentName: string = "ReviewBuddy";
@@ -261,11 +263,15 @@ export function App(): ReactElement {
     const request =
       requests?.find(({ needsAttention }) => needsAttention) ??
       (fromApprovalsMenu ? requests?.[0] : undefined);
+    const timeout =
+      !request && !fromApprovalsMenu ? permissionTimeouts.find((notice) => notice.key === key) : undefined;
     setApprovalChat(
-      request && { key, id: request.id, conversationId: request.conversationId, fromApprovalsMenu },
+      request
+        ? { key, id: request.id, conversationId: request.conversationId, fromApprovalsMenu }
+        : timeout && { ...timeout, timedOut: true, fromApprovalsMenu },
     );
     const messageId =
-      !request && !fromApprovalsMenu
+      !request && !timeout && !fromApprovalsMenu
         ? visible.find((pr) => pr.key === key)?.reviewUpdateMessageId
         : undefined;
     setReviewUpdate(messageId === undefined ? undefined : { key, messageId });
@@ -495,6 +501,7 @@ export function App(): ReactElement {
           selectedKey={effectiveKey}
           activity={snapshot.activity}
           needsApproval={unseenApprovalPrs}
+          unseenPermissionTimeouts={timeoutPrs}
           showDone={showDone}
           onAddPr={openAddPr}
           onSelect={selectPr}
@@ -526,6 +533,7 @@ export function App(): ReactElement {
             messages={messages}
             activity={snapshot.activity[selected.key]}
             permissions={snapshot.permissions.filter(({ key }) => key === selected.key)}
+            permissionTimeouts={permissionTimeouts.filter(({ key }) => key === selected.key)}
             agentName={agentName}
             reducedMotion={reducedMotion}
             draft={drafts[selected.key] ?? ""}

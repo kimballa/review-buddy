@@ -84,6 +84,7 @@ export interface ToolsConfig {
 export interface AppConfig {
   reviewAgents: Reviewer[];
   autoApprove: boolean;
+  permissionPanelTimeout: number;
   reviewerSoftLimit: number;
   reviewerHardLimit: number;
   /** `owner/name` used when a bare PR number is added; empty when unset. */
@@ -144,6 +145,7 @@ export function defaultConfig(): AppConfig {
   return {
     reviewAgents: [],
     autoApprove: false,
+    permissionPanelTimeout: 120,
     reviewerSoftLimit: 3,
     reviewerHardLimit: 8,
     defaultRepo: "",
@@ -219,6 +221,7 @@ export function parseConfig(text: string): AppConfig {
     repositories[defaultScope] ??= { personalCodePaths: legacyPaths, workingDirectory: "" };
   }
   const sandbox: unknown = agent.sandbox_mode;
+  const timeout = agent.permission_panel_timeout;
   const window: Record<string, unknown> = table(data.window);
   const tools: Record<string, unknown> = table(data.tools);
   const motion: unknown = data.prefers_reduced_motion;
@@ -226,6 +229,10 @@ export function parseConfig(text: string): AppConfig {
   return {
     reviewAgents: parseReviewers(data),
     autoApprove: agent.auto_approve === true,
+    permissionPanelTimeout:
+      typeof timeout === "number" && Number.isInteger(timeout) && timeout >= 0 && timeout <= 2_147_483
+        ? timeout
+        : defaults.permissionPanelTimeout,
     ...reviewerLimits(
       agent.reviewer_soft_limit ??
         Math.min(
@@ -340,6 +347,8 @@ ${windowBoundsToml(config.window)}maximized = ${config.window.maximized}
 kind = ${tomlValue(config.agent.kind)}
 # Approve eligible issue changes and reviewer launches automatically.
 auto_approve = ${config.autoApprove}
+# Seconds to wait for a permission decision before denying. Set to 0 to wait indefinitely.
+permission_panel_timeout = ${config.permissionPanelTimeout}
 # ReviewBuddy-managed specialist launches per turn. Auto asks beyond the soft limit.
 reviewer_soft_limit = ${config.reviewerSoftLimit}
 reviewer_hard_limit = ${config.reviewerHardLimit}

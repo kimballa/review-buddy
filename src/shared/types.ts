@@ -246,6 +246,7 @@ export interface AppSnapshot {
   chats: Chat[];
   autoApprove: boolean;
   permissions: ToolPermission[];
+  unseenPermissionTimeouts: PermissionTimeoutNotice[];
   /** All tracked PRs, sorted by section then position. */
   prs: TrackedPr[];
   /** Pending config proposals. */
@@ -306,6 +307,8 @@ export interface CommentLocation {
   endLine?: number;
   headSha: string;
 }
+
+export type PermissionTimeoutNotice = Pick<ToolPermission, "id" | "key" | "conversationId">;
 
 export interface ToolPermission {
   id: number;

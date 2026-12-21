@@ -40,6 +40,7 @@ import type {
 } from "../shared/types";
 import type { AgentConversation, AgentReply, NativeReviewerEvent, ReviewAgent } from "./agents/agent";
 import {
+  PermissionTimeoutError,
   ReviewStopTimeoutError,
   ReviewThreadBusyError,
   ReviewThreadResumeError,
@@ -358,37 +359,69 @@ export class ReviewService {
     this.permissions.get(id)?.decide(allow);
   }
 
+  viewPermissionTimeout(id: number): void {
+    if (this.deps.store.viewPermissionTimeout(id)) this.deps.onChange();
+  }
+
   private async authorize(
     signal: AbortSignal,
     key: string,
-    conversationId: string,
     tool: string,
     detail: string,
     requireApproval = false,
-    readPaths?: string[],
+    {
+      reviewer,
+      nativeThreadId,
+      readPaths,
+    }: { reviewer?: string; nativeThreadId?: string; readPaths?: string[] } = {},
   ): Promise<void> {
     signal.throwIfAborted();
     if (this.autoApprove && !requireApproval) return;
     const id = ++this.nextPermission;
-    const allowed = await new Promise<boolean>((resolve) => {
-      const cancel = () => this.decideTool(id, false);
+    const timeoutMs = this.config.permissionPanelTimeout * 1000;
+    const deadline = timeoutMs ? Date.now() + timeoutMs : Infinity;
+    const allowed = await new Promise<boolean>((resolve, reject) => {
+      const cancel = (): void => finish(false);
+      const finish = (allow: boolean, timedOut = false): void => {
+        if (!this.permissions.delete(id)) return;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        if (timedOut) {
+          reject(new PermissionTimeoutError());
+          try {
+            const name = nativeThreadId
+              ? (this.messages(key).findLast(
+                  (message) => message.nativeThreadId === nativeThreadId && message.reviewer,
+                )?.reviewer ?? `Codex · Subagent · ${nativeThreadId.slice(-6)}`)
+              : reviewer;
+            this.deps.store.addMessage(key, "system", "Permission escalation failed (timeout)", {
+              reviewer: name,
+              nativeThreadId,
+              unseenPermissionTimeout: true,
+            });
+          } catch (error: unknown) {
+            log.error("agent", "could not record permission timeout", error);
+          }
+          this.deps.onChange(key);
+        } else {
+          resolve(allow);
+          this.deps.onChange();
+        }
+      };
+      const timer = timeoutMs ? setTimeout(() => finish(false, true), timeoutMs) : undefined;
       this.permissions.set(id, {
         request: {
           id,
           key,
-          conversationId,
+          conversationId:
+            reviewer || nativeThreadId ? reviewerConversationId(reviewer ?? "", nativeThreadId) : "",
           needsAttention: true,
           tool,
           detail,
           readPaths,
           scope: readPaths ? "turn" : undefined,
         },
-        decide: (allow) => {
-          signal.removeEventListener("abort", cancel);
-          this.permissions.delete(id);
-          resolve(allow);
-          this.deps.onChange();
-        },
+        decide: (allow) => finish(allow, Date.now() >= deadline),
       });
       signal.addEventListener("abort", cancel, { once: true });
       this.deps.onChange();
@@ -463,6 +496,7 @@ export class ReviewService {
     }
     return {
       permissions: Array.from(this.permissions.values(), ({ request }) => request),
+      unseenPermissionTimeouts: this.deps.store.unseenPermissionTimeouts(),
       autoApprove: this.autoApprove,
       chats: this.deps.store.listChats(),
       prs: this.deps.store
@@ -2167,7 +2201,6 @@ export class ReviewService {
       await this.authorize(
         signal,
         key,
-        "",
         "StartReviewer",
         detail,
         wave.names.size > this.config.reviewerSoftLimit,
@@ -2244,7 +2277,6 @@ export class ReviewService {
           await this.authorize(
             signal,
             key,
-            "",
             "SetupMcp",
             `Register ReviewBuddy in ${client} for your user account? Sessions can read issues and agent reports for all tracked PRs. Adding a PR uses ReviewBuddy's GitHub credentials and starts a review with the configured agent. This may replace an existing reviewbuddy entry.`,
             true,
@@ -2315,7 +2347,6 @@ export class ReviewService {
         await this.authorize(
           signal,
           key,
-          reviewer ? reviewerConversationId(reviewer) : "",
           tool,
           JSON.stringify(
             changesUserContent
@@ -2325,6 +2356,7 @@ export class ReviewService {
             2,
           ),
           !!reviewer || changesUserContent,
+          { reviewer },
         );
         signal.throwIfAborted();
         const save = (): Issue =>
@@ -2431,11 +2463,10 @@ export class ReviewService {
             this.authorize(
               AbortSignal.any([nativeThreadId ? trackingSignal : signal, requestSignal]),
               key,
-              nativeThreadId || reviewer ? reviewerConversationId(reviewer ?? "", nativeThreadId) : "",
               "filesystem read access",
               reason,
               true,
-              paths,
+              { reviewer, nativeThreadId, readPaths: paths },
             ),
           onTool: (description, call) => {
             if (

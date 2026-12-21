@@ -12,7 +12,7 @@ import { protectDatabaseFiles, protectDatabaseSidecars } from "./statePermission
 import { limitToolPayload } from "./toolPayload";
 import { emptyOrder, moveInOrder } from "../shared/sections";
 import type { SectionOrder } from "../shared/sections";
-import { SECTION_IDS } from "../shared/types";
+import { reviewerConversationId, SECTION_IDS } from "../shared/types";
 import { checkUserTag } from "../shared/userTags";
 import type { UserTagCheck } from "../shared/userTags";
 import type {
@@ -22,6 +22,7 @@ import type {
   ConversationMessage,
   MessageDetails,
   MessageRole,
+  PermissionTimeoutNotice,
   PrState,
   ProposableConfigKey,
   ProposalStatus,
@@ -477,6 +478,33 @@ export class Store {
       .run(key, messageId).changes;
   }
 
+  unseenPermissionTimeouts(): PermissionTimeoutNotice[] {
+    return this.db
+      .prepare(
+        `SELECT id, pr_key, reviewer, native_thread_id FROM messages WHERE unseen_permission_timeout = 1
+         ORDER BY id`,
+      )
+      .all()
+      .map((row) => ({
+        id: Number(row.id),
+        key: String(row.pr_key),
+        conversationId: row.reviewer
+          ? reviewerConversationId(
+              String(row.reviewer),
+              row.native_thread_id ? String(row.native_thread_id) : undefined,
+            )
+          : "",
+      }));
+  }
+
+  viewPermissionTimeout(id: number): boolean {
+    return !!this.db
+      .prepare(
+        "UPDATE messages SET unseen_permission_timeout = 0 WHERE id = ? AND unseen_permission_timeout = 1",
+      )
+      .run(id).changes;
+  }
+
   private userTags(key: string): string[] {
     const rows: Row[] = this.db
       .prepare("SELECT tag FROM pr_tags WHERE pr_key = ? ORDER BY created_at, rowid")
@@ -713,18 +741,20 @@ export class Store {
       reviewHead,
       reviewStatus,
       nativeThreadId,
+      unseenPermissionTimeout = false,
     }: Pick<
       ConversationMessage,
       "reviewer" | "launch" | "reviewerRequest" | "reviewerRequestId" | "reviewerDiff" | "nativeThreadId"
     > & {
       template?: string;
       reviewHead?: string;
+      unseenPermissionTimeout?: boolean;
       reviewStatus?: "running" | "completed" | "failed" | "interrupted" | "stopped" | "idle" | "connected";
     } = {},
   ): ConversationMessage {
     const row = this.db
       .prepare(
-        `INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request, reviewer_request_id, reviewer_diff, native_thread_id, review_head, review_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${MESSAGE_COLUMNS}`,
+        `INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request, reviewer_request_id, reviewer_diff, native_thread_id, review_head, review_status, unseen_permission_timeout) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${MESSAGE_COLUMNS}`,
       )
       .get(
         prKey,
@@ -740,6 +770,7 @@ export class Store {
         nativeThreadId ?? null,
         reviewHead || null,
         reviewStatus ?? null,
+        Number(unseenPermissionTimeout),
       ) as Row;
     return rowToMessage(row);
   }

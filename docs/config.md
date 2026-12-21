@@ -20,6 +20,7 @@ restart ReviewBuddy. Saving preferences in the app regenerates the TOML comments
 | `[window] width`, `height` | unset | Normal window size in pixels (minimum 900 x 600), saved when you resize |
 | `[window] x`, `y` | unset | Normal window screen position in pixels, saved when you move the window |
 | `[window] maximized` | `false` | Whether the window was last left maximized |
+| `[agent] permission_panel_timeout` | `120` | Seconds before an unanswered permission panel expires and the request is denied. Set to `0` to wait indefinitely. |
 | `[agent] kind` | `"codex"` | `codex` or `fake` |
 | `[agent] sandbox_mode` | `"read-only"` | Codex sandbox: `read-only`, `workspace-write`, or `danger-full-access` |
 | `[agent] network_access` | `false` | Enables shell networking in `workspace-write` mode. The `read-only` sandbox restricts networking and `danger-full-access` leaves it unrestricted |

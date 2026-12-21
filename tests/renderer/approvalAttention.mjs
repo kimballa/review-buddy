@@ -61,6 +61,8 @@ async function run() {
   });
   const viewAttempts = [];
   const decisions = [];
+  const unseenPermissionTimeouts = [];
+  const viewedTimeouts = [];
   const viewedUpdates = [];
   let declineNextReviewView = false;
   let declineLiveReviewView = false;
@@ -92,6 +94,7 @@ async function run() {
     },
     ghAuth: { problem: "none" },
     permissions: requests,
+    unseenPermissionTimeouts,
     proposals: [],
     chats: [],
     prs: [pr, otherPr],
@@ -130,6 +133,16 @@ async function run() {
   handle("getIssues", () => []);
   handle("getPrFiles", () => null);
   handle("listSkills", () => []);
+  handle("viewPermissionTimeout", (id) => {
+    assert.ok(window.isFocused(), "only the focused window may acknowledge the notice");
+    viewedTimeouts.push(id);
+    unseenPermissionTimeouts.splice(
+      unseenPermissionTimeouts.findIndex((notice) => notice.id === id),
+      1,
+    );
+    window.webContents.send("rb:changed", {});
+    return true;
+  });
   handle("viewToolPermission", (id) => {
     viewAttempts.push(id);
     if (viewAttempts.length === 1) return false;
@@ -540,6 +553,44 @@ async function run() {
     "the successful live retry should clear the border",
   );
   assert.equal(await render((selector) => document.activeElement?.matches(selector), composer), true);
+
+  const expired = requests.pop();
+  const notice = { id: 31, key: pr.key, conversationId: expired.conversationId };
+  unseenPermissionTimeouts.push(notice);
+  messages.push({
+    id: notice.id,
+    prKey: pr.key,
+    role: "system",
+    reviewer: "Tests",
+    body: "Permission escalation failed (timeout)",
+    createdAt: new Date().toISOString(),
+  });
+  window.webContents.send("rb:changed", {});
+  await waitFor(() => render(glowing), "an unread timeout should light the PR row");
+  const covering = new BrowserWindow({ width: 100, height: 100, show: false });
+  await covering.loadURL("about:blank");
+  covering.show();
+  await waitFor(() => covering.isFocused(), "the other window should take focus");
+  await render(() => document.querySelector(".row.needs-approval").click());
+  const timeoutVisible = () =>
+    document
+      .querySelector(".thread .msg.system")
+      ?.textContent.includes("Permission escalation failed (timeout)");
+  await waitFor(
+    () => render(timeoutVisible),
+    "activating the row should reveal the timeout in the specialist chat",
+  );
+  assert.equal(await render(activeTab), "Tests");
+  assert.equal(await render(() => document.querySelector(".permission")), null);
+  assert.deepEqual(viewedTimeouts, []);
+  assert.ok(await render(glowing), "the background notice should leave the row lit");
+  covering.hide();
+  await focusReview();
+  await waitFor(() => viewedTimeouts.length === 1, "viewing the notice should acknowledge the timeout");
+  await waitFor(async () => !(await render(glowing)), "acknowledgement should clear the PR border");
+  assert.deepEqual(viewedTimeouts, [notice.id]);
+  assert.ok(await render(timeoutVisible), "the acknowledged notice should stay in the chat");
+  covering.destroy();
 }
 
 async function waitFor(check, description) {
