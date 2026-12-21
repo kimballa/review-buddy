@@ -872,8 +872,13 @@ export function ConversationPane({
               </button>
               {[...reviewers].map(([id, name]) => (
                 <button key={id} aria-pressed={id === reviewerId} onClick={() => select(id)}>
-                  {name}
-                  {nativeStatuses.has(id) && ` · ${nativeStatuses.get(id)}`}
+                  <span>
+                    {name}
+                    {nativeStatuses.has(id) && ` · ${nativeStatuses.get(id)}`}
+                  </span>
+                  {!visibleTabs.includes(id) && (
+                    <span className="conversation-dot" role="img" aria-label="No open tab" />
+                  )}
                 </button>
               ))}
             </div>

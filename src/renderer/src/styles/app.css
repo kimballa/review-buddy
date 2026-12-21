@@ -1862,6 +1862,19 @@ body.resizing {
   background: var(--row-hover);
   color: var(--accent);
 }
+#conversations button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.conversation-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: auto;
+  border-radius: 50%;
+  background: var(--accent);
+}
 .prompt-toggle {
   align-self: start;
   background: var(--panel-strong);
