@@ -633,22 +633,26 @@ export class ReviewService {
   }
 
   private async fetchAndAddPr(ref: PrRef, key: string, duplicate: AddPrResult): Promise<AddPrResult> {
+    const { store } = this.deps;
     let snap: PrSnapshot;
     try {
       snap = await this.deps.github.fetchPr(ref, await this.reviewerLogin());
       this.noteGhSuccess();
-      const restored = this.deps.store.restorePr(key);
+      const restored = store.restorePr(key);
       if (restored) {
-        this.deps.store.movePr(restored.key, restored.section, restored.position);
+        store.movePr(restored.key, restored.section, restored.position);
         this.processSnapshot(restored, snap, "restore");
         return { ok: true, key: restored.key };
       }
-      this.deps.store.insertPr({
-        ...ref,
-        title: snap.title,
-        url: snap.url,
-        author: snap.author,
-        state: snap.state,
+      store.transaction(() => {
+        store.insertPr({ ...ref, title: snap.title, url: snap.url, author: snap.author, state: snap.state });
+        this.applySnapshot(key, snap);
+        store.setFirstLookPending(key, true);
+        store.addMessage(
+          key,
+          "activity",
+          `Added to the queue (${snap.changedFiles} files, +${snap.additions} −${snap.deletions}).`,
+        );
       });
     } catch (error: unknown) {
       if (this.findTracked(key)) return duplicate;
@@ -656,15 +660,9 @@ export class ReviewService {
       await this.noteGhFailure(error, true);
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
-    this.applySnapshot(key, snap);
     log.info(
       "app",
       `added ${key} "${snap.title}" (${snap.changedFiles} files, +${snap.additions} -${snap.deletions})`,
-    );
-    this.deps.store.addMessage(
-      key,
-      "activity",
-      `Added to the queue (${snap.changedFiles} files, +${snap.additions} −${snap.deletions}).`,
     );
     this.deps.onChange(key);
     this.queue.requestFirstLook(key);
@@ -1327,6 +1325,9 @@ export class ReviewService {
           this.queue.restorePendingFollowUp(key, deferred.newRevision);
         }
       }
+      for (const key of store.pendingFirstLooks()) {
+        if (!this.queue.hasFirstLook(key)) this.queue.requestFirstLook(key);
+      }
       for (const { prKey, id } of store.unfinishedReviewerRequests()) {
         this.queue.requestReviewers(prKey, id);
       }
@@ -1877,6 +1878,7 @@ export class ReviewService {
             ? store.addMessage(key, "agent", reply.text, { reviewerRequestId: wave.requestId })
             : undefined;
         if (reviewedSha) store.updatePr(key, { lastReviewedSha: reviewedSha });
+        if (job.kind === "firstLook") store.setFirstLookPending(key, false);
         if (message && (deferredFollowUp?.issueBaselines || (previous && previous !== recommendation))) {
           store.updatePr(key, { reviewUpdateMessageId: message.id });
         }
@@ -2244,7 +2246,7 @@ export class ReviewService {
             key,
             "",
             "SetupMcp",
-            `Register ReviewBuddy in ${client} for your user account? Sessions can read issues and agent reports for all tracked PRs. This may replace an existing reviewbuddy entry.`,
+            `Register ReviewBuddy in ${client} for your user account? Sessions can read issues and agent reports for all tracked PRs. Adding a PR uses ReviewBuddy's GitHub credentials and starts a review with the configured agent. This may replace an existing reviewbuddy entry.`,
             true,
           );
           await registerMcp(

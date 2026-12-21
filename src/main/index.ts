@@ -552,11 +552,8 @@ void app.whenReady().then(async () => {
   void service.checkGhAuth();
   service.startPolling();
   try {
-    const intake = await startPrIntake(paths.databaseFile, (ref) => service.trackPr(ref));
-    app.on("before-quit", () => {
-      intake.close();
-      intake.closeAllConnections();
-    });
+    const stopIntake = await startPrIntake(paths.databaseFile, (ref) => service.trackPr(ref));
+    app.on("before-quit", stopIntake);
   } catch (error) {
     log.error("app", "could not start MCP PR intake", error);
   }

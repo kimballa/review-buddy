@@ -6,7 +6,7 @@ import { parsePrInput, prKey } from "../../shared/prInput";
 import { readIssues } from "../readIssues";
 import { addPrThroughApp } from "./prIntake";
 
-export function createMcpServer(databaseFile: string): McpServer {
+export function createMcpServer(databaseFile: string, allowAddPr = false): McpServer {
   const server = new McpServer(
     { name: "reviewbuddy", version: "0.1.0" },
     {
@@ -34,21 +34,27 @@ export function createMcpServer(databaseFile: string): McpServer {
     }
   }
 
-  server.registerTool(
-    "add_pr",
-    {
-      description:
-        "Track one GitHub pull request in the running ReviewBuddy app. A new PR starts the normal first look. If ReviewBuddy already tracks the PR, return its existing key.",
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-      inputSchema: { pr },
-    },
-    async ({ pr }) => {
-      const result = await addPrThroughApp(databaseFile, pr);
-      if (!result.ok) throw new Error(result.error);
-      const status = result.alreadyTracked ? "already_tracking" : "added";
-      return { content: [{ type: "text", text: JSON.stringify({ key: result.key, status }) }] };
-    },
-  );
+  if (allowAddPr)
+    server.registerTool(
+      "add_pr",
+      {
+        description:
+          "Track one GitHub pull request in the running ReviewBuddy app. A new PR starts the normal first look. If ReviewBuddy already tracks the PR, return its existing key.",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: true,
+        },
+        inputSchema: { pr },
+      },
+      async ({ pr }) => {
+        const result = await addPrThroughApp(databaseFile, pr);
+        if (!result.ok) throw new Error(result.error);
+        const status = result.alreadyTracked ? "already_tracking" : "added";
+        return { content: [{ type: "text", text: JSON.stringify({ key: result.key, status }) }] };
+      },
+    );
 
   server.registerTool(
     "list_issues",

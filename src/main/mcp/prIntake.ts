@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, request, type Server } from "node:http";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, request } from "node:http";
+import { join } from "node:path";
 import { z } from "zod";
 import { parsePrInput, prKey } from "../../shared/prInput";
 import type { AddPrResult, PrRef } from "../../shared/types";
@@ -9,6 +10,7 @@ import type { AddPrResult, PrRef } from "../../shared/types";
 const HOST = "127.0.0.1";
 const ENDPOINT = "/add-pr";
 const MAX_PR_LENGTH = 2048;
+const MAX_RESPONSE_BYTES = 64 * 1024;
 const endpointSchema = z.object({ port: z.number().int().min(1).max(65535), token: z.uuid() });
 const resultSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), key: z.string(), alreadyTracked: z.literal(true).optional() }),
@@ -26,8 +28,9 @@ function singlePr(input: string): PrRef {
 export async function startPrIntake(
   databaseFile: string,
   trackPr: (ref: PrRef) => Promise<AddPrResult>,
-): Promise<Server> {
-  const endpointFile = databaseFile + ".mcp";
+): Promise<() => void> {
+  const directory = databaseFile + ".mcp-endpoints";
+  const endpointFile = join(directory, `${randomUUID()}.json`);
   const token = randomUUID();
   const server = createServer({ headersTimeout: 5_000, requestTimeout: 5_000 }, async (req, res) => {
     if (req.headers.authorization !== `Bearer ${token}`) {
@@ -51,8 +54,9 @@ export async function startPrIntake(
   await once(server, "listening");
   const port = (server.address() as { port: number }).port;
   const contents = JSON.stringify({ port, token });
-  const temporary = `${endpointFile}.${randomUUID()}.tmp`;
+  const temporary = endpointFile + ".tmp";
   try {
+    mkdirSync(directory, { mode: 0o700, recursive: true });
     writeFileSync(temporary, contents, { mode: 0o600, flag: "wx" });
     renameSync(temporary, endpointFile);
   } catch (error) {
@@ -60,52 +64,93 @@ export async function startPrIntake(
     rmSync(temporary, { force: true });
     throw error;
   }
-  server.once("close", () => {
+  return () => {
     try {
-      if (readFileSync(endpointFile, "utf8") === contents) rmSync(endpointFile);
+      rmSync(endpointFile, { force: true });
     } catch {
-      // An absent or stale endpoint is replaced on the next startup.
+      // The MCP client can skip stale entries after the listener closes.
+    } finally {
+      server.close();
+      server.closeAllConnections();
     }
-  });
-  return server;
+  };
 }
 
 export async function addPrThroughApp(databaseFile: string, input: string): Promise<AddPrResult> {
   const pr = prKey(singlePr(input));
   const signal = AbortSignal.timeout(60_000);
+  const directory = databaseFile + ".mcp-endpoints";
+  let files: string[];
   try {
-    const { port, token } = endpointSchema.parse(JSON.parse(readFileSync(databaseFile + ".mcp", "utf8")));
-    const response = await new Promise<string>((resolve, reject) => {
-      const req = request(
-        {
-          hostname: HOST,
-          port,
-          path: `${ENDPOINT}?pr=${encodeURIComponent(pr)}`,
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
-          agent: false,
-          signal,
-        },
-        async (res) => {
-          try {
-            if (res.statusCode !== 200) throw new Error("ReviewBuddy rejected the request.");
-            let body = "";
-            for await (const chunk of res.setEncoding("utf8")) body += chunk;
-            resolve(body);
-          } catch (error) {
-            reject(error);
-          }
-        },
-      );
-      req.once("error", reject);
-      req.end();
-    });
-    return resultSchema.parse(JSON.parse(response));
+    files = readdirSync(directory)
+      .filter((name) => name.endsWith(".json"))
+      .sort();
   } catch {
-    throw new Error(
-      signal.aborted
-        ? "ReviewBuddy timed out while adding the PR. Check the queue or retry."
-        : "Open ReviewBuddy with this database to add a PR.",
-    );
+    files = [];
   }
+  for (const file of files) {
+    let endpoint: z.infer<typeof endpointSchema>;
+    try {
+      endpoint = endpointSchema.parse(JSON.parse(readFileSync(join(directory, file), "utf8")));
+    } catch {
+      continue;
+    }
+    try {
+      const result = await requestAddPr(endpoint, pr, signal);
+      if (result) return result;
+    } catch {
+      throw new Error(
+        signal.aborted
+          ? "ReviewBuddy timed out while adding the PR. Check the queue or retry."
+          : "The connection to ReviewBuddy was interrupted. Check the queue or retry.",
+      );
+    }
+  }
+  throw new Error("Open ReviewBuddy with this database to add a PR.");
+}
+
+/** Try another listener only when this request was refused before it could add a PR. */
+function requestAddPr(
+  { port, token }: z.infer<typeof endpointSchema>,
+  pr: string,
+  signal: AbortSignal,
+): Promise<AddPrResult | undefined> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        hostname: HOST,
+        port,
+        path: `${ENDPOINT}?pr=${encodeURIComponent(pr)}`,
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        agent: false,
+        signal,
+      },
+      async (res) => {
+        try {
+          if (res.statusCode === 401) {
+            res.resume();
+            resolve(undefined);
+            return;
+          }
+          if (res.statusCode !== 200) throw new Error("ReviewBuddy rejected the request.");
+          const chunks: Buffer[] = [];
+          let bytes = 0;
+          for await (const chunk of res) {
+            bytes += chunk.length;
+            if (bytes > MAX_RESPONSE_BYTES) throw new Error("ReviewBuddy response is too large.");
+            chunks.push(chunk);
+          }
+          resolve(resultSchema.parse(JSON.parse(Buffer.concat(chunks, bytes).toString("utf8"))));
+        } catch (error) {
+          reject(error);
+        }
+      },
+    );
+    req.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "ECONNREFUSED") resolve(undefined);
+      else reject(error);
+    });
+    req.end();
+  });
 }
