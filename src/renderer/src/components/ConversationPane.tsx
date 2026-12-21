@@ -48,7 +48,9 @@ const MIN_VISIBLE_REPLY_HEIGHT = 16;
 /** Composer hint for the platform's newline chord. */
 const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "Ctrl+↵";
 
-export type ApprovalChat = Pick<ToolPermission, "id" | "conversationId"> & { timedOut?: true };
+export type ApprovalChat = Pick<PermissionTimeoutNotice, "id" | "conversationId" | "requestId"> & {
+  timedOut?: true;
+};
 
 /** Props for the conversation pane. */
 export interface ConversationPaneProps {
@@ -457,8 +459,12 @@ export function ConversationPane({
     focusedPermission === undefined
       ? undefined
       : permissionTimeouts.find(({ requestId }) => requestId === focusedPermission);
-  const requestedTimeoutId =
-    approvalChat?.timedOut && timedOutIds.has(approvalChat.id) ? approvalChat.id : undefined;
+  const requestedTimeoutId = approvalChat?.timedOut
+    ? permissionTimeouts.find(
+        ({ id, requestId }) =>
+          id === approvalChat.id || (requestId !== undefined && requestId === approvalChat.requestId),
+      )?.id
+    : undefined;
   const timeoutTargetId = requestedTimeoutId ?? focusedTimeout?.id;
   const revealTimeout = !showIssues && messages?.some(({ id }) => id === timeoutTargetId);
   const revealReviewUpdate =
@@ -491,7 +497,7 @@ export function ConversationPane({
   const viewedThread = useRef("");
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const picker = useSkillPicker(composerRef, skills, setDraft);
-  const lastId: number = messages?.at(-1)?.id ?? 0;
+  const lastId = messages?.findLast(({ id }) => id > 0)?.id ?? 0;
   const followDetails = useCallback((): void => {
     const thread = threadRef.current;
     if (thread && followThread.current) thread.scrollTop = thread.scrollHeight;
@@ -506,7 +512,8 @@ export function ConversationPane({
     allMessages &&
     (baseline?.key !== pr.key || ((revealReviewUpdate || revealTimeout) && baseline.lastId < lastId))
   ) {
-    const newestId = allMessages.at(-1)?.id ?? 0;
+    // Pending timeout notices use negative IDs until they can be saved.
+    const newestId = allMessages.findLast(({ id }) => id > 0)?.id ?? 0;
     setBaseline({
       key: pr.key,
       initialLastId: baseline?.key === pr.key ? baseline.initialLastId : newestId,
@@ -942,11 +949,16 @@ export function ConversationPane({
               </div>
             )}
             {entries.map(({ message, reasoning }) => {
-              const entering: boolean = message.id > appendedAfter && !settled.has(message.id);
+              const entering =
+                !message.recoveredPermissionTimeout && message.id > appendedAfter && !settled.has(message.id);
               const timeoutTarget = revealTimeout && message.id === timeoutTargetId;
               return (
                 <div
-                  key={message.id}
+                  key={
+                    message.permissionTimeoutRequestId === undefined
+                      ? message.id
+                      : `permission-timeout:${message.permissionTimeoutRequestId}`
+                  }
                   ref={
                     timeoutTarget
                       ? timeoutRef

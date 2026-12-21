@@ -143,6 +143,9 @@ export interface ConversationMessage {
   reviewer?: string;
   hasPrompt?: boolean;
   toolCall?: "pending" | "complete" | "unavailable";
+  /** Session-local identity shared by a timeout notice before and after saving. */
+  permissionTimeoutRequestId?: number;
+  recoveredPermissionTimeout?: true;
   launch?: string;
   reviewerRequest?: ReviewerRequestStatus;
   /** Originating approval card or chat review request for a persisted outcome. */

@@ -135,6 +135,7 @@ async function run() {
   handle("listSkills", () => []);
   handle("viewPermissionTimeout", (id) => {
     assert.ok(window.isFocused(), "only the focused window may acknowledge the notice");
+    if (id < 0) return false;
     viewedTimeouts.push(id);
     unseenPermissionTimeouts.splice(
       unseenPermissionTimeouts.findIndex((notice) => notice.id === id),
@@ -624,6 +625,7 @@ async function run() {
   await render(scrollThread, false);
   await render(() => {
     const style = document.createElement("style");
+    style.id = "slow-message-animation";
     style.textContent = ".msg-slot.enter { animation-duration: 5s !important; }";
     document.head.append(style);
   });
@@ -646,6 +648,7 @@ async function run() {
   );
   await waitFor(async () => !(await render(glowing)), "the visible notice should clear the border");
 
+  await render(() => document.querySelector("#slow-message-animation").remove());
   const focusedRequest = { ...expired, id: 4, tool: "a focused read" };
   requests.push(focusedRequest);
   window.webContents.send("rb:changed", {});
@@ -668,6 +671,53 @@ async function run() {
     "expiry should move focus from the removed approval to the timeout notice",
   );
   await waitFor(() => viewedTimeouts.includes(34), "the focused notice should be acknowledged");
+  await waitFor(async () => !(await render(glowing)), "the acknowledgement should reach the queue");
+
+  const saved = { ...notice, id: 35 };
+  const pending = { ...notice, id: -5, conversationId: "reviewer:Docs", requestId: 5 };
+  const noticeMessage = messages.find(({ id }) => id === notice.id);
+  const pendingMessage = {
+    ...noticeMessage,
+    id: pending.id,
+    reviewer: "Docs",
+    permissionTimeoutRequestId: pending.requestId,
+  };
+  unseenPermissionTimeouts.push(saved, pending);
+  messages.push({ ...noticeMessage, id: saved.id }, pendingMessage);
+  window.webContents.send("rb:changed", {});
+  await waitFor(() => render(glowing), "both notices should be waiting for acknowledgement");
+  await render(() => document.querySelector(".row.needs-approval").click());
+  await waitFor(
+    () => viewedTimeouts.includes(saved.id),
+    "the saved notice should be reachable while a different chat has a temporary notice",
+  );
+  await render(() => document.querySelector(".row.needs-approval").click());
+  await waitFor(
+    () =>
+      render(
+        () =>
+          document.querySelector('.review-tabs button[aria-pressed="true"]')?.textContent === "Docs" &&
+          document.activeElement?.matches(".msg-slot") &&
+          document.activeElement.textContent.includes("Permission escalation failed (timeout)"),
+      ),
+    "the unsaved notice should hold focus while its write is retried",
+  );
+  await render(() => {
+    window.focusedTimeoutNotice = document.activeElement;
+  });
+  unseenPermissionTimeouts[0] = { ...pending, id: 36 };
+  messages[messages.indexOf(pendingMessage)] = {
+    ...pendingMessage,
+    id: 36,
+    recoveredPermissionTimeout: true,
+  };
+  window.webContents.send("rb:changed", {});
+  await waitFor(() => viewedTimeouts.includes(36), "the saved notice should still be acknowledged");
+  assert.equal(
+    await render(() => document.activeElement === window.focusedTimeoutNotice),
+    true,
+    "saving the notice should preserve its focused DOM node",
+  );
 }
 
 async function waitFor(check, description) {

@@ -3080,7 +3080,7 @@ it("uses elapsed time for permission decisions when the system clock changes", a
   }
 });
 
-it("denies an unanswered tool request and retries saving its unread notice", async () => {
+it("denies unanswered tools and saves unread notices on retry and shutdown", async () => {
   const path = join(dir, "timeouts.sqlite");
   const store = await Store.open(path);
   new ConfigFile(join(dir, "config.toml")).update((config) => ({ ...config, permissionPanelTimeout: 2 }));
@@ -3125,6 +3125,7 @@ it("denies an unanswered tool request and retries saving its unread notice", asy
     expect(service.messages(key)).toContainEqual(
       expect.objectContaining({
         id: -panel.id,
+        permissionTimeoutRequestId: panel.id,
         role: "system",
         body: "Permission escalation failed (timeout)",
       }),
@@ -3134,19 +3135,36 @@ it("denies an unanswered tool request and retries saving its unread notice", asy
       .messages(key)
       .find(({ role, body }) => role === "system" && body.includes("timeout"));
     expect(notice?.id).toBeGreaterThan(0);
+    expect(notice?.permissionTimeoutRequestId).toBe(panel.id);
     expect(service.snapshot().unseenPermissionTimeouts).toMatchObject([{ id: notice!.id, key }]);
+
+    failNoticeWrite = true;
+    service.sendMessage(key, "File another finding");
+    await vi.waitFor(() => expect(service.snapshot().permissions).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(2_000);
+    await service.turns.whenIdle(key);
+    expect(service.snapshot().unseenPermissionTimeouts[1].id).toBeLessThan(0);
     service.close();
     store.close();
 
     const reopened = await Store.open(path);
     try {
       const restarted = makeService(reopened);
-      expect(restarted.snapshot().unseenPermissionTimeouts).toEqual([
+      const unread = restarted.snapshot().unseenPermissionTimeouts;
+      expect(unread).toEqual([
         { id: notice!.id, key, conversationId: "" },
+        { id: expect.any(Number), key, conversationId: "" },
       ]);
-      restarted.viewPermissionTimeout(notice!.id);
+      expect(unread[1].id).toBeGreaterThan(unread[0].id);
+      for (const { id } of unread) restarted.viewPermissionTimeout(id);
       expect(restarted.snapshot().unseenPermissionTimeouts).toEqual([]);
-      expect(restarted.messages(key)).toContainEqual(notice);
+      expect(restarted.messages(key)).toContainEqual(
+        expect.objectContaining({
+          id: notice!.id,
+          role: "system",
+          body: "Permission escalation failed (timeout)",
+        }),
+      );
       restarted.close();
     } finally {
       reopened.close();
