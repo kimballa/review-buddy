@@ -102,6 +102,7 @@ export function App(): ReactElement {
     ApprovalChat & { key: string; fromApprovalsMenu: boolean }
   >();
   const [reviewUpdate, setReviewUpdate] = useState<{ key: string; messageId: number }>();
+  const [presentedReviewUpdate, setPresentedReviewUpdate] = useState<{ key: string; messageId: number }>();
   // The pane can remount when a filter hides the selected PR.
   const revealedApprovalRef = useRef<ApprovalChat | undefined>(undefined);
   const [conversation, setConversation] = useState<Conversation>({ key: "", messages: [], issues: [] });
@@ -145,6 +146,12 @@ export function App(): ReactElement {
       setSaveError(error);
       return false;
     }
+  }, []);
+  const presentReviewUpdate = useCallback((key: string, messageId: number, presenting: boolean): void => {
+    setPresentedReviewUpdate((current) => {
+      if (presenting) return { key, messageId };
+      return current?.key === key && current.messageId === messageId ? undefined : current;
+    });
   }, []);
 
   useAppliedTheme(themeOverride ?? snapshot?.config.theme ?? "system");
@@ -473,7 +480,13 @@ export function App(): ReactElement {
       <div className="main" style={{ "--list-width": `${listWidth}px` } as CSSProperties}>
         <PrList
           chats={chats}
-          prs={visible}
+          prs={visible.map((pr) =>
+            pr.key === effectiveKey &&
+            pr.key === presentedReviewUpdate?.key &&
+            pr.reviewUpdateMessageId === presentedReviewUpdate.messageId
+              ? { ...pr, reviewUpdateMessageId: undefined }
+              : pr,
+          )}
           sectionSizes={sectionSizes}
           selectedKey={effectiveKey}
           activity={snapshot.activity}
@@ -503,6 +516,7 @@ export function App(): ReactElement {
             approvalChat={approvalChat}
             revealedApprovalRef={revealedApprovalRef}
             reviewUpdate={reviewUpdate?.key === selected.key ? reviewUpdate : undefined}
+            onPresentReviewUpdate={presentReviewUpdate}
             onViewReviewUpdate={viewReviewUpdate}
             messages={messages}
             activity={snapshot.activity[selected.key]}

@@ -360,6 +360,73 @@ async function run() {
     "the accepted acknowledgement should clear the border",
   );
   otherWindow.destroy();
+
+  const composer = 'textarea[aria-label="Message the agent"]';
+  const scrollThread = (toBottom) => {
+    const thread = document.querySelector(".thread");
+    thread.scrollTop = toBottom ? thread.scrollHeight : 0;
+    thread.dispatchEvent(new Event("scroll"));
+  };
+  const appendReviewUpdate = (id) => {
+    pr.reviewUpdateMessageId = id;
+    messages.push({
+      id,
+      prKey: pr.key,
+      role: "agent",
+      body: "New recommendation " + id,
+      createdAt: new Date().toISOString(),
+    });
+    window.webContents.send("rb:changed", {});
+  };
+
+  app.focus({ steal: true });
+  window.focus();
+  await waitFor(() => render(() => document.hasFocus()), "the review window should be focused");
+  await render((selector) => document.querySelector(selector).focus(), composer);
+  await render(scrollThread, true);
+  await render(() => {
+    new MutationObserver(() => {
+      if (document.querySelector(".row.selected.review-updated")) document.body.dataset.highlighted = "true";
+    }).observe(document.querySelector(".queue"), {
+      attributes: true,
+      attributeFilter: ["class"],
+      childList: true,
+      subtree: true,
+    });
+  });
+  pr.section = "quickGlance";
+  appendReviewUpdate(22);
+  await waitFor(
+    () => viewedUpdates.some(({ id }) => id === 22),
+    "a reply that arrives while following the conversation should be marked seen",
+  );
+  assert.equal(
+    await render(() => document.activeElement?.matches('textarea[aria-label="Message the agent"]')),
+    true,
+  );
+  assert.equal(
+    await render(() => document.body.dataset.highlighted),
+    undefined,
+    "a live reply in view should never light the selected row",
+  );
+
+  reducedMotion = true;
+  await render(scrollThread, false);
+  appendReviewUpdate(23);
+  await waitFor(
+    () => render(() => document.querySelector(".thread").textContent.includes("New recommendation 23")),
+    "the next reply should load while scrolled up",
+  );
+  await waitFor(() => render(reviewUpdated), "a reply below the viewport should show the border");
+  assert.equal(
+    viewedUpdates.some(({ id }) => id === 23),
+    false,
+  );
+  await render(scrollThread, true);
+  await waitFor(
+    () => viewedUpdates.some(({ id }) => id === 23),
+    "scrolling to the reply should mark it seen without activating the card",
+  );
 }
 
 async function waitFor(check, description) {

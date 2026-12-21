@@ -64,6 +64,7 @@ export interface ConversationPaneProps {
   approvalChat?: ApprovalChat;
   revealedApprovalRef: RefObject<ApprovalChat | undefined>;
   reviewUpdate?: { messageId: number };
+  onPresentReviewUpdate: (key: string, messageId: number, presenting: boolean) => void;
   onViewReviewUpdate: (key: string, messageId: number) => Promise<boolean>;
   /** Agent display name. */
   agentName: string;
@@ -360,6 +361,7 @@ export function ConversationPane({
   approvalChat,
   revealedApprovalRef,
   reviewUpdate,
+  onPresentReviewUpdate,
   onViewReviewUpdate,
   agentName,
   reducedMotion,
@@ -385,7 +387,8 @@ export function ConversationPane({
     setLastReviewUpdate(reviewUpdate);
     if (reviewUpdate) setChoice("");
   }
-  const reviewUpdateMessageId = reviewUpdate?.messageId;
+  const requestedUpdateId = reviewUpdate?.messageId;
+  const unreadUpdateId = "reviewUpdateMessageId" in pr ? pr.reviewUpdateMessageId : undefined;
   const showIssues = choice === "issues";
   const open = issues.filter((i) => i.status === "open").length;
   const reviewers = new Map<string, string>();
@@ -410,7 +413,7 @@ export function ConversationPane({
       reviewerId,
   );
   const revealReviewUpdate =
-    !showIssues && !reviewerId && messages?.some(({ id }) => id === reviewUpdateMessageId);
+    !showIssues && !reviewerId && messages?.some(({ id }) => id === requestedUpdateId);
   const entries: Array<{ message: ConversationMessage; reasoning?: string[] }> = [];
   for (const message of messages ?? []) {
     if (message.role === "reasoning") {
@@ -450,13 +453,20 @@ export function ConversationPane({
   // the loaded messages never render once as "new".
   const [baseline, setBaseline] = useState<{ key: string; lastId: number } | undefined>(undefined);
   // Give the jump its final layout even if some of these messages just arrived.
-  if (messages && (baseline?.key !== pr.key || (revealReviewUpdate && baseline.lastId < lastId))) {
-    setBaseline({ key: pr.key, lastId });
+  if (allMessages && (baseline?.key !== pr.key || (revealReviewUpdate && baseline.lastId < lastId))) {
+    setBaseline({ key: pr.key, lastId: allMessages.at(-1)?.id ?? 0 });
   }
   const appendedAfter: number = baseline?.key === pr.key && !reducedMotion ? baseline.lastId : Infinity;
   // Messages whose enter animation has finished; their slots drop the clipping it needs.
   const [settled, setSettled] = useState<ReadonlySet<number>>(new Set());
   const animatingAppend: boolean = lastId > appendedAfter;
+  // Messages loaded when opening the PR still use the card's jump to the unread reply.
+  const liveUpdateId =
+    !showIssues && !reviewerId && baseline && unreadUpdateId !== undefined && unreadUpdateId > baseline.lastId
+      ? unreadUpdateId
+      : undefined;
+  const reviewUpdateMessageId = requestedUpdateId ?? liveUpdateId;
+  const hasReviewUpdateReply = messages?.some(({ id }) => id === reviewUpdateMessageId);
 
   useLayoutEffect(() => {
     if (!revealApproval || !approvalRef.current || revealedApprovalRef.current === approvalChat) return;
@@ -490,41 +500,106 @@ export function ConversationPane({
 
   useLayoutEffect(() => {
     const thread = threadRef.current;
-    const reply = reviewUpdateRef.current;
-    if (!revealReviewUpdate || !reviewUpdate || !thread || !reply) return;
-    const doc = reply.ownerDocument;
+    const reply = hasReviewUpdateReply ? reviewUpdateRef.current : null;
+    if (reviewUpdateMessageId === undefined || !thread) return;
+    if (requestedUpdateId !== undefined && (!revealReviewUpdate || !reply)) return;
+    const doc = thread.ownerDocument;
+    const clip = revealReviewUpdate ? null : reply?.querySelector(".msg-clip");
+    const body = clip?.querySelector(".msg.agent .md");
     let active = true;
     let acknowledging = false;
     let revealed = false;
+    let presenting = false;
     let retry: number | undefined;
-    const reveal = (): void => {
-      if (acknowledging || doc.visibilityState !== "visible" || !doc.hasFocus()) return;
-      window.clearTimeout(retry);
-      if (!revealed) {
-        followThread.current = false;
-        thread.scrollTop += reply.getBoundingClientRect().top - thread.getBoundingClientRect().top;
-        reply.focus({ preventScroll: true });
-        revealed = doc.activeElement === reply;
+    const present = (visible: boolean): void => {
+      if (visible === presenting) return;
+      presenting = visible;
+      onPresentReviewUpdate(pr.key, reviewUpdateMessageId, visible);
+    };
+    const view = (): void => {
+      if (!active || acknowledging) return;
+      if (doc.visibilityState !== "visible" || !doc.hasFocus()) {
+        present(false);
+        return;
       }
-      if (!revealed) return;
+      window.clearTimeout(retry);
+      if (revealReviewUpdate && reply) {
+        if (!revealed) {
+          followThread.current = false;
+          thread.scrollTop += reply.getBoundingClientRect().top - thread.getBoundingClientRect().top;
+          reply.focus({ preventScroll: true });
+          revealed = doc.activeElement === reply;
+          if (!revealed) return;
+        }
+      } else {
+        if (doc.querySelector("dialog:modal, .overlay:not([hidden])")) {
+          present(false);
+          return;
+        }
+        // The PR snapshot and conversation can arrive separately.
+        if (!reply) {
+          present(followThread.current);
+          return;
+        }
+        if (!body || !clip) return;
+        const viewport = thread.getBoundingClientRect();
+        const content = body.getBoundingClientRect();
+        const bounds = clip.getBoundingClientRect();
+        const visibleHeight =
+          Math.min(viewport.bottom, bounds.bottom, content.bottom) -
+          Math.max(viewport.top, bounds.top, content.top);
+        // A long update can be read a screenful at a time.
+        if (visibleHeight <= 0 || visibleHeight < Math.min(content.height, 16)) {
+          present(
+            followThread.current && reply.getAnimations().some(({ playState }) => playState === "running"),
+          );
+          return;
+        }
+        present(true);
+      }
       acknowledging = true;
-      void onViewReviewUpdate(pr.key, reviewUpdate.messageId).then((viewed) => {
+      void onViewReviewUpdate(pr.key, reviewUpdateMessageId).then((viewed) => {
         if (!active || viewed) return;
         acknowledging = false;
+        present(false);
         // Native focus can change between the renderer's check and the IPC call.
-        retry = window.setTimeout(reveal, VIEW_RETRY_MS);
+        retry = window.setTimeout(view, VIEW_RETRY_MS);
       });
     };
-    reveal();
-    doc.addEventListener("visibilitychange", reveal);
-    window.addEventListener("focus", reveal);
+    view();
+    doc.addEventListener("visibilitychange", view);
+    window.addEventListener("focus", view);
+    window.addEventListener("blur", view);
+    const resizeObserver = clip && new ResizeObserver(view);
+    if (clip && resizeObserver) {
+      resizeObserver.observe(clip);
+      resizeObserver.observe(thread);
+    }
+    if (!revealReviewUpdate) {
+      thread.addEventListener("scroll", view);
+      reply?.addEventListener("animationend", view);
+    }
     return () => {
       active = false;
+      present(false);
       window.clearTimeout(retry);
-      doc.removeEventListener("visibilitychange", reveal);
-      window.removeEventListener("focus", reveal);
+      doc.removeEventListener("visibilitychange", view);
+      window.removeEventListener("focus", view);
+      window.removeEventListener("blur", view);
+      thread.removeEventListener("scroll", view);
+      reply?.removeEventListener("animationend", view);
+      resizeObserver?.disconnect();
     };
-  }, [onViewReviewUpdate, pr.key, revealReviewUpdate, reviewUpdate]);
+  }, [
+    hasReviewUpdateReply,
+    onPresentReviewUpdate,
+    onViewReviewUpdate,
+    pr.key,
+    revealReviewUpdate,
+    reviewUpdate,
+    reviewUpdateMessageId,
+    requestedUpdateId,
+  ]);
 
   // Size the composer to its content; CSS caps it at 8 lines.
   useLayoutEffect(() => {
