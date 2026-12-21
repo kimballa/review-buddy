@@ -4,7 +4,7 @@
 export const DEFAULT_LIST_WIDTH: number = 288;
 
 /** Narrowest queue column, in CSS pixels; wins over the window-relative maximum. */
-export const MIN_LIST_WIDTH: number = 220;
+export const MIN_LIST_WIDTH: number = 226;
 
 /** Widest queue column as a fraction of the window width. */
 export const MAX_LIST_FRACTION: number = 0.4;
