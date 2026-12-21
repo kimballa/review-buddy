@@ -48,6 +48,7 @@ export interface PromptContext {
   workingDirectory: string;
   /** Whether the agent has network access (and so can run `gh` itself). */
   networkAccess: boolean;
+  toolsDisabled?: boolean;
   patchPreview?: { text: string; file?: string };
 }
 
@@ -132,9 +133,11 @@ function formatPatch(context: PromptContext, patch: string, empty = ""): string 
   const file = context.patchPreview?.file;
   const advice = file
     ? `Read the rest of the patch from \`${file}\`. This file is readable without approval.`
-    : context.networkAccess
-      ? "For the rest, use gh pr diff."
-      : "Base your judgment on the portion shown and say that the patch was truncated.";
+    : context.toolsDisabled
+      ? "Tools are disabled, so only the preview is available. Call out the limited coverage."
+      : context.networkAccess
+        ? "For the rest, use gh pr diff."
+        : "Base your judgment on the portion shown and say that the patch was truncated.";
   return body + "\n\nThe inline patch is a preview. " + advice;
 }
 

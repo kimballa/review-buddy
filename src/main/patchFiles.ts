@@ -35,7 +35,6 @@ export class PatchFiles {
         directory = mkdtempSync(join(root, "reviewbuddy-"));
         try {
           protectPrivateDirectory(directory);
-          this.store.rememberPatchDirectory(key, directory);
         } catch (error) {
           rmSync(directory, { recursive: true, force: true });
           throw error;
@@ -51,6 +50,7 @@ export class PatchFiles {
           throw error;
         }
       }
+      this.store.rememberPatchFile(key, path);
       return path;
     } catch {
       throw new Error("ReviewBuddy could not save the full patch in " + configured + ".");
@@ -58,16 +58,18 @@ export class PatchFiles {
   }
 
   roots(key: string): string[] {
-    return this.store.patchDirectories(key).filter((directory) => this.isPrivate(directory));
+    return [...new Set(this.store.patchFiles(key).map(dirname))].filter((directory) =>
+      this.isPrivate(directory),
+    );
   }
 
   lostFiles(key: string): boolean {
-    return this.store.patchDirectories(key).some((directory) => !this.isPrivate(directory));
+    return this.store.patchFiles(key).some((path) => !this.isReadable(path));
   }
 
   forgetMissing(key: string): void {
-    for (const directory of this.store.patchDirectories(key)) {
-      if (!this.isPrivate(directory)) this.store.forgetPatchDirectory(key, directory);
+    for (const path of this.store.patchFiles(key)) {
+      if (!this.isReadable(path)) this.store.forgetPatchFile(key, path);
     }
   }
 
@@ -78,6 +80,14 @@ export class PatchFiles {
       } catch {
         log.warn("agent", "could not remove temporary patches for " + key);
       }
+    }
+  }
+
+  private isReadable(path: string): boolean {
+    try {
+      return this.isPrivate(dirname(path)) && lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
+    } catch {
+      return false;
     }
   }
 

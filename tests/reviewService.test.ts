@@ -1712,8 +1712,38 @@ describe("ReviewService", () => {
       expect(agent.contexts.at(-1)?.threadId).toBeTruthy();
       expect(agent.contexts.at(-1)?.patchDirectories).toEqual(agent.contexts[0].patchDirectories);
       expect(readFileSync(path!, "utf8")).toBe(patchText);
+      rmSync(path!);
+      service.sendMessage("o/r#7", "Read the full patch again.");
+      await service.turns.whenIdle("o/r#7");
+      expect(agent.prompts.at(-1)).toContain(path!);
+      expect(readFileSync(path!, "utf8")).toBe(patchText);
       service.stopTracking("o/r#7");
       expect(() => readFileSync(path!, "utf8")).toThrow("ENOENT");
+    } finally {
+      service.close();
+      store.close();
+    }
+  });
+
+  it("records limited coverage when the review agent can only read the preview", async () => {
+    patchText = "+first\n+second\n";
+    const config = defaultConfig();
+    new ConfigFile(join(dir, "config.toml")).save({
+      ...config,
+      defaultRepo: "o/r",
+      patchPreviewLines: 1,
+      patchTempDirectory: dir,
+      agent: { ...config.agent, maxToolCalls: 0 },
+    });
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    try {
+      await service.addPr("7");
+      await service.turns.whenIdle("o/r#7");
+      expect(agent.prompts[0]).toContain("Tools are disabled, so only the preview is available.");
+      expect(agent.prompts[0]).not.toContain("+second");
+      expect(agent.contexts[0].patchDirectories).toEqual([]);
+      expect(store.lastPatchIncomplete("o/r#7")).toBe(true);
     } finally {
       service.close();
       store.close();
@@ -1774,9 +1804,29 @@ describe("ReviewService", () => {
       pr.head = "bbbbbbb2";
       await service.pollPr("o/r#7");
       await service.turns.whenIdle("o/r#7");
-      expect(agent.prompts[1]).toContain("The previous review had incomplete patch coverage.");
+      expect(agent.prompts[1]).toContain("The previous review had incomplete or unverified patch coverage.");
       expect(agent.prompts[1]).toContain(patchText.trim());
       expect(store.lastPatchIncomplete("o/r#7")).toBe(false);
+    } finally {
+      service.close();
+      store.close();
+    }
+  });
+
+  it("falls back to the file list when a new revision exceeds the incremental diff limit", async () => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    try {
+      await service.addPr("7");
+      await service.turns.whenIdle("o/r#7");
+      pr.head = "bbbbbbb2";
+      pr.diffTooLarge = true;
+      pr.changedFiles = 340;
+      await service.pollPr("o/r#7");
+      await service.turns.whenIdle("o/r#7");
+      expect(agent.prompts[1]).toContain("GitHub's incremental diff exceeded its size limit.");
+      expect(agent.prompts[1]).toContain("orders/changed-339.py");
+      expect(store.lastPatchIncomplete("o/r#7")).toBe(true);
     } finally {
       service.close();
       store.close();

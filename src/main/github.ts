@@ -79,7 +79,6 @@ export interface PrSnapshot {
   headSha: string;
   /** Tip of the PR's base branch. */
   baseSha: string;
-  updatedAt: string;
   /** Login (or name) of the head commit author. */
   headAuthor: string;
   /** Rolled-up CI status of the head commit. */
@@ -232,7 +231,7 @@ const PR_QUERY: string = `query($owner: String!, $name: String!, $number: Int!, 
     pullRequest(number: $number) {
       title url state isDraft additions deletions changedFiles body
       author { login }
-      headRefOid baseRefOid updatedAt
+      headRefOid baseRefOid
       comments { totalCount }
       reviewThreads(first: 100) {
         nodes {
@@ -483,7 +482,6 @@ export function parsePrResponse(
     state,
     headSha: text(pr.headRefOid) || text(commit.oid),
     baseSha: text(pr.baseRefOid),
-    updatedAt: text(pr.updatedAt),
     headAuthor: text(obj(commitAuthor.user).login) || text(commitAuthor.name),
     ci: rollUpCi(checkContexts(commit, workflowPullRequests)),
     previousHeadCi: repository.previous
@@ -651,7 +649,9 @@ export class GhCliClient implements GitHubClient {
       });
     };
     const files: ChangedFile[] = [];
-    const notes: string[] = [];
+    const notes = [
+      "# GitHub serves these file-list pages from the live PR. Follow-ups refresh whole-PR coverage.",
+    ];
     let patchBytes = 0;
     let byteLimitHit = false;
     const keepPatch = (file: ChangedFile, patch: string): boolean => {
@@ -756,7 +756,7 @@ export class GhCliClient implements GitHubClient {
       notes.push("# Some hunks were omitted to keep the reconstructed patch within its size limit.");
     return {
       patch: [...notes, patchFromFiles(files, changedFiles)].join("\n"),
-      incomplete: files.length < changedFiles || incomplete.some((file) => !hasAllHunks(file)),
+      incomplete: true,
     };
   }
 

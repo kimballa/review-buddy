@@ -131,7 +131,7 @@ function latestRecommendation(history: ConversationMessage[]): Recommendation | 
 }
 
 type SaveFollowUpIssue = (save: () => Issue, previous?: Issue) => Issue;
-type ReviewRevision = PrDetails & Pick<PrSnapshot, "headSha" | "baseSha" | "changedFiles" | "updatedAt">;
+type ReviewRevision = PrDetails & Pick<PrSnapshot, "headSha" | "baseSha" | "changedFiles">;
 
 const CODEX_ARCHIVE_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000, 60_000];
 
@@ -1569,23 +1569,20 @@ export class ReviewService {
 
   private async prDetails(pr: TrackedPr): Promise<ReviewRevision> {
     const snap: PrSnapshot = await this.deps.github.fetchPr(refOf(pr), await this.reviewerLogin());
-    const { body, reviewerThreadDetails: threads, headSha, baseSha, changedFiles, updatedAt } = snap;
-    return { body, threads, headSha, baseSha, changedFiles, updatedAt };
+    const { body, reviewerThreadDetails: threads, headSha, baseSha, changedFiles } = snap;
+    return { body, threads, headSha, baseSha, changedFiles };
   }
 
   private async wholePrDiff(pr: TrackedPr, details: ReviewRevision): Promise<ReviewPatch> {
     const { github } = this.deps;
     const ref = refOf(pr);
-    let reconstructed = false;
-    const fromFiles = (): Promise<ReviewPatch> => {
-      reconstructed = true;
-      return github.fetchDiffFromFiles(
+    const fromFiles = (): Promise<ReviewPatch> =>
+      github.fetchDiffFromFiles(
         ref,
         details,
         this.config.maxPatchApiCalls,
         this.waves.get(pr.key)?.parent.signal,
       );
-    };
     const result =
       details.changedFiles > MAX_PR_DIFF_FILES
         ? await fromFiles()
@@ -1597,11 +1594,7 @@ export class ReviewService {
               return fromFiles();
             });
     const current = await this.prDetails(pr);
-    if (
-      current.headSha !== details.headSha ||
-      current.baseSha !== details.baseSha ||
-      (reconstructed && current.updatedAt !== details.updatedAt)
-    ) {
+    if (current.headSha !== details.headSha || current.baseSha !== details.baseSha) {
       throw new Error("The PR changed while ReviewBuddy fetched the patch. Retry the review.");
     }
     return result;
@@ -1611,8 +1604,12 @@ export class ReviewService {
     this.waves.get(context.prKey)?.parent.signal.throwIfAborted();
     const { patchPreviewBytes, patchPreviewLines, patchTempDirectory } = this.config;
     const text = patchPreview(patch, patchPreviewBytes, patchPreviewLines);
-    const file = text === patch ? undefined : this.patchFiles.save(context.prKey, patchTempDirectory, patch);
-    return { ...context, patchPreview: { text, file } };
+    const toolsDisabled = this.config.agent.maxToolCalls === 0;
+    const file =
+      toolsDisabled || text === patch
+        ? undefined
+        : this.patchFiles.save(context.prKey, patchTempDirectory, patch);
+    return { ...context, toolsDisabled, patchPreview: { text, file } };
   }
 
   private async promptContext(pr: TrackedPr): Promise<PromptContext> {
@@ -1810,10 +1807,13 @@ export class ReviewService {
       if (job.kind === "firstLook") {
         const details = await this.prDetails(pr);
         const { patch, incomplete } = await this.wholePrDiff(pr, details);
-        reviewIncomplete = incomplete;
+        const previewContext = this.withPatchPreview(context, patch);
+        reviewIncomplete =
+          incomplete ||
+          (previewContext.toolsDisabled === true && previewContext.patchPreview?.text !== patch);
         wave.head = details.headSha;
         firstLook = { details, patch };
-        prompt = firstLookPrompt(this.withPatchPreview(context, patch), patch, details, template);
+        prompt = firstLookPrompt(previewContext, patch, details, template);
         reviewedSha = details.headSha;
         this.handOff(key, "first look", template);
       } else if (job.kind === "followUp") {
@@ -1831,7 +1831,7 @@ export class ReviewService {
           const priorPatchNote = lostPatch
             ? "A previous patch file expired. "
             : previousIncomplete
-              ? "The previous review had incomplete patch coverage. "
+              ? "The previous review had incomplete or unverified patch coverage. "
               : "";
           patchNote = priorPatchNote + "This patch covers the whole PR.";
           ({ patch, incomplete: reviewIncomplete } = await this.wholePrDiff(pr, details));
@@ -1856,8 +1856,11 @@ export class ReviewService {
             handOffText = `follow-up with the whole PR (${check.reason})`;
           }
         }
+        const previewContext = this.withPatchPreview(context, patch);
+        if (previewContext.toolsDisabled && previewContext.patchPreview?.text !== patch)
+          reviewIncomplete = true;
         prompt = followUpPrompt(
-          this.withPatchPreview(context, patch),
+          previewContext,
           {
             fromSha: from || "PR base",
             toSha: to,

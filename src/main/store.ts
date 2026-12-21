@@ -461,11 +461,11 @@ export class Store {
     this.pendingToolCalls.delete(key);
   }
 
-  patchDirectories(key: string): string[] {
+  patchFiles(key: string): string[] {
     return this.db
-      .prepare("SELECT directory FROM patch_directories WHERE pr_key=?")
+      .prepare("SELECT path FROM patch_files WHERE pr_key=?")
       .all(key)
-      .map(({ directory }) => String(directory));
+      .map(({ path }) => String(path));
   }
 
   lastPatchIncomplete(key: string): boolean {
@@ -479,14 +479,12 @@ export class Store {
     this.db.prepare("UPDATE prs SET last_patch_incomplete=? WHERE key=?").run(Number(incomplete), key);
   }
 
-  rememberPatchDirectory(key: string, directory: string): void {
-    this.db
-      .prepare("INSERT OR IGNORE INTO patch_directories(pr_key,directory) VALUES(?,?)")
-      .run(key, directory);
+  rememberPatchFile(key: string, path: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO patch_files(pr_key,path) VALUES(?,?)").run(key, path);
   }
 
-  forgetPatchDirectory(key: string, directory: string): void {
-    this.db.prepare("DELETE FROM patch_directories WHERE pr_key=? AND directory=?").run(key, directory);
+  forgetPatchFile(key: string, path: string): void {
+    this.db.prepare("DELETE FROM patch_files WHERE pr_key=? AND path=?").run(key, path);
   }
 
   /** Reuse the original key, including legacy repository casing, and its local history. */

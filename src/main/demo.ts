@@ -286,7 +286,6 @@ export class DemoGitHub implements GitHubClient {
       state: demo?.state ?? "open",
       headSha: `demo${ref.number}0000000000000000000000000000000000`.slice(0, 40),
       baseSha: "",
-      updatedAt: "",
       headAuthor: demo?.author ?? "octocat",
       ci: rollUpCi(checks),
       previousHeadCi: null,

@@ -11,7 +11,7 @@ import { firstLookPending } from "./firstLookPending";
 import { initial } from "./initial";
 import { issues } from "./issues";
 import { messageReview } from "./messageReview";
-import { patchDirectories } from "./patchDirectories";
+import { patchFiles } from "./patchFiles";
 import { reviewUpdate } from "./reviewUpdate";
 import { reviewerDetails } from "./reviewerDetails";
 import { reviewerRequestProgress } from "./reviewerRequestProgress";
@@ -48,7 +48,7 @@ const migrations = [
   codexThreads,
   codexArchiveUncertainty,
   firstLookPending,
-  patchDirectories,
+  patchFiles,
 ];
 
 /** Hold the SQLite write lock from reading the ledger through committing all pending changes. */

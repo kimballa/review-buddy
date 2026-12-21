@@ -814,10 +814,6 @@ it("limits mixed native grants to user-approved reads on the same thread", async
     const assert = require("node:assert/strict");
     const { realpathSync } = require("node:fs");
     const { join } = require("node:path");
-    process.on("uncaughtException", (error) => {
-      require("node:fs").writeFileSync("stub-failure.txt", String(error.stack));
-      process.exit(1);
-    });
     const skillDirectory = join(realpathSync(process.env.CODEX_HOME), "plugins", "cache", "market", "review", "1", "skills", "audit");
     const skillReference = join(skillDirectory, "references", "policy.md");
     let previousReviewer = "user";
@@ -877,6 +873,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         assert.equal(params.approvalPolicy.granular.request_permissions, true);
         assert.equal(params.approvalPolicy.granular.sandbox_approval, false);
         send({id, result: {turn: {id: "current"}}});
+        event("turn/started", {threadId: "main", turn: {id: "current"}});
         if (params.input[0].text.startsWith("Review manually again")) {
           send({id: "skill", method: "item/permissions/requestApproval", params: {
             threadId: "main", turnId: "current",
@@ -1001,10 +998,6 @@ it("limits mixed native grants to user-approved reads on the same thread", async
     expect(mainTools.map(([description]) => description)).toContain(
       "Allowed read access to installed skills.",
     );
-  } catch (error) {
-    const failure = join(cwd, "stub-failure.txt");
-    if (existsSync(failure)) throw new Error(readFileSync(failure, "utf8"), { cause: error });
-    throw error;
   } finally {
     vi.unstubAllEnvs();
     agent.close();
