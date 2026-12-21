@@ -308,7 +308,10 @@ export interface CommentLocation {
   headSha: string;
 }
 
-export type PermissionTimeoutNotice = Pick<ToolPermission, "id" | "key" | "conversationId">;
+export type PermissionTimeoutNotice = Pick<ToolPermission, "id" | "key" | "conversationId"> & {
+  /** The panel that expired in this session, when available. */
+  requestId?: number;
+};
 
 export interface ToolPermission {
   id: number;

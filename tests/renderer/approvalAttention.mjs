@@ -571,19 +571,27 @@ async function run() {
   await covering.loadURL("about:blank");
   covering.show();
   await waitFor(() => covering.isFocused(), "the other window should take focus");
-  await render(() => document.querySelector(".row.needs-approval").click());
+  await render(changeRepo, otherPr.repo);
+  await waitFor(async () => !(await render(glowing)), "the affected PR should be filtered out");
+  await render(() => {
+    document.querySelector(".approval-menu-button").click();
+    [...document.querySelectorAll("#approvals button")]
+      .find((button) => button.textContent.includes("Permission escalation timed out"))
+      .click();
+  });
   const timeoutVisible = () =>
     document
       .querySelector(".thread .msg.system")
       ?.textContent.includes("Permission escalation failed (timeout)");
   await waitFor(
     () => render(timeoutVisible),
-    "activating the row should reveal the timeout in the specialist chat",
+    "the Approvals menu should reveal the timeout in the filtered-out specialist chat",
   );
   assert.equal(await render(activeTab), "Tests");
   assert.equal(await render(() => document.querySelector(".permission")), null);
   assert.deepEqual(viewedTimeouts, []);
-  assert.ok(await render(glowing), "the background notice should leave the row lit");
+  await render(changeRepo, "all");
+  await waitFor(() => render(glowing), "the background notice should still light the revealed row");
   covering.hide();
   await focusReview();
   await waitFor(() => viewedTimeouts.length === 1, "viewing the notice should acknowledge the timeout");
@@ -637,6 +645,29 @@ async function run() {
     "the click should settle and reveal the notice below the viewport",
   );
   await waitFor(async () => !(await render(glowing)), "the visible notice should clear the border");
+
+  const focusedRequest = { ...expired, id: 4, tool: "a focused read" };
+  requests.push(focusedRequest);
+  window.webContents.send("rb:changed", {});
+  await waitFor(
+    () => render(() => document.querySelector(".permission h2")?.textContent === "Allow a focused read?"),
+    "the approval should be available to the keyboard",
+  );
+  await render(() => document.querySelector(".permission .primary").focus());
+  requests.pop();
+  unseenPermissionTimeouts.push({ ...notice, id: 34, requestId: focusedRequest.id });
+  messages.push({ ...messages.find(({ id }) => id === notice.id), id: 34 });
+  window.webContents.send("rb:changed", {});
+  await waitFor(
+    () =>
+      render(
+        () =>
+          document.activeElement?.matches(".msg-slot") &&
+          document.activeElement.textContent.includes("Permission escalation failed (timeout)"),
+      ),
+    "expiry should move focus from the removed approval to the timeout notice",
+  );
+  await waitFor(() => viewedTimeouts.includes(34), "the focused notice should be acknowledged");
 }
 
 async function waitFor(check, description) {

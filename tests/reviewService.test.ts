@@ -3052,7 +3052,35 @@ describe("chat review controls", () => {
   });
 });
 
-it("denies an unanswered tool request and keeps its notice unread across restarts", async () => {
+it("uses elapsed time for permission decisions when the system clock changes", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = service.newChat();
+  const approved = vi.fn();
+  agent.runTurn = async ({ onReadApproval, threadId }) => {
+    await onReadApproval!(new AbortController().signal, ["/external/notes"], "Review context");
+    approved();
+    return { threadId, text: "Continued after approval" };
+  };
+  try {
+    service.sendMessage(key, "Read the notes");
+    await vi.waitFor(() => expect(service.snapshot().permissions).toHaveLength(1));
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 300_000);
+    try {
+      service.decideTool(service.snapshot().permissions[0].id, true);
+    } finally {
+      now.mockRestore();
+    }
+    await service.turns.whenIdle(key);
+    expect(approved).toHaveBeenCalledOnce();
+    expect(service.snapshot().unseenPermissionTimeouts).toEqual([]);
+  } finally {
+    service.close();
+    store.close();
+  }
+});
+
+it("denies an unanswered tool request and retries saving its unread notice", async () => {
   const path = join(dir, "timeouts.sqlite");
   const store = await Store.open(path);
   new ConfigFile(join(dir, "config.toml")).update((config) => ({ ...config, permissionPanelTimeout: 2 }));
@@ -3061,6 +3089,15 @@ it("denies an unanswered tool request and keeps its notice unread across restart
   await service.addPr("7");
   await service.turns.whenIdle(key);
 
+  const addMessage = store.addMessage.bind(store);
+  let failNoticeWrite = true;
+  vi.spyOn(store, "addMessage").mockImplementation((...args) => {
+    if (failNoticeWrite && args[2] === "Permission escalation failed (timeout)") {
+      failNoticeWrite = false;
+      throw new Error("Simulated database write failure");
+    }
+    return addMessage(...args);
+  });
   let denial: string | undefined;
   agent.runTurn = async ({ threadId, tools }) => {
     const decision = tools!.call("CreateIssue", { body: "Pending finding" }).catch((error: Error) => {
@@ -3084,10 +3121,20 @@ it("denies an unanswered tool request and keeps its notice unread across restart
     expect(denial).toMatch(/denied.*timeout.*Do not retry/);
     expect(service.snapshot().permissions).toEqual([]);
     expect(service.issues(key)).toEqual([]);
+    expect(service.snapshot().unseenPermissionTimeouts).toMatchObject([{ id: -panel.id, key }]);
+    expect(service.messages(key)).toContainEqual(
+      expect.objectContaining({
+        id: -panel.id,
+        role: "system",
+        body: "Permission escalation failed (timeout)",
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
     const notice = service
       .messages(key)
       .find(({ role, body }) => role === "system" && body.includes("timeout"));
-    expect(notice?.body).toBe("Permission escalation failed (timeout)");
+    expect(notice?.id).toBeGreaterThan(0);
+    expect(service.snapshot().unseenPermissionTimeouts).toMatchObject([{ id: notice!.id, key }]);
     service.close();
     store.close();
 

@@ -306,6 +306,16 @@ export class ReviewService {
   }
 
   private nextPermission = 0;
+  private readonly expiredPermissionRequests = new Map<number, number>();
+  private readonly pendingTimeoutNotices = new Map<
+    number,
+    {
+      message: ConversationMessage;
+      conversationId: string;
+      viewed: boolean;
+      retry: ReturnType<typeof setTimeout>;
+    }
+  >();
   private readonly trackingLifetimes = new Map<string, AbortController>();
   private readonly permissions = new Map<
     number,
@@ -359,8 +369,64 @@ export class ReviewService {
     this.permissions.get(id)?.decide(allow);
   }
 
-  viewPermissionTimeout(id: number): void {
-    if (this.deps.store.viewPermissionTimeout(id)) this.deps.onChange();
+  viewPermissionTimeout(id: number): boolean {
+    const pending = this.pendingTimeoutNotices.get(-id);
+    if (pending) {
+      pending.viewed = true;
+      this.deps.onChange();
+      return true;
+    }
+    if (id < 0) return false;
+    if (this.deps.store.viewPermissionTimeout(id)) {
+      this.expiredPermissionRequests.delete(id);
+      this.deps.onChange();
+    }
+    return true;
+  }
+
+  private recordPermissionTimeout(request: ToolPermission, reviewer?: string, nativeThreadId?: string): void {
+    const { store, onChange } = this.deps;
+    const { id, key, conversationId } = request;
+    const message: ConversationMessage = {
+      id: -id,
+      prKey: key,
+      role: "system",
+      body: "Permission escalation failed (timeout)",
+      createdAt: new Date().toISOString(),
+      reviewer: nativeThreadId ? `Codex · Subagent · ${nativeThreadId.slice(-6)}` : reviewer,
+      nativeThreadId,
+    };
+    const save = (): void => {
+      const pending = this.pendingTimeoutNotices.get(id);
+      const viewed = pending?.viewed ?? false;
+      try {
+        if (nativeThreadId) {
+          message.reviewer =
+            store
+              .listMessages(key)
+              .findLast((entry) => entry.nativeThreadId === nativeThreadId && entry.reviewer)?.reviewer ??
+            message.reviewer;
+        }
+        const saved = store.addMessage(key, message.role, message.body, {
+          reviewer: message.reviewer,
+          nativeThreadId,
+          unseenPermissionTimeout: !viewed,
+        });
+        this.pendingTimeoutNotices.delete(id);
+        if (!viewed) this.expiredPermissionRequests.set(saved.id, id);
+      } catch (error: unknown) {
+        if (!pending) log.error("agent", "could not record permission timeout; retrying", error);
+        this.pendingTimeoutNotices.set(id, {
+          message,
+          conversationId,
+          viewed,
+          retry: setTimeout(save, 1_000).unref(),
+        });
+        if (pending) return;
+      }
+      onChange(key);
+    };
+    save();
   }
 
   private async authorize(
@@ -379,7 +445,18 @@ export class ReviewService {
     if (this.autoApprove && !requireApproval) return;
     const id = ++this.nextPermission;
     const timeoutMs = this.config.permissionPanelTimeout * 1000;
-    const deadline = timeoutMs ? Date.now() + timeoutMs : Infinity;
+    const deadline = timeoutMs ? performance.now() + timeoutMs : Infinity;
+    const request: ToolPermission = {
+      id,
+      key,
+      conversationId:
+        reviewer || nativeThreadId ? reviewerConversationId(reviewer ?? "", nativeThreadId) : "",
+      needsAttention: true,
+      tool,
+      detail,
+      readPaths,
+      scope: readPaths ? "turn" : undefined,
+    };
     const allowed = await new Promise<boolean>((resolve, reject) => {
       const cancel = (): void => finish(false);
       const finish = (allow: boolean, timedOut = false): void => {
@@ -388,21 +465,7 @@ export class ReviewService {
         signal.removeEventListener("abort", cancel);
         if (timedOut) {
           reject(new PermissionTimeoutError());
-          try {
-            const name = nativeThreadId
-              ? (this.messages(key).findLast(
-                  (message) => message.nativeThreadId === nativeThreadId && message.reviewer,
-                )?.reviewer ?? `Codex · Subagent · ${nativeThreadId.slice(-6)}`)
-              : reviewer;
-            this.deps.store.addMessage(key, "system", "Permission escalation failed (timeout)", {
-              reviewer: name,
-              nativeThreadId,
-              unseenPermissionTimeout: true,
-            });
-          } catch (error: unknown) {
-            log.error("agent", "could not record permission timeout", error);
-          }
-          this.deps.onChange(key);
+          this.recordPermissionTimeout(request, reviewer, nativeThreadId);
         } else {
           resolve(allow);
           this.deps.onChange();
@@ -410,18 +473,8 @@ export class ReviewService {
       };
       const timer = timeoutMs ? setTimeout(() => finish(false, true), timeoutMs) : undefined;
       this.permissions.set(id, {
-        request: {
-          id,
-          key,
-          conversationId:
-            reviewer || nativeThreadId ? reviewerConversationId(reviewer ?? "", nativeThreadId) : "",
-          needsAttention: true,
-          tool,
-          detail,
-          readPaths,
-          scope: readPaths ? "turn" : undefined,
-        },
-        decide: (allow) => finish(allow, Date.now() >= deadline),
+        request,
+        decide: (allow) => finish(allow, performance.now() >= deadline),
       });
       signal.addEventListener("abort", cancel, { once: true });
       this.deps.onChange();
@@ -496,7 +549,20 @@ export class ReviewService {
     }
     return {
       permissions: Array.from(this.permissions.values(), ({ request }) => request),
-      unseenPermissionTimeouts: this.deps.store.unseenPermissionTimeouts(),
+      unseenPermissionTimeouts: [
+        ...this.deps.store.unseenPermissionTimeouts().map((notice) => ({
+          ...notice,
+          requestId: this.expiredPermissionRequests.get(notice.id),
+        })),
+        ...Array.from(this.pendingTimeoutNotices.values())
+          .filter(({ viewed }) => !viewed)
+          .map(({ message, conversationId }) => ({
+            id: message.id,
+            key: message.prKey,
+            conversationId,
+            requestId: -message.id,
+          })),
+      ],
       autoApprove: this.autoApprove,
       chats: this.deps.store.listChats(),
       prs: this.deps.store
@@ -966,7 +1032,12 @@ export class ReviewService {
    * @returns Messages oldest first.
    */
   messages(key: string): ConversationMessage[] {
-    return this.deps.store.listMessages(key);
+    return [
+      ...this.deps.store.listMessages(key),
+      ...Array.from(this.pendingTimeoutNotices.values(), ({ message }) => message).filter(
+        (message) => message.prKey === key,
+      ),
+    ];
   }
 
   messageDetails(key: string, id: number): MessageDetails | null {
@@ -1382,6 +1453,8 @@ export class ReviewService {
     for (const timer of this.codexArchiveRetries.values()) clearTimeout(timer);
     this.codexArchiveRetries.clear();
     this.chatTitles.abort();
+    for (const { retry } of this.pendingTimeoutNotices.values()) clearTimeout(retry);
+    this.pendingTimeoutNotices.clear();
     this.stopPolling();
     for (const wave of this.waves.values()) wave.parent.abort();
     for (const tracking of this.trackingLifetimes.values()) tracking.abort();

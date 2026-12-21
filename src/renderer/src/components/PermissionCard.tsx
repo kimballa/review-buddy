@@ -30,7 +30,7 @@ export function PermissionCard({
 
   const decide = (allow: boolean): void => void window.reviewBuddy.decideTool(request.id, allow);
   return (
-    <section className="permission" aria-labelledby={heading} ref={ref} tabIndex={-1}>
+    <section className="permission" data-permission-id={id} aria-labelledby={heading} ref={ref} tabIndex={-1}>
       <h2 id={heading} ref={headingRef}>
         Allow {request.tool}?
       </h2>

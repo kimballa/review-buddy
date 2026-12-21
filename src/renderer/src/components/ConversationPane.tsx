@@ -433,11 +433,34 @@ export function ConversationPane({
       (message.reviewer ? reviewerConversationId(message.reviewer, message.nativeThreadId) : "") ===
       reviewerId,
   );
-  const revealTimeout =
-    !showIssues &&
-    approvalChat?.timedOut &&
-    timedOutIds.has(approvalChat.id) &&
-    messages?.some(({ id }) => id === approvalChat.id);
+  const [focusedPermission, setFocusedPermission] = useState<number>();
+  useEffect(() => {
+    const permissionId = (event: Event): string | undefined =>
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-permission-id]")?.dataset.permissionId
+        : undefined;
+    const trackFocus = (event: FocusEvent): void => {
+      const id = permissionId(event);
+      setFocusedPermission(id === undefined ? undefined : Number(id));
+    };
+    const clearOnOutsideClick = (event: PointerEvent): void => {
+      if (permissionId(event) === undefined) setFocusedPermission(undefined);
+    };
+    document.addEventListener("focusin", trackFocus);
+    document.addEventListener("pointerdown", clearOnOutsideClick, true);
+    return () => {
+      document.removeEventListener("focusin", trackFocus);
+      document.removeEventListener("pointerdown", clearOnOutsideClick, true);
+    };
+  }, []);
+  const focusedTimeout =
+    focusedPermission === undefined
+      ? undefined
+      : permissionTimeouts.find(({ requestId }) => requestId === focusedPermission);
+  const requestedTimeoutId =
+    approvalChat?.timedOut && timedOutIds.has(approvalChat.id) ? approvalChat.id : undefined;
+  const timeoutTargetId = requestedTimeoutId ?? focusedTimeout?.id;
+  const revealTimeout = !showIssues && messages?.some(({ id }) => id === timeoutTargetId);
   const revealReviewUpdate =
     !showIssues && !reviewerId && messages?.some(({ id }) => id === requestedUpdateId);
   const entries: Array<{ message: ConversationMessage; reasoning?: string[] }> = [];
@@ -539,12 +562,17 @@ export function ConversationPane({
   useLayoutEffect(() => {
     const notice = timeoutRef.current;
     const thread = threadRef.current;
-    if (!revealTimeout || !notice || !thread || revealedApprovalRef.current === approvalChat) return;
+    if (!revealTimeout || !notice || !thread) return;
+    if (requestedTimeoutId !== undefined) {
+      if (revealedApprovalRef.current === approvalChat) return;
+      revealedApprovalRef.current = approvalChat;
+    } else if (document.activeElement !== document.body) {
+      return;
+    }
     followThread.current = false;
     thread.scrollTop += notice.getBoundingClientRect().top - thread.getBoundingClientRect().top;
     notice.focus({ preventScroll: true });
-    revealedApprovalRef.current = approvalChat;
-  }, [approvalChat, revealTimeout, revealedApprovalRef]);
+  }, [approvalChat, requestedTimeoutId, revealTimeout, revealedApprovalRef, timeoutTargetId]);
 
   useLayoutEffect(() => {
     const thread = threadRef.current;
@@ -915,7 +943,7 @@ export function ConversationPane({
             )}
             {entries.map(({ message, reasoning }) => {
               const entering: boolean = message.id > appendedAfter && !settled.has(message.id);
-              const timeoutTarget = revealTimeout && message.id === approvalChat?.id;
+              const timeoutTarget = revealTimeout && message.id === timeoutTargetId;
               return (
                 <div
                   key={message.id}
@@ -927,7 +955,7 @@ export function ConversationPane({
                         : undefined
                   }
                   role={message.role === "agent" ? "article" : undefined}
-                  tabIndex={message.role === "agent" || timeoutTarget ? -1 : undefined}
+                  tabIndex={message.role === "agent" || message.role === "system" ? -1 : undefined}
                   className={`msg-slot${entering ? " enter" : ""}`}
                   onAnimationEnd={(event) => {
                     if (event.target === event.currentTarget) {
