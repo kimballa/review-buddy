@@ -63,6 +63,8 @@ async function run() {
   const decisions = [];
   const viewedUpdates = [];
   let declineNextReviewView = false;
+  let declineLiveReviewView = false;
+  let declinedLiveReviewView = false;
   let delayedReply;
   let requestedDelayedReply = false;
   let reducedMotion = true;
@@ -113,6 +115,10 @@ async function run() {
     if (declineNextReviewView) {
       assert.equal(replyFocused, true, "initial reveal should focus the reply before acknowledgement");
       declineNextReviewView = false;
+      return false;
+    }
+    if (declineLiveReviewView) {
+      declinedLiveReviewView = true;
       return false;
     }
     viewedUpdates.push({ key, id, replyFocused });
@@ -418,12 +424,22 @@ async function run() {
 
   reducedMotion = true;
   await render(scrollThread, false);
+  const scrollBeforeArrival = await render(() => document.querySelector(".thread").scrollTop);
   appendReviewUpdate(23);
   await waitFor(
     () => render(() => document.querySelector(".thread").textContent.includes("New recommendation 23")),
     "the next reply should load while scrolled up",
   );
   await waitFor(() => render(reviewUpdated), "a reply below the viewport should show the border");
+  const offscreenReply = await render(() => {
+    const thread = document.querySelector(".thread");
+    const reply = [...thread.querySelectorAll(".msg.agent")].at(-1);
+    return {
+      scrollTop: thread.scrollTop,
+      belowViewport: reply.getBoundingClientRect().top >= thread.getBoundingClientRect().bottom,
+    };
+  });
+  assert.deepEqual(offscreenReply, { scrollTop: scrollBeforeArrival, belowViewport: true });
   assert.equal(
     viewedUpdates.some(({ id }) => id === 23),
     false,
@@ -506,6 +522,24 @@ async function run() {
     "collapsing the reasoning should acknowledge the reply without scrolling",
   );
   assert.equal(await render(() => document.querySelector(".thread").scrollTop), 0);
+
+  await render((selector) => document.querySelector(selector).focus(), composer);
+  await render(scrollThread, true);
+  declineLiveReviewView = true;
+  appendReviewUpdate(30, otherPr, otherMessages);
+  await waitFor(() => declinedLiveReviewView, "the visible live reply should attempt acknowledgement");
+  await waitFor(() => render(reviewUpdated), "declining the live acknowledgement should restore the border");
+  assert.equal(await render((selector) => document.activeElement?.matches(selector), composer), true);
+  declineLiveReviewView = false;
+  await waitFor(
+    () => viewedUpdates.some(({ id }) => id === 30),
+    "the visible live reply should retry acknowledgement without reactivating the PR",
+  );
+  await waitFor(
+    async () => !(await render(reviewUpdated)),
+    "the successful live retry should clear the border",
+  );
+  assert.equal(await render((selector) => document.activeElement?.matches(selector), composer), true);
 }
 
 async function waitFor(check, description) {
