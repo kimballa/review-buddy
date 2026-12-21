@@ -2481,6 +2481,18 @@ dialog.dialog::backdrop {
   max-height: 25vh;
   overflow: auto;
 }
+.queue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.queue-actions .btn {
+  flex: 1 0 auto;
+  padding-inline: 6px;
+  font-size: 12px;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
 .chat-entry {
   display: flex;
   align-items: center;
