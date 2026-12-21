@@ -17,7 +17,7 @@ import {
   USER_STOPPED_TURN,
 } from "./agent";
 import type { AgentConversation, AgentReply, AgentToolCall, NativeReviewerEvent } from "./agent";
-import { requestedReads } from "./codexPermissions";
+import { areEnabledSkillReads, requestedReads } from "./codexPermissions";
 
 type RecordValue = Record<string, unknown>;
 type Reject = (reason: Error) => void;
@@ -256,14 +256,17 @@ export class CodexAppServer {
     if (remaining.size) throw new Error(error);
   }
 
-  async listSkills(refresh: boolean): Promise<Map<string, string | null>> {
+  private async skillEntries(refresh: boolean): Promise<RecordValue[]> {
     await this.ready;
     const response = fields(await this.request("skills/list", { cwds: [this.cwd], forceReload: refresh }));
     const entries = Array.isArray(response.data) ? fields(response.data[0]).skills : undefined;
     if (!Array.isArray(entries)) throw new Error("Codex did not return a skill catalog.");
+    return entries.map(fields);
+  }
+
+  async listSkills(refresh: boolean): Promise<Map<string, string | null>> {
     const result = new Map<string, string | null>();
-    for (const item of entries) {
-      const { name, path, enabled } = fields(item);
+    for (const { name, path, enabled } of await this.skillEntries(refresh)) {
       if (typeof name !== "string" || result.get(name)) continue;
       result.set(name, enabled === true && typeof path === "string" && isAbsolute(path) ? path : null);
     }
@@ -783,9 +786,19 @@ export class CodexAppServer {
           ? controller.signal
           : AbortSignal.any([controller.signal, turn.lifecycle.signal]);
       const reason = typeof params.reason === "string" ? params.reason.trim() : "";
-      this.reportTool(route, threadId, "Requested filesystem read access.");
       try {
-        await route.onReadApproval(signal, paths, reason, route.child ? threadId : undefined);
+        const skillRead = areEnabledSkillReads(paths, async () =>
+          (await this.skillEntries(true)).flatMap(({ enabled, path }) =>
+            enabled === true && typeof path === "string" && isAbsolute(path) ? [path] : [],
+          ),
+        );
+        const allowed = skillRead && (await skillRead.catch(() => false));
+        signal.throwIfAborted();
+        if (allowed) this.reportTool(route, threadId, "Allowed read access to installed skills.");
+        else {
+          this.reportTool(route, threadId, "Requested filesystem read access.");
+          await route.onReadApproval(signal, paths, reason, route.child ? threadId : undefined);
+        }
         signal.throwIfAborted();
         granted = { fileSystem };
       } catch {

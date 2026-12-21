@@ -14,7 +14,7 @@ import { expect, it, vi } from "vitest";
 import { CodexAgent } from "../src/main/agents/codexAgent";
 import type { AgentConversation, AgentToolCall, NativeReviewerEvent } from "../src/main/agents/agent";
 import { ReviewStopTimeoutError, ReviewThreadBusyError, USER_STOPPED_TURN } from "../src/main/agents/agent";
-import { reviewPermissions } from "../src/main/agents/codexPermissions";
+import { areEnabledSkillReads } from "../src/main/agents/codexPermissions";
 import { parseConfig } from "../src/main/config";
 import { Store } from "../src/main/store";
 import { MAX_TOOL_PAYLOAD_BYTES } from "../src/main/toolPayload";
@@ -686,26 +686,36 @@ it.each(["missing", "archived", "active"] as const)(
   },
 );
 
-it("keeps a redirected plugin cache outside the automatic read grants", async () => {
+it("keeps disabled skills, unrelated cache files, and symlink targets outside automatic read grants", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "rb-redirected-plugin-cache-")));
   try {
     const home = join(root, "codex-home");
-    const skills = join(home, "skills");
+    const skill = join(home, "skills", "enabled");
+    const disabled = join(home, "skills", "disabled");
     const outside = join(root, "outside");
-    const runtime = join(root, "runtime");
-    mkdirSync(runtime);
-    mkdirSync(skills, { recursive: true });
-    mkdirSync(join(outside, "cache"), { recursive: true });
-    symlinkSync(outside, join(home, "plugins"), "junction");
+    const cache = join(home, "plugins", "cache");
+    const entry = join(skill, "SKILL.md");
+    const personal = join(root, ".agents", "skills", "personal");
+    const personalEntry = join(personal, "SKILL.md");
+    const catalog = async (): Promise<string[]> => [entry, personalEntry];
     vi.stubEnv("CODEX_HOME", home);
-
-    const { config } = await reviewPermissions(parseConfig("").agent, runtime, process.execPath, undefined);
-    for (const profile of ["reviewbuddy", "reviewbuddy-write", "reviewbuddy-network"]) {
-      const filesystem = ["permissions", profile, "filesystem"];
-      expect(config).toHaveProperty([...filesystem, skills], "read");
-      expect(config).not.toHaveProperty([...filesystem, join(outside, "cache")]);
-      expect(config).not.toHaveProperty([...filesystem, join(home, "plugins", "cache")]);
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("USERPROFILE", root);
+    for (const dir of [skill, personal, disabled, cache, join(outside, "cache")]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "SKILL.md"), "");
     }
+    symlinkSync(outside, join(skill, "linked"), "junction");
+    expect(await areEnabledSkillReads([entry], catalog)).toBe(true);
+    expect(await areEnabledSkillReads([personalEntry], catalog)).toBe(true);
+    expect(await areEnabledSkillReads([join(disabled, "SKILL.md")], catalog)).toBe(false);
+    expect(await areEnabledSkillReads([join(cache, "SKILL.md")], catalog)).toBe(false);
+    expect(await areEnabledSkillReads([join(skill, "linked", "cache", "SKILL.md")], catalog)).toBe(false);
+
+    rmSync(join(home, "plugins"), { recursive: true });
+    symlinkSync(outside, join(home, "plugins"), "junction");
+    const redirected = join(cache, "SKILL.md");
+    expect(await areEnabledSkillReads([redirected], async () => [redirected])).toBe(false);
   } finally {
     vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
@@ -716,14 +726,17 @@ it("limits mixed native grants to user-approved reads on the same thread", async
   const cwd = mkdtempSync(join(tmpdir(), "rb-read-approval-"));
   const checkout = join(cwd, "checkout");
   const codexHome = join(cwd, "codex-home");
+  const pluginSkill = join(codexHome, "plugins", "cache", "market", "review", "1", "skills", "audit");
   mkdirSync(checkout);
-  mkdirSync(join(codexHome, "skills"), { recursive: true });
-  mkdirSync(join(codexHome, "plugins", "cache"), { recursive: true });
+  mkdirSync(codexHome);
   writeFileSync(
     join(cwd, "app-server"),
     `
     const assert = require("node:assert/strict");
     const { realpathSync } = require("node:fs");
+    const { join } = require("node:path");
+    const skillDirectory = join(realpathSync(process.env.CODEX_HOME), "plugins", "cache", "market", "review", "1", "skills", "audit");
+    const skillReference = join(skillDirectory, "references", "policy.md");
     let previousReviewer = "user";
     let previousProfile = "reviewbuddy";
     const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
@@ -737,12 +750,6 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         assert.deepEqual(params.runtimeWorkspaceRoots, [realpathSync("checkout")]);
         assert.equal(params.approvalsReviewer, "user");
         assert.equal(params.approvalPolicy.granular.sandbox_approval, false);
-        const codexHome = realpathSync(process.env.CODEX_HOME);
-        for (const { filesystem } of Object.values(params.config.permissions)) {
-          assert.equal(filesystem[realpathSync(codexHome + "/skills")], "read");
-          assert.equal(filesystem[realpathSync(codexHome + "/plugins/cache")], "read");
-          assert.equal(filesystem[codexHome], undefined);
-        }
         assert.equal(params.config.permissions.reviewbuddy.network.enabled, false);
         assert.equal(params.config.permissions["reviewbuddy-write"].network.enabled, false);
         assert.equal(params.config.permissions["reviewbuddy-network"].network.enabled, true);
@@ -754,6 +761,10 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         approvalsReviewer: previousReviewer,
       }});
       if (method === "config/read") send({id, result: {config: {}}});
+      if (method === "skills/list") {
+        assert.equal(params.forceReload, true);
+        send({id, result: {data: [{skills: [{name: "audit", path: join(skillDirectory, "SKILL.md"), enabled: true}]}]}});
+      }
       if (method === "model/list") send({id, result: {data: [
         {model: "cli-default", isDefault: true, defaultReasoningEffort: "medium"},
       ]}});
@@ -783,6 +794,13 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         assert.equal(params.approvalPolicy.granular.request_permissions, true);
         assert.equal(params.approvalPolicy.granular.sandbox_approval, false);
         send({id, result: {turn: {id: "current"}}});
+        if (params.input[0].text.startsWith("Review manually again")) {
+          send({id: "skill", method: "item/permissions/requestApproval", params: {
+            threadId: "main", turnId: "current",
+            permissions: {fileSystem: {read: [skillReference], write: [skillDirectory]}, network: {enabled: true}},
+          }});
+          return;
+        }
         const search = {
           id: "search", type: "commandExecution", command: "rg -n needle",
           commandActions: [{type: "search", query: "needle"}],
@@ -813,6 +831,10 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         assert.deepEqual(result, {scope: "turn", permissions: {fileSystem: {read: ["/external/notes.md"], write: null, entries: [
           {access: "read", path: {type: "path", path: "/external/notes-\u202E.md"}},
         ]}}});
+        event("turn/completed", {threadId: "main", turn: {id: "current", status: "completed"}});
+      }
+      if (id === "skill") {
+        assert.deepEqual(result, {scope: "turn", permissions: {fileSystem: {read: [skillReference], write: null}}});
         event("turn/completed", {threadId: "main", turn: {id: "current", status: "completed"}});
       }
     });
@@ -888,8 +910,14 @@ it("limits mixed native grants to user-approved reads on the same thread", async
       },
       "Full access",
     );
+    mkdirSync(join(pluginSkill, "references"), { recursive: true });
+    writeFileSync(join(pluginSkill, "SKILL.md"), "");
+    writeFileSync(join(pluginSkill, "references", "policy.md"), "");
     await agent.runTurn({ ...conversation, threadId }, "Review manually again");
-    expect(approvals).toHaveLength(3);
+    expect(approvals).toHaveLength(2);
+    expect(mainTools.map(([description]) => description)).toContain(
+      "Allowed read access to installed skills.",
+    );
   } finally {
     vi.unstubAllEnvs();
     agent.close();
