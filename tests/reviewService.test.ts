@@ -3281,6 +3281,128 @@ describe("chat review controls", () => {
   });
 });
 
+it("uses elapsed time for permission decisions when the system clock changes", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = service.newChat();
+  const approved = vi.fn();
+  agent.runTurn = async ({ onReadApproval, threadId }) => {
+    await onReadApproval!(new AbortController().signal, ["/external/notes"], "Review context");
+    approved();
+    return { threadId, text: "Continued after approval" };
+  };
+  try {
+    service.sendMessage(key, "Read the notes");
+    await vi.waitFor(() => expect(service.snapshot().permissions).toHaveLength(1));
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 300_000);
+    try {
+      service.decideTool(service.snapshot().permissions[0].id, true);
+    } finally {
+      now.mockRestore();
+    }
+    await service.turns.whenIdle(key);
+    expect(approved).toHaveBeenCalledOnce();
+    expect(service.snapshot().unseenPermissionTimeouts).toEqual([]);
+  } finally {
+    service.close();
+    store.close();
+  }
+});
+
+it("denies unanswered tools and saves unread notices on retry and shutdown", async () => {
+  const path = join(dir, "timeouts.sqlite");
+  const store = await Store.open(path);
+  new ConfigFile(join(dir, "config.toml")).update((config) => ({ ...config, permissionPanelTimeout: 2 }));
+  const service = makeService(store);
+  const key = "o/r#7";
+  await service.addPr("7");
+  await service.turns.whenIdle(key);
+
+  const addMessage = store.addMessage.bind(store);
+  let failNoticeWrite = true;
+  vi.spyOn(store, "addMessage").mockImplementation((...args) => {
+    if (failNoticeWrite && args[2] === "Permission escalation failed (timeout)") {
+      failNoticeWrite = false;
+      throw new Error("Simulated database write failure");
+    }
+    return addMessage(...args);
+  });
+  let denial: string | undefined;
+  agent.runTurn = async ({ threadId, tools }) => {
+    const decision = tools!.call("CreateIssue", { body: "Pending finding" }).catch((error: Error) => {
+      denial = error.message;
+    });
+    await decision;
+    return { threadId, text: "Continued after the denial" };
+  };
+  vi.useFakeTimers();
+  try {
+    service.sendMessage(key, "File a finding");
+    await vi.waitFor(() => expect(service.snapshot().permissions).toHaveLength(1));
+    const [panel] = service.snapshot().permissions;
+    service.viewToolPermission(panel.id);
+    // Viewing the panel does not acknowledge the outcome.
+    await vi.advanceTimersByTimeAsync(1800);
+    expect(service.snapshot().permissions).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(200);
+    service.decideTool(panel.id, true);
+    await service.turns.whenIdle(key);
+    expect(denial).toMatch(/denied.*timeout.*Do not retry/);
+    expect(service.snapshot().permissions).toEqual([]);
+    expect(service.issues(key)).toEqual([]);
+    expect(service.snapshot().unseenPermissionTimeouts).toMatchObject([{ id: -panel.id, key }]);
+    expect(service.messages(key)).toContainEqual(
+      expect.objectContaining({
+        id: -panel.id,
+        permissionTimeoutRequestId: panel.id,
+        role: "system",
+        body: "Permission escalation failed (timeout)",
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    const notice = service
+      .messages(key)
+      .find(({ role, body }) => role === "system" && body.includes("timeout"));
+    expect(notice?.id).toBeGreaterThan(0);
+    expect(notice?.permissionTimeoutRequestId).toBe(panel.id);
+    expect(service.snapshot().unseenPermissionTimeouts).toMatchObject([{ id: notice!.id, key }]);
+
+    failNoticeWrite = true;
+    service.sendMessage(key, "File another finding");
+    await vi.waitFor(() => expect(service.snapshot().permissions).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(2_000);
+    await service.turns.whenIdle(key);
+    expect(service.snapshot().unseenPermissionTimeouts[1].id).toBeLessThan(0);
+    service.close();
+    store.close();
+
+    const reopened = await Store.open(path);
+    try {
+      const restarted = makeService(reopened);
+      const unread = restarted.snapshot().unseenPermissionTimeouts;
+      expect(unread).toEqual([
+        { id: notice!.id, key, conversationId: "" },
+        { id: expect.any(Number), key, conversationId: "" },
+      ]);
+      expect(unread[1].id).toBeGreaterThan(unread[0].id);
+      for (const { id } of unread) restarted.viewPermissionTimeout(id);
+      expect(restarted.snapshot().unseenPermissionTimeouts).toEqual([]);
+      expect(restarted.messages(key)).toContainEqual(
+        expect.objectContaining({
+          id: notice!.id,
+          role: "system",
+          body: "Permission escalation failed (timeout)",
+        }),
+      );
+      restarted.close();
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps simultaneous native requests scoped to their chats with Auto on", async () => {
   const store = await Store.open(":memory:");
   const service = makeService(store);

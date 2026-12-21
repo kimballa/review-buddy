@@ -3,6 +3,14 @@
 import type { ConversationMessage, ToolCallDetails } from "../../shared/types";
 import type { AgentTurnSettings } from "../config";
 
+export class PermissionTimeoutError extends Error {
+  constructor() {
+    super(
+      "ReviewBuddy denied the permission request because no user response arrived before the timeout. Do not retry.",
+    );
+  }
+}
+
 export const USER_STOPPED_TURN = new Error("Stopped by user.");
 
 export type ChatDelivery = "pending" | "dispatching" | "accepted";

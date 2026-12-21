@@ -36,6 +36,7 @@ export const IPC = {
   saveIssue: "rb:saveIssue",
   setAutoApprove: "rb:setAutoApprove",
   viewToolPermission: "rb:viewToolPermission",
+  viewPermissionTimeout: "rb:viewPermissionTimeout",
   viewReviewUpdate: "rb:viewReviewUpdate",
   decideTool: "rb:decideTool",
   getMessages: "rb:getMessages",
@@ -96,6 +97,7 @@ export interface ReviewBuddyApi {
   ): Promise<SaveResult>;
   setAutoApprove(enabled: boolean): Promise<SaveResult>;
   viewToolPermission(id: number): Promise<boolean>;
+  viewPermissionTimeout(id: number): Promise<boolean>;
   viewReviewUpdate(key: string, messageId: number): Promise<boolean>;
   decideTool(id: number, allow: boolean): Promise<void>;
   getMessages(key: string): Promise<ConversationMessage[]>;

@@ -20,6 +20,7 @@ restart ReviewBuddy. Saving preferences in the app regenerates the TOML comments
 | `[window] width`, `height` | unset | Normal window size in pixels (minimum 900 x 600), saved when you resize |
 | `[window] x`, `y` | unset | Normal window screen position in pixels, saved when you move the window |
 | `[window] maximized` | `false` | Whether the window was last left maximized |
+| `[agent] permission_panel_timeout` | `120` | Seconds before an unanswered permission panel expires and the request is denied. Set to `0` to wait indefinitely. |
 | `[agent] kind` | `"codex"` | `codex` or `fake` |
 | `[agent] max_patch_preview_bytes` | `120000` | Maximum UTF-8 bytes of patch text in a prompt |
 | `[agent] max_patch_preview_lines` | `3000` | Maximum lines of patch text in a prompt |

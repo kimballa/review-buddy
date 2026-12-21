@@ -60,6 +60,15 @@ describe("resolveAppPaths", () => {
 });
 
 describe("config TOML", () => {
+  it("defaults to a two-minute permission timeout and round-trips overrides", () => {
+    expect(parseConfig("").permissionPanelTimeout).toBe(120);
+    for (const seconds of [0, 30]) {
+      const config = parseConfig(`[agent]\npermission_panel_timeout = ${seconds}`);
+      expect(parseConfig(renderConfig(config)).permissionPanelTimeout).toBe(seconds);
+    }
+    expect(parseConfig("[agent]\npermission_panel_timeout = -1").permissionPanelTimeout).toBe(120);
+  });
+
   it("caps file intervals at one day and rejects oversized edits and saved proposals", () => {
     const config = defaultConfig();
     expect(parseConfig("poll_interval_seconds = 2592000").pollIntervalSeconds).toBe(86400);

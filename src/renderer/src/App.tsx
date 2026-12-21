@@ -11,6 +11,7 @@ import type {
   CommentLocation,
   ConversationMessage,
   PrState,
+  PermissionTimeoutNotice,
   SaveResult,
   SectionId,
   ThemePreference,
@@ -251,21 +252,30 @@ export function App(): ReactElement {
   // Undefined until the selected PR's conversation has loaded.
   const messages: ConversationMessage[] | undefined =
     conversation.key === effectiveKey ? conversation.messages : undefined;
+  const conversationKeys = new Set([...snapshot.prs, ...snapshot.chats].map(({ key }) => key));
+  const permissionTimeouts = snapshot.unseenPermissionTimeouts.filter(({ key }) => conversationKeys.has(key));
+  const timeoutPrs = new Set(permissionTimeouts.map(({ key }) => key));
   const proposalCount = snapshot.proposals.length;
   const proposalBadge = proposalCount > 0 ? <span className="badge-count">{proposalCount}</span> : null;
   const agentName: string = "ReviewBuddy";
   const listWidth: number = clampListWidth(pendingListWidth ?? snapshot.config.listWidth, windowWidth);
 
-  function selectPr(key: string, fromApprovalsMenu = false): void {
+  function selectPr(key: string, fromApprovalsMenu = false, selectedTimeout?: PermissionTimeoutNotice): void {
     const requests = approvalPrs.get(key);
-    const request =
-      requests?.find(({ needsAttention }) => needsAttention) ??
-      (fromApprovalsMenu ? requests?.[0] : undefined);
+    const request = selectedTimeout
+      ? undefined
+      : (requests?.find(({ needsAttention }) => needsAttention) ??
+        (fromApprovalsMenu ? requests?.[0] : undefined));
+    const timeout =
+      selectedTimeout ??
+      (!request && !fromApprovalsMenu ? permissionTimeouts.find((notice) => notice.key === key) : undefined);
     setApprovalChat(
-      request && { key, id: request.id, conversationId: request.conversationId, fromApprovalsMenu },
+      request
+        ? { key, id: request.id, conversationId: request.conversationId, fromApprovalsMenu }
+        : timeout && { ...timeout, timedOut: true, fromApprovalsMenu },
     );
     const messageId =
-      !request && !fromApprovalsMenu
+      !request && !timeout && !fromApprovalsMenu
         ? visible.find((pr) => pr.key === key)?.reviewUpdateMessageId
         : undefined;
     setReviewUpdate(messageId === undefined ? undefined : { key, messageId });
@@ -387,10 +397,11 @@ export function App(): ReactElement {
           show done
         </label>
         <span className="spacer" />
-        {approvalPrs.size > 0 && (
+        {(approvalPrs.size > 0 || permissionTimeouts.length > 0) && (
           <>
             <button type="button" className="btn approval-menu-button" popoverTarget="approvals">
-              Approvals <span className="badge-count">{snapshot.permissions.length}</span>
+              Approvals{" "}
+              <span className="badge-count">{snapshot.permissions.length + permissionTimeouts.length}</span>
             </button>
             <div id="approvals" className="popup" popover="auto">
               {[...approvalPrs].map(([key, requests]) => (
@@ -403,6 +414,18 @@ export function App(): ReactElement {
                   }}
                 >
                   {key} · {requests.length} pending
+                </button>
+              ))}
+              {permissionTimeouts.map((notice) => (
+                <button
+                  key={notice.id}
+                  type="button"
+                  onClick={(event) => {
+                    event.currentTarget.parentElement?.hidePopover();
+                    selectPr(notice.key, true, notice);
+                  }}
+                >
+                  {notice.key} · Permission escalation timed out
                 </button>
               ))}
             </div>
@@ -495,6 +518,7 @@ export function App(): ReactElement {
           selectedKey={effectiveKey}
           activity={snapshot.activity}
           needsApproval={unseenApprovalPrs}
+          unseenPermissionTimeouts={timeoutPrs}
           showDone={showDone}
           onAddPr={openAddPr}
           onSelect={selectPr}
@@ -526,6 +550,7 @@ export function App(): ReactElement {
             messages={messages}
             activity={snapshot.activity[selected.key]}
             permissions={snapshot.permissions.filter(({ key }) => key === selected.key)}
+            permissionTimeouts={permissionTimeouts.filter(({ key }) => key === selected.key)}
             agentName={agentName}
             reducedMotion={reducedMotion}
             draft={drafts[selected.key] ?? ""}

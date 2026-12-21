@@ -310,6 +310,11 @@ function registerIpc(service: ReviewService): void {
     service.viewToolPermission(id);
     return true;
   });
+  ipcMain.handle(IPC.viewPermissionTimeout, (event, id: unknown) => {
+    if (!requestWindow(event)?.isFocused() || typeof id !== "number" || !Number.isSafeInteger(id) || id === 0)
+      return false;
+    return service.viewPermissionTimeout(id);
+  });
   ipcMain.handle(IPC.viewReviewUpdate, (event, key: unknown, id: unknown) => {
     if (
       !requestWindow(event)?.isFocused() ||

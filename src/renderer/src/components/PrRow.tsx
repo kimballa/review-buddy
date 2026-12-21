@@ -19,6 +19,7 @@ export interface PrRowProps {
   /** Agent activity for this PR, if any. */
   activity: AgentActivity | undefined;
   needsApproval: boolean;
+  unseenPermissionTimeout: boolean;
   /** Whether this row is being dragged. */
   dragging: boolean;
   /** Selects the row. */
@@ -49,8 +50,9 @@ export function PrRow(props: PrRowProps): ReactElement {
   const label = `${pr.repo.split("/")[1]}#${pr.number}`;
   const classes: string[] = ["row"];
   if (props.selected) classes.push("selected");
-  const reviewUpdated = !props.needsApproval && pr.reviewUpdateMessageId !== undefined;
-  if (props.needsApproval) classes.push("needs-approval");
+  const needsAttention = props.needsApproval || props.unseenPermissionTimeout;
+  const reviewUpdated = !needsAttention && pr.reviewUpdateMessageId !== undefined;
+  if (needsAttention) classes.push("needs-approval");
   if (reviewUpdated) classes.push("review-updated");
   if (props.dragging) classes.push("dragging");
   const agentLabel: string | undefined = activity?.running
@@ -111,7 +113,7 @@ export function PrRow(props: PrRowProps): ReactElement {
         <span>@{pr.author}</span>
       </span>
       <span className="row-meta">
-        {props.needsApproval && <span className="chip needs-attention">Needs attention</span>}
+        {needsAttention && <span className="chip needs-attention">Needs attention</span>}
         {pr.threadsTotal > 0 && (
           <Tooltip content={`${pr.threadsUnresolved} of ${pr.threadsTotal} of your threads unresolved`}>
             <span className={`chip${pr.threadsUnresolved > 0 ? " threads-open" : ""}`}>
@@ -125,6 +127,12 @@ export function PrRow(props: PrRowProps): ReactElement {
       </span>
     </div>
   );
-  const status = props.needsApproval ? " · Agent approval needed" : reviewUpdated ? " · Review updated" : "";
+  const status = props.needsApproval
+    ? " · Agent approval needed"
+    : props.unseenPermissionTimeout
+      ? " · Permission escalation timed out"
+      : reviewUpdated
+        ? " · Review updated"
+        : "";
   return <Tooltip content={`${label}: ${pr.title}${status}`}>{row}</Tooltip>;
 }

@@ -40,6 +40,7 @@ import type {
 } from "../shared/types";
 import type { AgentConversation, AgentReply, NativeReviewerEvent, ReviewAgent } from "./agents/agent";
 import {
+  PermissionTimeoutError,
   ReviewStopTimeoutError,
   ReviewThreadBusyError,
   ReviewThreadResumeError,
@@ -309,6 +310,16 @@ export class ReviewService {
   }
 
   private nextPermission = 0;
+  private readonly expiredPermissionRequests = new Map<number, { requestId: number; recovered: boolean }>();
+  private readonly pendingTimeoutNotices = new Map<
+    number,
+    {
+      message: ConversationMessage;
+      conversationId: string;
+      viewed: boolean;
+      retry: ReturnType<typeof setTimeout>;
+    }
+  >();
   private readonly trackingLifetimes = new Map<string, AbortController>();
   private readonly permissions = new Map<
     number,
@@ -362,37 +373,118 @@ export class ReviewService {
     this.permissions.get(id)?.decide(allow);
   }
 
+  viewPermissionTimeout(id: number): boolean {
+    const pending = this.pendingTimeoutNotices.get(-id);
+    if (pending) {
+      pending.viewed = true;
+      this.deps.onChange();
+      return true;
+    }
+    const storedId =
+      id > 0 ? id : [...this.expiredPermissionRequests].find(([, { requestId }]) => requestId === -id)?.[0];
+    if (storedId === undefined) return false;
+    if (this.deps.store.viewPermissionTimeout(storedId)) this.deps.onChange();
+    return true;
+  }
+
+  private recordPermissionTimeout(request: ToolPermission, reviewer?: string, nativeThreadId?: string): void {
+    const { onChange } = this.deps;
+    const { id, key, conversationId } = request;
+    const message: ConversationMessage = {
+      id: -id,
+      permissionTimeoutRequestId: id,
+      prKey: key,
+      role: "system",
+      body: "Permission escalation failed (timeout)",
+      createdAt: new Date().toISOString(),
+      reviewer: nativeThreadId ? `Codex · Subagent · ${nativeThreadId.slice(-6)}` : reviewer,
+      nativeThreadId,
+    };
+    const save = (): void => {
+      const pending = this.pendingTimeoutNotices.get(id);
+      const viewed = pending?.viewed ?? false;
+      try {
+        this.savePermissionTimeout(message, viewed, pending !== undefined);
+        this.pendingTimeoutNotices.delete(id);
+      } catch (error: unknown) {
+        if (!pending) log.error("agent", "could not record permission timeout; retrying", error);
+        this.pendingTimeoutNotices.set(id, {
+          message,
+          conversationId,
+          viewed,
+          retry: setTimeout(save, 1_000).unref(),
+        });
+        if (pending) return;
+      }
+      onChange(key);
+    };
+    save();
+  }
+
+  private savePermissionTimeout(message: ConversationMessage, viewed: boolean, recovered: boolean): void {
+    const { store } = this.deps;
+    const { prKey, nativeThreadId } = message;
+    if (nativeThreadId) {
+      message.reviewer =
+        store
+          .listMessages(prKey)
+          .findLast((entry) => entry.nativeThreadId === nativeThreadId && entry.reviewer)?.reviewer ??
+        message.reviewer;
+    }
+    const saved = store.addMessage(prKey, message.role, message.body, {
+      reviewer: message.reviewer,
+      nativeThreadId,
+      unseenPermissionTimeout: !viewed,
+    });
+    this.expiredPermissionRequests.set(saved.id, { requestId: -message.id, recovered });
+  }
+
   private async authorize(
     signal: AbortSignal,
     key: string,
-    conversationId: string,
     tool: string,
     detail: string,
     requireApproval = false,
-    readPaths?: string[],
+    {
+      reviewer,
+      nativeThreadId,
+      readPaths,
+    }: { reviewer?: string; nativeThreadId?: string; readPaths?: string[] } = {},
   ): Promise<void> {
     signal.throwIfAborted();
     if (this.autoApprove && !requireApproval) return;
     const id = ++this.nextPermission;
-    const allowed = await new Promise<boolean>((resolve) => {
-      const cancel = () => this.decideTool(id, false);
-      this.permissions.set(id, {
-        request: {
-          id,
-          key,
-          conversationId,
-          needsAttention: true,
-          tool,
-          detail,
-          readPaths,
-          scope: readPaths ? "turn" : undefined,
-        },
-        decide: (allow) => {
-          signal.removeEventListener("abort", cancel);
-          this.permissions.delete(id);
+    const timeoutMs = this.config.permissionPanelTimeout * 1000;
+    const deadline = timeoutMs ? performance.now() + timeoutMs : Infinity;
+    const request: ToolPermission = {
+      id,
+      key,
+      conversationId:
+        reviewer || nativeThreadId ? reviewerConversationId(reviewer ?? "", nativeThreadId) : "",
+      needsAttention: true,
+      tool,
+      detail,
+      readPaths,
+      scope: readPaths ? "turn" : undefined,
+    };
+    const allowed = await new Promise<boolean>((resolve, reject) => {
+      const cancel = (): void => finish(false);
+      const finish = (allow: boolean, timedOut = false): void => {
+        if (!this.permissions.delete(id)) return;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        if (timedOut) {
+          reject(new PermissionTimeoutError());
+          this.recordPermissionTimeout(request, reviewer, nativeThreadId);
+        } else {
           resolve(allow);
           this.deps.onChange();
-        },
+        }
+      };
+      const timer = timeoutMs ? setTimeout(() => finish(false, true), timeoutMs) : undefined;
+      this.permissions.set(id, {
+        request,
+        decide: (allow) => finish(allow, performance.now() >= deadline),
       });
       signal.addEventListener("abort", cancel, { once: true });
       this.deps.onChange();
@@ -467,6 +559,20 @@ export class ReviewService {
     }
     return {
       permissions: Array.from(this.permissions.values(), ({ request }) => request),
+      unseenPermissionTimeouts: [
+        ...this.deps.store.unseenPermissionTimeouts().map((notice) => ({
+          ...notice,
+          requestId: this.expiredPermissionRequests.get(notice.id)?.requestId,
+        })),
+        ...Array.from(this.pendingTimeoutNotices.values())
+          .filter(({ viewed }) => !viewed)
+          .map(({ message, conversationId }) => ({
+            id: message.id,
+            key: message.prKey,
+            conversationId,
+            requestId: -message.id,
+          })),
+      ],
       autoApprove: this.autoApprove,
       chats: this.deps.store.listChats(),
       prs: this.deps.store
@@ -937,7 +1043,21 @@ export class ReviewService {
    * @returns Messages oldest first.
    */
   messages(key: string): ConversationMessage[] {
-    return this.deps.store.listMessages(key);
+    return [
+      ...this.deps.store.listMessages(key).map((message) => {
+        const timeout = this.expiredPermissionRequests.get(message.id);
+        return timeout
+          ? {
+              ...message,
+              permissionTimeoutRequestId: timeout.requestId,
+              ...(timeout.recovered && { recoveredPermissionTimeout: true as const }),
+            }
+          : message;
+      }),
+      ...Array.from(this.pendingTimeoutNotices.values(), ({ message }) => message).filter(
+        (message) => message.prKey === key,
+      ),
+    ];
   }
 
   messageDetails(key: string, id: number): MessageDetails | null {
@@ -1353,6 +1473,15 @@ export class ReviewService {
     for (const timer of this.codexArchiveRetries.values()) clearTimeout(timer);
     this.codexArchiveRetries.clear();
     this.chatTitles.abort();
+    for (const { message, viewed, retry } of this.pendingTimeoutNotices.values()) {
+      clearTimeout(retry);
+      try {
+        this.savePermissionTimeout(message, viewed, true);
+      } catch (error: unknown) {
+        log.error("agent", "could not save permission timeout before closing", error);
+      }
+    }
+    this.pendingTimeoutNotices.clear();
     this.stopPolling();
     for (const wave of this.waves.values()) wave.parent.abort();
     for (const tracking of this.trackingLifetimes.values()) tracking.abort();
@@ -2238,7 +2367,6 @@ export class ReviewService {
       await this.authorize(
         signal,
         key,
-        "",
         "StartReviewer",
         detail,
         wave.names.size > this.config.reviewerSoftLimit,
@@ -2319,7 +2447,6 @@ export class ReviewService {
           await this.authorize(
             signal,
             key,
-            "",
             "SetupMcp",
             `Register ReviewBuddy in ${client} for your user account? Sessions can read issues and agent reports for all tracked PRs. Adding a PR uses ReviewBuddy's GitHub credentials and starts a review with the configured agent. This may replace an existing reviewbuddy entry.`,
             true,
@@ -2390,7 +2517,6 @@ export class ReviewService {
         await this.authorize(
           signal,
           key,
-          reviewer ? reviewerConversationId(reviewer) : "",
           tool,
           JSON.stringify(
             changesUserContent
@@ -2400,6 +2526,7 @@ export class ReviewService {
             2,
           ),
           !!reviewer || changesUserContent,
+          { reviewer },
         );
         signal.throwIfAborted();
         const save = (): Issue =>
@@ -2509,11 +2636,10 @@ export class ReviewService {
             this.authorize(
               AbortSignal.any([nativeThreadId ? trackingSignal : signal, requestSignal]),
               key,
-              nativeThreadId || reviewer ? reviewerConversationId(reviewer ?? "", nativeThreadId) : "",
               "filesystem read access",
               reason,
               true,
-              paths,
+              { reviewer, nativeThreadId, readPaths: paths },
             ),
           onTool: (description, call) => {
             if (

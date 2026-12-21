@@ -24,6 +24,7 @@ export interface PrListProps {
   /** Agent activity keyed by PR. */
   activity: Record<string, AgentActivity>;
   needsApproval: ReadonlySet<string>;
+  unseenPermissionTimeouts: ReadonlySet<string>;
   /** Whether to show the Done and Archived Conversations sections. */
   showDone: boolean;
   onAddPr: () => void;
@@ -90,7 +91,7 @@ function ChatRow({ chat, list }: { chat: Chat; list: PrListProps }): ReactElemen
         aria-pressed={list.selectedKey === chat.key}
         onClick={() => list.onSelect(chat.key)}
       >
-        {list.needsApproval.has(chat.key) ? "● " : ""}
+        {list.needsApproval.has(chat.key) || list.unseenPermissionTimeouts.has(chat.key) ? "● " : ""}
         {chat.title}
       </button>
       {!chat.done && (
@@ -207,6 +208,7 @@ export function PrList(props: PrListProps): ReactElement {
                       selected={pr.key === props.selectedKey}
                       activity={props.activity[pr.key]}
                       needsApproval={props.needsApproval.has(pr.key)}
+                      unseenPermissionTimeout={props.unseenPermissionTimeouts.has(pr.key)}
                       dragging={pr.key === dragKey}
                       onSelect={() => props.onSelect(pr.key)}
                       onDragStart={(event) => {

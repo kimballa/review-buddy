@@ -13,6 +13,7 @@ import type {
   ConversationMessage,
   MessageDetails,
   ToolPermission,
+  PermissionTimeoutNotice,
   Chat,
   TrackedPr,
 } from "../../../shared/types";
@@ -30,6 +31,7 @@ import { Markdown } from "./Markdown";
 import { PromptText } from "./PromptText";
 import { useSkillPicker } from "../useSkillPicker";
 import { useSkillNames } from "../useSkillNames";
+import { useAcknowledgeWhenVisible } from "../useAcknowledgeWhenVisible";
 import { PrLink } from "./PrLink";
 import { TagChips } from "./TagChips";
 import { Tooltip } from "./Tooltip";
@@ -46,7 +48,9 @@ const MIN_VISIBLE_REPLY_HEIGHT = 16;
 /** Composer hint for the platform's newline chord. */
 const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "Ctrl+↵";
 
-export type ApprovalChat = Pick<ToolPermission, "id" | "conversationId">;
+export type ApprovalChat = Pick<PermissionTimeoutNotice, "id" | "conversationId" | "requestId"> & {
+  timedOut?: true;
+};
 
 /** Props for the conversation pane. */
 export interface ConversationPaneProps {
@@ -62,6 +66,7 @@ export interface ConversationPaneProps {
   /** Agent activity for the PR, if any. */
   activity: AgentActivity | undefined;
   permissions: ToolPermission[];
+  permissionTimeouts: PermissionTimeoutNotice[];
   approvalChat?: ApprovalChat;
   revealedApprovalRef: RefObject<ApprovalChat | undefined>;
   reviewUpdate?: { messageId: number };
@@ -78,8 +83,18 @@ export interface ConversationPaneProps {
   onPostComment: (body: string, location?: CommentLocation) => void;
 }
 
-function ApprovalDot(): ReactElement {
-  return <i className="approval-dot" role="img" aria-label="Approval needed" />;
+function ApprovalDot({ label = "Approval needed" }: { label?: string }): ReactElement {
+  return <i className="approval-dot" role="img" aria-label={label} />;
+}
+
+function PermissionTimeoutMessage({ message }: { message: ConversationMessage }): ReactElement {
+  const text = useRef<HTMLSpanElement>(null);
+  useAcknowledgeWhenVisible(text, message.id, window.reviewBuddy.viewPermissionTimeout);
+  return (
+    <div className="msg system">
+      <span ref={text}>⚠ {message.body}</span>
+    </div>
+  );
 }
 
 function timeOf(iso: string): string {
@@ -359,6 +374,7 @@ export function ConversationPane({
   messages: allMessages,
   activity,
   permissions,
+  permissionTimeouts,
   approvalChat,
   revealedApprovalRef,
   reviewUpdate,
@@ -401,10 +417,16 @@ export function ConversationPane({
     if (nativeThreadId && role === "activity") nativeStatuses.set(id, body);
   }
   const needsApproval = new Set(permissions.map(({ conversationId }) => conversationId));
-  const visibleTabs = [...new Set([...tabs, ...needsApproval])].filter((id) => reviewers.has(id));
+  const timedOutIds = new Set(permissionTimeouts.map(({ id }) => id));
+  const timedOutChats = new Set(permissionTimeouts.map(({ conversationId }) => conversationId));
+  const visibleTabs = [...new Set([...tabs, ...needsApproval, ...timedOutChats])].filter((id) =>
+    reviewers.has(id),
+  );
   const reviewerId = reviewers.has(choice) ? choice : "";
   const chatPermissions = permissions.filter(({ conversationId }) => conversationId === reviewerId);
-  const revealApproval = !showIssues && chatPermissions.some(({ id }) => id === approvalChat?.id);
+  const revealApproval =
+    !showIssues && !approvalChat?.timedOut && chatPermissions.some(({ id }) => id === approvalChat?.id);
+  const timeoutRef = useRef<HTMLDivElement>(null);
   const approvalRef = useRef<HTMLElement>(null);
   const reviewUpdateRef = useRef<HTMLDivElement>(null);
   const reviewer = reviewers.get(reviewerId) ?? "";
@@ -413,6 +435,38 @@ export function ConversationPane({
       (message.reviewer ? reviewerConversationId(message.reviewer, message.nativeThreadId) : "") ===
       reviewerId,
   );
+  const [focusedPermission, setFocusedPermission] = useState<number>();
+  useEffect(() => {
+    const permissionId = (event: Event): string | undefined =>
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-permission-id]")?.dataset.permissionId
+        : undefined;
+    const trackFocus = (event: FocusEvent): void => {
+      const id = permissionId(event);
+      setFocusedPermission(id === undefined ? undefined : Number(id));
+    };
+    const clearOnOutsideClick = (event: PointerEvent): void => {
+      if (permissionId(event) === undefined) setFocusedPermission(undefined);
+    };
+    document.addEventListener("focusin", trackFocus);
+    document.addEventListener("pointerdown", clearOnOutsideClick, true);
+    return () => {
+      document.removeEventListener("focusin", trackFocus);
+      document.removeEventListener("pointerdown", clearOnOutsideClick, true);
+    };
+  }, []);
+  const focusedTimeout =
+    focusedPermission === undefined
+      ? undefined
+      : permissionTimeouts.find(({ requestId }) => requestId === focusedPermission);
+  const requestedTimeoutId = approvalChat?.timedOut
+    ? permissionTimeouts.find(
+        ({ id, requestId }) =>
+          id === approvalChat.id || (requestId !== undefined && requestId === approvalChat.requestId),
+      )?.id
+    : undefined;
+  const timeoutTargetId = requestedTimeoutId ?? focusedTimeout?.id;
+  const revealTimeout = !showIssues && messages?.some(({ id }) => id === timeoutTargetId);
   const revealReviewUpdate =
     !showIssues && !reviewerId && messages?.some(({ id }) => id === requestedUpdateId);
   const entries: Array<{ message: ConversationMessage; reasoning?: string[] }> = [];
@@ -443,7 +497,7 @@ export function ConversationPane({
   const viewedThread = useRef("");
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const picker = useSkillPicker(composerRef, skills, setDraft);
-  const lastId: number = messages?.at(-1)?.id ?? 0;
+  const lastId = messages?.findLast(({ id }) => id > 0)?.id ?? 0;
   const followDetails = useCallback((): void => {
     const thread = threadRef.current;
     if (thread && followThread.current) thread.scrollTop = thread.scrollHeight;
@@ -454,8 +508,12 @@ export function ConversationPane({
   // the loaded messages never render once as "new".
   const [baseline, setBaseline] = useState<{ key: string; initialLastId: number; lastId: number }>();
   // Give the jump its final layout even if some of these messages just arrived.
-  if (allMessages && (baseline?.key !== pr.key || (revealReviewUpdate && baseline.lastId < lastId))) {
-    const newestId = allMessages.at(-1)?.id ?? 0;
+  if (
+    allMessages &&
+    (baseline?.key !== pr.key || ((revealReviewUpdate || revealTimeout) && baseline.lastId < lastId))
+  ) {
+    // Pending timeout notices use negative IDs until they can be saved.
+    const newestId = allMessages.findLast(({ id }) => id > 0)?.id ?? 0;
     setBaseline({
       key: pr.key,
       initialLastId: baseline?.key === pr.key ? baseline.initialLastId : newestId,
@@ -507,6 +565,21 @@ export function ConversationPane({
     frame = requestAnimationFrame(follow);
     return () => cancelAnimationFrame(frame);
   }, [lastId, pr.key, reviewerId, animatingAppend, running, showIssues]);
+
+  useLayoutEffect(() => {
+    const notice = timeoutRef.current;
+    const thread = threadRef.current;
+    if (!revealTimeout || !notice || !thread) return;
+    if (requestedTimeoutId !== undefined) {
+      if (revealedApprovalRef.current === approvalChat) return;
+      revealedApprovalRef.current = approvalChat;
+    } else if (document.activeElement !== document.body) {
+      return;
+    }
+    followThread.current = false;
+    thread.scrollTop += notice.getBoundingClientRect().top - thread.getBoundingClientRect().top;
+    notice.focus({ preventScroll: true });
+  }, [approvalChat, requestedTimeoutId, revealTimeout, revealedApprovalRef, timeoutTargetId]);
 
   useLayoutEffect(() => {
     const thread = threadRef.current;
@@ -807,7 +880,12 @@ export function ConversationPane({
       </header>
       <nav className="review-tabs" aria-label="Review tabs">
         <button aria-pressed={!reviewerId && !showIssues} onClick={() => select("")}>
-          Agent{needsApproval.has("") && <ApprovalDot />}
+          Agent
+          {needsApproval.has("") ? (
+            <ApprovalDot />
+          ) : (
+            timedOutChats.has("") && <ApprovalDot label="Permission escalation timed out" />
+          )}
         </button>
         {attached && (
           <button aria-pressed={showIssues} onClick={() => select("issues")}>
@@ -818,9 +896,13 @@ export function ConversationPane({
           <span key={id}>
             <button aria-pressed={reviewerId === id} onClick={() => select(id)}>
               {reviewers.get(id)}
-              {needsApproval.has(id) && <ApprovalDot />}
+              {needsApproval.has(id) ? (
+                <ApprovalDot />
+              ) : (
+                timedOutChats.has(id) && <ApprovalDot label="Permission escalation timed out" />
+              )}
             </button>
-            {tabs.includes(id) && !needsApproval.has(id) && (
+            {tabs.includes(id) && !needsApproval.has(id) && !timedOutChats.has(id) && (
               <button
                 aria-label={"Close " + reviewers.get(id)}
                 onClick={() => {
@@ -867,13 +949,25 @@ export function ConversationPane({
               </div>
             )}
             {entries.map(({ message, reasoning }) => {
-              const entering: boolean = message.id > appendedAfter && !settled.has(message.id);
+              const entering =
+                !message.recoveredPermissionTimeout && message.id > appendedAfter && !settled.has(message.id);
+              const timeoutTarget = revealTimeout && message.id === timeoutTargetId;
               return (
                 <div
-                  key={message.id}
-                  ref={message.id === reviewUpdateMessageId ? reviewUpdateRef : undefined}
+                  key={
+                    message.permissionTimeoutRequestId === undefined
+                      ? message.id
+                      : `permission-timeout:${message.permissionTimeoutRequestId}`
+                  }
+                  ref={
+                    timeoutTarget
+                      ? timeoutRef
+                      : message.id === reviewUpdateMessageId
+                        ? reviewUpdateRef
+                        : undefined
+                  }
                   role={message.role === "agent" ? "article" : undefined}
-                  tabIndex={message.role === "agent" ? -1 : undefined}
+                  tabIndex={message.role === "agent" || message.role === "system" ? -1 : undefined}
                   className={`msg-slot${entering ? " enter" : ""}`}
                   onAnimationEnd={(event) => {
                     if (event.target === event.currentTarget) {
@@ -892,6 +986,8 @@ export function ConversationPane({
                           {reasoning.join("\n\n")}
                         </ReactMarkdown>
                       </details>
+                    ) : timedOutIds.has(message.id) ? (
+                      <PermissionTimeoutMessage message={message} />
                     ) : (
                       <MessageView
                         message={message}

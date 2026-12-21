@@ -13,7 +13,12 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { CodexAgent } from "../src/main/agents/codexAgent";
 import type { AgentConversation, AgentToolCall, NativeReviewerEvent } from "../src/main/agents/agent";
-import { ReviewStopTimeoutError, ReviewThreadBusyError, USER_STOPPED_TURN } from "../src/main/agents/agent";
+import {
+  PermissionTimeoutError,
+  ReviewStopTimeoutError,
+  ReviewThreadBusyError,
+  USER_STOPPED_TURN,
+} from "../src/main/agents/agent";
 import { areEnabledSkillReads } from "../src/main/agents/codexPermissions";
 import { parseConfig } from "../src/main/config";
 import { Store } from "../src/main/store";
@@ -817,6 +822,8 @@ it("limits mixed native grants to user-approved reads on the same thread", async
     const skillDirectory = join(realpathSync(process.env.CODEX_HOME), "plugins", "cache", "market", "review", "1", "skills", "audit");
     const skillReference = join(skillDirectory, "references", "policy.md");
     let previousReviewer = "user";
+    let timeoutExplained = false;
+    let steerRequests = 0;
     let previousProfile = "reviewbuddy";
     const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
     const event = (method, params) => send({method, params});
@@ -896,7 +903,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
           id: "read-file", type: "mcpToolCall", tool: "ReadFile",
           arguments: {path: "notes.md"}, result: {content: [{type: "text", text: "needle"}]},
         }});
-        send({id: "read", method: "item/permissions/requestApproval", params: {
+        send({id: online ? "timeout" : "read", method: "item/permissions/requestApproval", params: {
           threadId: "specialist", turnId: "child", reason: "Read the notes", permissions: {
             network: {enabled: true},
             fileSystem: {read: ["/external/notes.md", "relative"], write: ["/external"], entries: [
@@ -913,6 +920,30 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         ]}}});
         event("turn/completed", {threadId: "main", turn: {id: "current", status: "completed"}});
       }
+      if (method === "turn/steer") {
+        assert.equal(params.threadId, "specialist");
+        assert.equal(params.expectedTurnId, "child");
+        assert.match(params.input[0].text, /ReviewBuddy denied.*timeout/);
+        // Leave the second explanation unanswered to exercise the client's fallback.
+        if (++steerRequests === 2) return;
+        setTimeout(() => {
+          timeoutExplained = true;
+          send({id, result: {turnId: "child"}});
+        }, 30);
+      }
+      if (id === "timeout") {
+        assert.equal(timeoutExplained, true);
+        assert.deepEqual(result, {scope: "turn", permissions: {}});
+        send({id: "timeout-without-steer", method: "item/permissions/requestApproval", params: {
+          threadId: "specialist", turnId: "child", permissions: {fileSystem: {read: ["/external/other.md"]}},
+        }});
+      }
+      if (id === "timeout-without-steer") {
+        assert.equal(steerRequests, 2);
+        assert.deepEqual(result, {scope: "turn", permissions: {}});
+        event("turn/completed", {threadId: "specialist", turn: {id: "child", status: "completed"}});
+        event("turn/completed", {threadId: "main", turn: {id: "current", status: "completed"}});
+      }
       if (id === "skill") {
         assert.deepEqual(result, {scope: "turn", permissions: {fileSystem: {read: [skillReference], write: null}}});
         event("turn/completed", {threadId: "main", turn: {id: "current", status: "completed"}});
@@ -924,6 +955,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
   const mainTools: Parameters<NonNullable<AgentConversation["onTool"]>>[] = [];
   const childTools: NativeReviewerEvent[] = [];
   const approvals: unknown[] = [];
+  let expire = false;
   try {
     vi.stubEnv("CODEX_HOME", codexHome);
     const conversation: AgentConversation = {
@@ -937,6 +969,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
       },
       onReadApproval: async (_, paths, reason, threadId) => {
         approvals.push({ paths, reason, threadId });
+        if (expire) throw new PermissionTimeoutError();
       },
     };
     const { threadId } = await agent.runTurn(conversation, "Review");
@@ -968,6 +1001,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         threadId: "specialist",
       },
     ]);
+    expire = true;
     await agent.runTurn(
       {
         ...conversation,
@@ -981,7 +1015,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
       },
       "Network enabled",
     );
-    expect(approvals).toHaveLength(2);
+    expect(approvals).toHaveLength(3);
     await agent.runTurn(
       {
         ...conversation,
@@ -994,7 +1028,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
     writeFileSync(join(pluginSkill, "SKILL.md"), "");
     writeFileSync(join(pluginSkill, "references", "policy.md"), "");
     await agent.runTurn({ ...conversation, threadId }, "Review manually again");
-    expect(approvals).toHaveLength(2);
+    expect(approvals).toHaveLength(3);
     expect(mainTools.map(([description]) => description)).toContain(
       "Allowed read access to installed skills.",
     );

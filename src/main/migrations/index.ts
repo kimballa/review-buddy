@@ -12,6 +12,7 @@ import { initial } from "./initial";
 import { issues } from "./issues";
 import { messageReview } from "./messageReview";
 import { patchFiles } from "./patchFiles";
+import { permissionTimeouts } from "./permissionTimeouts";
 import { reviewUpdate } from "./reviewUpdate";
 import { reviewerDetails } from "./reviewerDetails";
 import { reviewerRequestProgress } from "./reviewerRequestProgress";
@@ -49,7 +50,15 @@ const migrations = [
   codexArchiveUncertainty,
   firstLookPending,
   patchFiles,
+  permissionTimeouts,
 ];
+
+function appliedMigrationNames(db: DatabaseSync): string[] {
+  return db
+    .prepare("SELECT name FROM schema_migrations ORDER BY rowid")
+    .all()
+    .map((row) => String(row.name));
+}
 
 /** Hold the SQLite write lock from reading the ledger through committing all pending changes. */
 export async function migrate(db: DatabaseSync): Promise<void> {
@@ -59,10 +68,7 @@ export async function migrate(db: DatabaseSync): Promise<void> {
     logger: undefined,
     storage: {
       async executed() {
-        const names = db
-          .prepare("SELECT name FROM schema_migrations ORDER BY rowid")
-          .all()
-          .map((row) => String(row.name));
+        const names = appliedMigrationNames(db);
         if (names.some((name, index) => migrations[index]?.name !== name)) {
           throw new Error(
             "This database has a migration history this version of ReviewBuddy does not support.",
@@ -81,6 +87,18 @@ export async function migrate(db: DatabaseSync): Promise<void> {
   db.exec("BEGIN IMMEDIATE");
   try {
     db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)");
+    const names = appliedMigrationNames(db);
+    const previousTimeoutName = "023-permission-timeouts";
+    // Builds before the base merge applied the timeout schema before the patch-files migration existed.
+    if (
+      names.length === migrations.indexOf(patchFiles) + 1 &&
+      names.at(-1) === previousTimeoutName &&
+      names.slice(0, -1).every((name, index) => migrations[index]?.name === name)
+    ) {
+      db.prepare("DELETE FROM schema_migrations WHERE name = ?").run(previousTimeoutName);
+      await runner.up({ to: patchFiles.name });
+      db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(permissionTimeouts.name);
+    }
     await runner.up();
     db.exec("COMMIT");
   } catch (error) {

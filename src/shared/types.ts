@@ -143,6 +143,9 @@ export interface ConversationMessage {
   reviewer?: string;
   hasPrompt?: boolean;
   toolCall?: "pending" | "complete" | "unavailable";
+  /** Session-local identity shared by a timeout notice before and after saving. */
+  permissionTimeoutRequestId?: number;
+  recoveredPermissionTimeout?: true;
   launch?: string;
   reviewerRequest?: ReviewerRequestStatus;
   /** Originating approval card or chat review request for a persisted outcome. */
@@ -246,6 +249,7 @@ export interface AppSnapshot {
   chats: Chat[];
   autoApprove: boolean;
   permissions: ToolPermission[];
+  unseenPermissionTimeouts: PermissionTimeoutNotice[];
   /** All tracked PRs, sorted by section then position. */
   prs: TrackedPr[];
   /** Pending config proposals. */
@@ -306,6 +310,11 @@ export interface CommentLocation {
   endLine?: number;
   headSha: string;
 }
+
+export type PermissionTimeoutNotice = Pick<ToolPermission, "id" | "key" | "conversationId"> & {
+  /** The panel that expired in this session, when available. */
+  requestId?: number;
+};
 
 export interface ToolPermission {
   id: number;
