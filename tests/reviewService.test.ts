@@ -14,6 +14,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { reviewPermissions } from "../src/main/agents/codexPermissions";
 import { createMcpServer } from "../src/main/mcp/mcpServer";
 import { startPrIntake } from "../src/main/mcp/prIntake";
+import { lockReviewService } from "../src/main/reviewServiceLock";
 import { createHash } from "node:crypto";
 import { seedPrompts } from "../src/main/skills";
 import {
@@ -245,8 +246,6 @@ it("adds a PR and starts one first look through MCP, including concurrent and re
     expect(await add(key)).toMatch(/Open ReviewBuddy/);
     const stopIntake = await startPrIntake(file, (ref) => service.trackPr(ref));
     try {
-      const stopSecondIntake = await startPrIntake(file, (ref) => service.trackPr(ref));
-      stopSecondIntake();
       expect(await add("https://github.com/o/r/stack/7")).toMatch(/Specify one PR/);
       service.turns.pause(key);
       const first = add("https://github.com/O/R/pull/7/files");
@@ -337,6 +336,20 @@ it("rolls back an incomplete add and recovers a queued first look after restart,
     restarted.close();
     reopened.close();
   }
+});
+
+it("allows a single review service per database and releases ownership on close", () => {
+  const file = join(dir, "review.sqlite");
+  const lock = lockReviewService(file);
+  expect(lock).toBeDefined();
+  try {
+    expect(lockReviewService(file)).toBeUndefined();
+  } finally {
+    lock?.close();
+  }
+  const replacement = lockReviewService(file);
+  expect(replacement).toBeDefined();
+  replacement?.close();
 });
 
 describe("ReviewService", () => {

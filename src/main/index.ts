@@ -35,6 +35,7 @@ import { startPrIntake } from "./mcp/prIntake";
 import type { AppPaths } from "./paths";
 import { addLogSecret, log } from "./log";
 import { ReviewService } from "./reviewService";
+import { lockReviewService } from "./reviewServiceLock";
 import { applyLoginShellPath } from "./shellPath";
 import { personalSkillRoots } from "./skillFiles";
 import { seedPrompts } from "./skills";
@@ -525,6 +526,18 @@ function createWindow(service: ReviewService): BrowserWindow {
 void app.whenReady().then(async () => {
   if (process.platform === "darwin" && !app.isPackaged && existsSync(DEV_ICON)) app.dock?.setIcon(DEV_ICON);
   const paths = DEMO ? demoPaths() : resolveAppPaths(process.env, homedir());
+  try {
+    const lock = lockReviewService(paths.databaseFile);
+    if (!lock) {
+      log.info("app", "ReviewBuddy is already running with this database");
+      return app.quit();
+    }
+    app.on("quit", () => lock.close());
+  } catch (error) {
+    log.error("app", "could not lock the state database for ReviewBuddy", error);
+    dialog.showErrorBox("ReviewBuddy could not start", paths.databaseFile + "\n" + String(error));
+    return app.quit();
+  }
   const service = await createService(paths);
   if (!service) return app.quit();
   registerIpc(service);
