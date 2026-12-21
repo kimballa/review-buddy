@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import { seedPrompts } from "../src/main/skills";
 import {
   realpathSync,
+  readFileSync,
   symlinkSync,
   renameSync,
   mkdirSync,
@@ -46,6 +47,9 @@ interface FakePrState {
   state: "OPEN" | "MERGED" | "CLOSED";
   head: string;
   comments?: number;
+  changedFiles?: number;
+  diffTooLarge?: boolean;
+  omittedHunks?: number;
   threads: Array<{ isResolved: boolean; author: string }>;
   checks: Array<{ __typename: "CheckRun"; name: string; status: string; conclusion: string | null }>;
 }
@@ -94,10 +98,11 @@ function graphql(args: string[]): string {
           isDraft: false,
           additions: 10,
           deletions: 2,
-          changedFiles: 3,
+          changedFiles: pr.changedFiles ?? 3,
           body: "Adds a status column so orders can track payment.",
           author: { login: "mira" },
           headRefOid: pr.head,
+          baseRefOid: "1".repeat(40),
           comments: { totalCount: pr.comments ?? 0 },
           reviewThreads: {
             nodes: pr.threads.map((thread) => ({
@@ -158,7 +163,25 @@ async function stubGh(args: string[], input?: string): Promise<string> {
   }
   if (args[0] === "api" && args[1] === "user") return "reviewer\n";
   if (args.includes(".head.sha")) return pr.head + "\n";
-  if (args[1] === "--paginate") {
+  if (args.includes(".merge_base_commit.sha")) return "1".repeat(40);
+  if (args.some((arg) => arg.startsWith("repos/o/r/contents/"))) {
+    return args.some((arg) => arg.endsWith("ref=" + pr.head)) ? "fresh text\n" : "old text\n";
+  }
+  const page = Number(args.find((arg) => arg.includes("/files?"))?.match(/&page=(\d+)$/)?.[1]);
+  if (args[1] === "--paginate" || page) {
+    if (pr.diffTooLarge) {
+      return Array.from({ length: pr.changedFiles ?? 3 }, (_, i) =>
+        JSON.stringify({
+          filename: "orders/changed-" + i + ".py",
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          patch: i < (pr.omittedHunks ?? 1) ? undefined : "@@ -1 +1 @@\n-old\n+" + pr.head,
+        }),
+      )
+        .slice(page ? (page - 1) * 100 : 0, page ? page * 100 : undefined)
+        .join("\n");
+    }
     return JSON.stringify({
       filename: "orders/service.py",
       status: "modified",
@@ -166,6 +189,9 @@ async function stubGh(args: string[], input?: string): Promise<string> {
     });
   }
   if (args[0] === "api" && args.includes("--jq")) return JSON.stringify(compareResult);
+  if (pr.diffTooLarge && (args[1] === "diff" || args.includes("Accept: application/vnd.github.diff"))) {
+    throw new Error("gh: The diff exceeded the maximum number of files (HTTP 406)");
+  }
   return patchText;
 }
 
@@ -1604,6 +1630,104 @@ describe("ReviewService", () => {
       ". small corrections implement your feedback; one thread needs a check.",
     );
   });
+
+  it.each([3, 340])("reviews a diff unavailable as one response, with %i files reported", async (count) => {
+    pr.changedFiles = count;
+    pr.diffTooLarge = true;
+    new ConfigFile(join(dir, "config.toml")).save({
+      ...defaultConfig(),
+      defaultRepo: "o/r",
+      patchPreviewLines: 4,
+      patchTempDirectory: dir,
+    });
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    const savedPatch = (index: number): string => {
+      const prompt = agent.prompts[index];
+      const path = prompt.match(/Read the rest of the patch from `([^`]+)`/)?.[1];
+      expect(path).toBeDefined();
+      expect(agent.contexts[index].patchDirectories).toEqual([expect.stringContaining(realpathSync(dir))]);
+      expect(agent.contexts[index].workingDirectory).toBeUndefined();
+      expect(prompt).not.toContain("orders/changed-" + (count - 1) + ".py");
+      return readFileSync(path!, "utf8");
+    };
+    try {
+      await service.addPr("7");
+      await service.turns.whenIdle(key);
+      expect(agent.prompts[0]).toContain("[skill:first-look]");
+      expect(calls.some((args) => args[1] === "diff")).toBe(count <= 300);
+      const first = savedPatch(0);
+      expect(first).toContain(`diff --git "a/orders/changed-${count - 1}.py"`);
+      expect(first).toContain("-old text\n+fresh text");
+      expect(first).not.toContain("no textual hunks");
+      expect(store.getPr(key)?.lastReviewedSha).toBe(pr.head);
+
+      pr.head = "bbbbbbb2";
+      await service.pollPr(key);
+      await service.turns.whenIdle(key);
+      expect(agent.prompts[1]).toContain("[skill:follow-up]");
+      expect(agent.prompts[1]).toContain("This patch covers the whole PR.");
+      expect(savedPatch(1)).toContain("+bbbbbbb2");
+      expect(store.getPr(key)?.lastReviewedSha).toBe(pr.head);
+    } finally {
+      service.close();
+      store.close();
+    }
+  });
+
+  it("keeps the full diff available when a single long line exceeds the byte limit", async () => {
+    patchText = "+é".repeat(100_000) + "\n+tail\n";
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    try {
+      await service.addPr("7");
+      await service.turns.whenIdle("o/r#7");
+      const prompt = agent.prompts[0];
+      const path = prompt.match(/Read the rest of the patch from `([^`]+)`/)?.[1];
+      expect(path).toBeDefined();
+      expect(prompt).not.toContain("+tail");
+      expect(readFileSync(path!, "utf8")).toBe(patchText);
+      expect(calls.some((args) => args.some((arg) => arg.includes("/files?")))).toBe(false);
+    } finally {
+      service.close();
+      store.close();
+    }
+  });
+
+  it.each([
+    { count: 340, budget: 1, pages: 1, reads: 0, gap: "GitHub returned 100 of 340 changed files." },
+    { count: 3, budget: 4, pages: 1, reads: 2, gap: "2 files have no textual hunks available." },
+  ])(
+    "uses at most $budget GitHub calls for patch reconstruction",
+    async ({ count, budget, pages, reads, gap }) => {
+      pr.changedFiles = count;
+      pr.diffTooLarge = true;
+      pr.omittedHunks = 3;
+      new ConfigFile(join(dir, "config.toml")).save({
+        ...defaultConfig(),
+        defaultRepo: "o/r",
+        maxPatchApiCalls: budget,
+      });
+      const store = await Store.open(":memory:");
+      const service = makeService(store);
+      try {
+        await service.addPr("7");
+        await service.turns.whenIdle("o/r#7");
+        expect(agent.prompts[0]).toContain(`limited to ${budget} GitHub API calls`);
+        expect(agent.prompts[0]).toContain(gap);
+        expect(calls.filter((args) => args.some((arg) => arg.includes("/files?")))).toHaveLength(pages);
+        expect(calls.filter((args) => args.includes(".merge_base_commit.sha"))).toHaveLength(
+          budget - pages - reads,
+        );
+        expect(calls.filter((args) => args.some((arg) => arg.includes("/contents/")))).toHaveLength(reads);
+        expect(store.getPr("o/r#7")?.lastReviewedSha).toBe(pr.head);
+      } finally {
+        service.close();
+        store.close();
+      }
+    },
+  );
 
   it("posts a confirmed comment with gh and records it, and refuses empty or failed ones", async () => {
     const store = await Store.open(":memory:");

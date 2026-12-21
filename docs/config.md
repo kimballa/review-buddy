@@ -21,6 +21,10 @@ restart ReviewBuddy. Saving preferences in the app regenerates the TOML comments
 | `[window] x`, `y` | unset | Normal window screen position in pixels, saved when you move the window |
 | `[window] maximized` | `false` | Whether the window was last left maximized |
 | `[agent] kind` | `"codex"` | `codex` or `fake` |
+| `[agent] max_patch_preview_bytes` | `120000` | Maximum UTF-8 bytes of patch text in a prompt |
+| `[agent] max_patch_preview_lines` | `3000` | Maximum lines of patch text in a prompt |
+| `[agent] max_patch_api_calls` | `100` | Maximum GitHub requests to reconstruct an unavailable patch, including file-list pages and individual file reads |
+| `[agent] patch_temp_directory` | `""` | Absolute parent directory for full patch files. Empty uses the OS temp directory |
 | `[agent] sandbox_mode` | `"read-only"` | Codex sandbox: `read-only`, `workspace-write`, or `danger-full-access` |
 | `[agent] network_access` | `false` | Enables shell networking in `workspace-write` mode. The `read-only` sandbox restricts networking and `danger-full-access` leaves it unrestricted |
 | `[agent] github_token` | `""` | If set, passed to Codex as `GH_TOKEN`; use a read-only fine-grained token |

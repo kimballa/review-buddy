@@ -2,9 +2,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import system from "./system.md?raw";
 import type { ReviewThread } from "./github";
+import { DEFAULT_PATCH_PREVIEW_BYTES, DEFAULT_PATCH_PREVIEW_LINES } from "../shared/settings";
+import { patchPreview } from "./patchFiles";
 
-/** Largest patch, in characters, inlined into a prompt. */
-export const MAX_PATCH_CHARS: number = 120_000;
 /** Largest review-threads section, in characters, inlined into a prompt. */
 export const MAX_THREADS_CHARS: number = 30_000;
 
@@ -48,6 +48,7 @@ export interface PromptContext {
   workingDirectory: string;
   /** Whether the agent has network access (and so can run `gh` itself). */
   networkAccess: boolean;
+  patchPreview?: { text: string; file?: string };
 }
 
 const stock = {
@@ -122,12 +123,19 @@ function preamble(context: PromptContext): string {
   ].join("\n\n");
 }
 
-function truncatePatch(patch: string, networkAccess: boolean): string {
-  if (patch.length <= MAX_PATCH_CHARS) return patch;
-  const advice: string = networkAccess
-    ? "use gh pr diff for the rest"
-    : "base your judgment on the portion shown and say that the patch was truncated";
-  return `${patch.slice(0, MAX_PATCH_CHARS)}\n... (patch truncated at ${MAX_PATCH_CHARS} characters; ${advice})`;
+function formatPatch(context: PromptContext, patch: string, empty = ""): string {
+  const preview =
+    context.patchPreview?.text ??
+    patchPreview(patch, DEFAULT_PATCH_PREVIEW_BYTES, DEFAULT_PATCH_PREVIEW_LINES);
+  const body = "```diff\n" + (patch ? preview : empty) + "\n```";
+  if (preview === patch) return body;
+  const file = context.patchPreview?.file;
+  const advice = file
+    ? `Read the rest of the patch from \`${file}\`. This file is readable without approval.`
+    : context.networkAccess
+      ? "For the rest, use gh pr diff."
+      : "Base your judgment on the portion shown and say that the patch was truncated.";
+  return body + "\n\nThe inline patch is a preview. " + advice;
 }
 
 /**
@@ -168,7 +176,7 @@ export function wholePrContext(context: PromptContext, details: PrDetails, patch
   return [
     context.prKey + ": " + context.title,
     ...detailSections(details),
-    "## Patch (whole PR)\n\n```diff\n" + truncatePatch(patch, context.networkAccess) + "\n```",
+    "## Patch (whole PR)\n\n" + formatPatch(context, patch),
   ].join("\n\n");
 }
 
@@ -186,7 +194,7 @@ export function firstLookPrompt(
       PR_URL: context.prUrl,
       PR_DETAILS:
         "## PR\n\n" + context.prKey + ": " + context.title + "\n\n" + detailSections(details).join("\n\n"),
-      PATCH: "## Patch\n\n```diff\n" + truncatePatch(patch, context.networkAccess) + "\n```",
+      PATCH: "## Patch\n\n" + formatPatch(context, patch),
       INSTRUCTION: instruction ?? "",
     }),
   ].join("\n\n");
@@ -216,14 +224,7 @@ export function followUpPrompt(
         context.prKey,
       ACTIVITY: "## Other activity\n\n" + activityText,
       PR_DETAILS: detailSections(input.details).join("\n\n"),
-      PATCH:
-        "## " +
-        patchHeading +
-        "\n\n" +
-        note +
-        "```diff\n" +
-        (truncatePatch(input.patch, context.networkAccess) || "(no code changes)") +
-        "\n```",
+      PATCH: "## " + patchHeading + "\n\n" + note + formatPatch(context, input.patch, "(no code changes)"),
     }),
   ].join("\n\n");
 }

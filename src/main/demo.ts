@@ -285,6 +285,7 @@ export class DemoGitHub implements GitHubClient {
       author: demo?.author ?? "octocat",
       state: demo?.state ?? "open",
       headSha: `demo${ref.number}0000000000000000000000000000000000`.slice(0, 40),
+      baseSha: "",
       headAuthor: demo?.author ?? "octocat",
       ci: rollUpCi(checks),
       previousHeadCi: null,
@@ -301,6 +302,11 @@ export class DemoGitHub implements GitHubClient {
 
   /** @inheritdoc */
   async fetchDiff(): Promise<string> {
+    return DEMO_DIFF;
+  }
+
+  /** @inheritdoc */
+  async fetchDiffFromFiles(): Promise<string> {
     return DEMO_DIFF;
   }
 

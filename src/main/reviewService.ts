@@ -55,12 +55,13 @@ import {
   reviewersFor,
 } from "./config";
 import type { AppConfig, ConfigFile } from "./config";
-import { diffAnchor, GhCommentError } from "./github";
+import { diffAnchor, GhCommentError, isDiffTooLarge, MAX_PR_DIFF_FILES } from "./github";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
 import { elapsed, errorText, log } from "./log";
 import { resolveChatSkills, findSkills, UnavailableSkillError, type SkillIndex } from "./skillFiles";
 import { wholePrContext, templateFor, expand, chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
 import type { PrDetails, PromptContext } from "./skills";
+import { PatchFiles, patchPreview } from "./patchFiles";
 import type { PendingChatReview, Store } from "./store";
 import {
   listReviewersTool,
@@ -130,6 +131,7 @@ function latestRecommendation(history: ConversationMessage[]): Recommendation | 
 }
 
 type SaveFollowUpIssue = (save: () => Issue, previous?: Issue) => Issue;
+type ReviewRevision = PrDetails & Pick<PrSnapshot, "headSha" | "baseSha" | "changedFiles">;
 
 const CODEX_ARCHIVE_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000, 60_000];
 
@@ -155,6 +157,7 @@ export class ReviewService {
   private readonly settingsDrafts = new Map<number, { revision: string; config: AppConfig }>();
   private savingSettings = false;
   private readonly queue: TurnQueue;
+  private readonly patchFiles = new PatchFiles();
   private readonly codexArchiveSyncs = new Map<string, Promise<void>>();
   private readonly codexArchiveRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private closed = false;
@@ -686,6 +689,7 @@ export class ReviewService {
     this.trackingLifetimes.get(key)?.abort();
     this.trackingLifetimes.delete(key);
     this.deps.store.stopTracking(key);
+    this.patchFiles.remove(key);
     this.catchUpRequested.delete(key);
     this.fileIndexes.delete(key);
     for (const { request, decide } of this.permissions.values()) {
@@ -1353,6 +1357,7 @@ export class ReviewService {
     for (const tracking of this.trackingLifetimes.values()) tracking.abort();
     this.trackingLifetimes.clear();
     this.deps.agent.close?.();
+    this.patchFiles.close();
   }
 
   /** Stops the periodic poll. */
@@ -1562,17 +1567,42 @@ export class ReviewService {
     return this.loginCache;
   }
 
-  private async prDetails(pr: TrackedPr): Promise<PrDetails & { headSha: string }> {
+  private async prDetails(pr: TrackedPr): Promise<ReviewRevision> {
     const snap: PrSnapshot = await this.deps.github.fetchPr(refOf(pr), await this.reviewerLogin());
-    return { body: snap.body, threads: snap.reviewerThreadDetails, headSha: snap.headSha };
+    const { body, reviewerThreadDetails: threads, headSha, baseSha, changedFiles } = snap;
+    return { body, threads, headSha, baseSha, changedFiles };
   }
 
-  private async wholePrDiff(pr: TrackedPr, headSha: string): Promise<string> {
-    const patch = await this.deps.github.fetchDiff(refOf(pr));
-    if ((await this.prDetails(pr)).headSha !== headSha) {
+  private async wholePrDiff(pr: TrackedPr, details: ReviewRevision): Promise<string> {
+    const { github } = this.deps;
+    const ref = refOf(pr);
+    const fromFiles = (): Promise<string> =>
+      github.fetchDiffFromFiles(
+        ref,
+        details,
+        this.config.maxPatchApiCalls,
+        this.waves.get(pr.key)?.parent.signal,
+      );
+    const patch =
+      details.changedFiles > MAX_PR_DIFF_FILES
+        ? await fromFiles()
+        : await github.fetchDiff(ref).catch((error: unknown) => {
+            if (!isDiffTooLarge(error)) throw error;
+            return fromFiles();
+          });
+    const current = await this.prDetails(pr);
+    if (current.headSha !== details.headSha || current.baseSha !== details.baseSha) {
       throw new Error("The PR changed while ReviewBuddy fetched the patch. Retry the review.");
     }
     return patch;
+  }
+
+  private withPatchPreview(context: PromptContext, patch: string): PromptContext {
+    this.waves.get(context.prKey)?.parent.signal.throwIfAborted();
+    const { patchPreviewBytes, patchPreviewLines, patchTempDirectory } = this.config;
+    const text = patchPreview(patch, patchPreviewBytes, patchPreviewLines);
+    const file = text === patch ? undefined : this.patchFiles.save(context.prKey, patchTempDirectory, patch);
+    return { ...context, patchPreview: { text, file } };
   }
 
   private async promptContext(pr: TrackedPr): Promise<PromptContext> {
@@ -1726,7 +1756,7 @@ export class ReviewService {
           this.queue.requestReviewers(key, request.id);
           return;
         }
-        const patch = await this.wholePrDiff(pr, details.headSha);
+        const patch = await this.wholePrDiff(pr, details);
         wave.parent.signal.throwIfAborted();
         const diff = createHash("sha256")
           .update(details.headSha + "\0" + patch)
@@ -1767,10 +1797,10 @@ export class ReviewService {
       let chatHeadSha: string | undefined;
       if (job.kind === "firstLook") {
         const details = await this.prDetails(pr);
-        const patch = await this.wholePrDiff(pr, details.headSha);
+        const patch = await this.wholePrDiff(pr, details);
         wave.head = details.headSha;
         firstLook = { details, patch };
-        prompt = firstLookPrompt(context, patch, details, template);
+        prompt = firstLookPrompt(this.withPatchPreview(context, patch), patch, details, template);
         reviewedSha = details.headSha;
         this.handOff(key, "first look", template);
       } else if (job.kind === "followUp") {
@@ -1785,22 +1815,30 @@ export class ReviewService {
         let handOffText: string = "follow-up on new activity";
         if (!from) {
           patchNote = "This patch covers the whole PR.";
-          patch = await this.wholePrDiff(pr, to);
+          patch = await this.wholePrDiff(pr, details);
           handOffText = "follow-up covering the whole PR";
         } else if (from !== to) {
           const check: IncrementCheck = await this.deps.github.checkIncrement(refOf(pr), from, to);
           if (check.linear) {
-            patch = await this.deps.github.fetchCompareDiff(refOf(pr), from, to);
-            handOffText = `follow-up for ${short(from)}..${short(to)}`;
+            try {
+              patch = await this.deps.github.fetchCompareDiff(refOf(pr), from, to);
+              handOffText = `follow-up for ${short(from)}..${short(to)}`;
+            } catch (error) {
+              if (!isDiffTooLarge(error)) throw error;
+              patch = await this.wholePrDiff(pr, details);
+              patchNote =
+                "GitHub's incremental diff exceeded its size limit. This patch covers the whole PR.";
+              handOffText = "follow-up covering the whole PR";
+            }
           } else {
             // A compare patch across a merge or rebase would show base-branch changes as PR changes.
-            patch = await this.wholePrDiff(pr, to);
+            patch = await this.wholePrDiff(pr, details);
             patchNote = `Base branch moved or history changed since the last review (${check.reason}); the patch shown is the whole PR, not an increment.`;
             handOffText = `follow-up with the whole PR (${check.reason})`;
           }
         }
         prompt = followUpPrompt(
-          context,
+          this.withPatchPreview(context, patch),
           {
             fromSha: from || "PR base",
             toSha: to,
@@ -1823,11 +1861,11 @@ export class ReviewService {
         prompt = chatPrompt(chat?.messages ?? job.messages, context, template);
         if (!threadId) {
           const details = await this.prDetails(pr);
-          const patch = await this.wholePrDiff(pr, details.headSha);
+          const patch = await this.wholePrDiff(pr, details);
           wave.snapshot = Promise.resolve({ details, patch });
           wave.head = details.headSha;
           chatHeadSha = details.headSha;
-          prompt += "\n\n" + wholePrContext(context, details, patch);
+          prompt += "\n\n" + wholePrContext(this.withPatchPreview(context, patch), details, patch);
         }
         this.handOff(key, "your message", template);
       }
@@ -1978,7 +2016,7 @@ export class ReviewService {
       const details = await this.prDetails(pr);
       wave.parent.signal.throwIfAborted();
       if (details.headSha === retry.head) {
-        const patch = await this.wholePrDiff(pr, details.headSha);
+        const patch = await this.wholePrDiff(pr, details);
         wave.parent.signal.throwIfAborted();
         if (reviewedPatchHash(patch) === retry.patchHash) {
           wave.head = details.headSha;
@@ -2069,12 +2107,19 @@ export class ReviewService {
     let reply: AgentReply | undefined;
     if (feedback.length) {
       const template = templateFor("combine-reviews", this.deps.promptsDir);
+      const patchContext = plan
+        ? wholePrContext(
+            this.withPatchPreview(plan.context, plan.snapshot.patch),
+            plan.snapshot.details,
+            plan.snapshot.patch,
+          )
+        : pending.context;
       reply = await this.runAgent(
         { prKey: key, threadId: store.getAgentThreadId(key), history: this.mainHistory(key) },
         "Recover interrupted triage for revision " +
           pending.head +
           ". Use only these reports and this patch. Check existing issues before filing findings.\n" +
-          pending.context +
+          patchContext +
           "\n" +
           expand(template, { FEEDBACK: JSON.stringify(feedback) }),
         undefined,
@@ -2143,7 +2188,7 @@ export class ReviewService {
         "The PR has changed. A follow-up is queued. Do not launch reviewers on the old revision.",
       );
     }
-    const patch = await this.wholePrDiff(pr, details.headSha);
+    const patch = await this.wholePrDiff(pr, details);
     return { details, patch };
   }
 
@@ -2178,10 +2223,14 @@ export class ReviewService {
       const context = await this.promptContext(pr);
       signal.throwIfAborted();
       wave.head = details.headSha;
+      const previewContext = this.withPatchPreview(context, patch);
       wave.requestId ??= this.deps.store.beginChatReview(
         key,
         wave.head,
-        wholePrContext(context, details, patch),
+        wholePrContext(previewContext, details, patch),
+        previewContext.patchPreview?.file
+          ? { reviewers: [], context, snapshot: { details, patch } }
+          : undefined,
       );
       started = true;
       const [result] = await this.collectReviews(
@@ -2427,6 +2476,7 @@ export class ReviewService {
           workingDirectory: pr
             ? this.config.repositories[pr.repo.toLowerCase()]?.workingDirectory
             : undefined,
+          patchDirectories: this.patchFiles.roots(key),
           onReadApproval: (requestSignal, paths, reason, nativeThreadId) =>
             this.authorize(
               AbortSignal.any([nativeThreadId ? trackingSignal : signal, requestSignal]),
@@ -2610,7 +2660,9 @@ export class ReviewService {
             history: this.mainHistory(key),
             reviewerNames: table.map((row) => row.name),
           },
-          threadId ? instructions : wholePrContext(context, details, patch) + "\n\n" + instructions,
+          threadId
+            ? instructions
+            : wholePrContext(this.withPatchPreview(context, patch), details, patch) + "\n\n" + instructions,
         );
       const selection = await select(threadId).catch((error: unknown) => {
         if (!(error instanceof ReviewThreadResumeError) || error.reason !== "missing") throw error;
@@ -2656,11 +2708,16 @@ export class ReviewService {
         });
       }
       const requestId = automatic.length
-        ? store.beginChatReview(key, details.headSha, wholePrContext(context, details, patch), {
-            reviewers: automatic,
-            context,
-            snapshot: { details, patch },
-          })
+        ? store.beginChatReview(
+            key,
+            details.headSha,
+            wholePrContext(this.withPatchPreview(context, patch), details, patch),
+            {
+              reviewers: automatic,
+              context,
+              snapshot: { details, patch },
+            },
+          )
         : undefined;
       store.setReviewerSelectionRetry(key, "");
       return requestId;
@@ -2703,6 +2760,7 @@ export class ReviewService {
       reviewHead: details.headSha,
     };
     const outcomes = new Map(request?.outcomes.map((message) => [message.reviewer, message]));
+    const previewContext = this.withPatchPreview(context, patch);
     const results = await Promise.all(
       selected.map(async ({ name, instruction, model, reasoning }) => {
         const previous = outcomes.get(name);
@@ -2732,7 +2790,7 @@ export class ReviewService {
         try {
           const reply = await this.runAgent(
             { prKey: key, threadId: "", history: [], model, reasoning, signal: turnSignal },
-            firstLookPrompt(context, patch, details, template, instruction),
+            firstLookPrompt(previewContext, patch, details, template, instruction),
             name,
             false,
             details.headSha,
@@ -2792,7 +2850,9 @@ export class ReviewService {
       const instructions = expand(combine, { FEEDBACK: JSON.stringify(feedback, null, 2) });
       reply = await this.runAgent(
         { prKey: key, threadId, history: this.mainHistory(key) },
-        threadId ? instructions : wholePrContext(context, details, patch) + "\n\n" + instructions,
+        threadId
+          ? instructions
+          : wholePrContext(this.withPatchPreview(context, patch), details, patch) + "\n\n" + instructions,
         undefined,
         false,
         details.headSha,

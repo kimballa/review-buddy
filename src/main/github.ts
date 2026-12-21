@@ -9,8 +9,22 @@ import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
 import { elapsed, log } from "./log";
 import { COMMENT_OUTCOME_UNKNOWN } from "../shared/types";
 import type { CommentLocation, PrRef, PrState } from "../shared/types";
+import { diffFileContents, hasAllHunks, patchFromFiles } from "./filePatch";
 
 const GITHUB_HOST = "github.com";
+export const MAX_PR_DIFF_FILES = 300;
+const FILES_PER_PAGE = 100;
+const MAX_LISTED_FILES = 3_000;
+const FILE_FIELDS = ".[] | {filename, previous_filename, status, patch, additions, deletions}";
+
+export function isDiffTooLarge(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /HTTP 406\b|diff (?:exceeded|is too large)|List pull requests files|ERR_CHILD_PROCESS_STDIO_MAXBUFFER/i.test(
+      error.message,
+    )
+  );
+}
 
 /** Longest PR description, in characters, kept from GitHub. */
 export const MAX_BODY_CHARS: number = 8_000;
@@ -61,6 +75,8 @@ export interface PrSnapshot {
   state: PrState;
   /** Head commit SHA. */
   headSha: string;
+  /** Tip of the PR's base branch. */
+  baseSha: string;
   /** Login (or name) of the head commit author. */
   headAuthor: string;
   /** Rolled-up CI status of the head commit. */
@@ -93,6 +109,9 @@ export interface ChangedFile {
   status: string;
   /** The file's unified-diff hunks; empty when GitHub omits them (binary or very large files). */
   patch: string;
+  previousPath?: string;
+  additions?: number;
+  deletions?: number;
 }
 
 /**
@@ -124,6 +143,13 @@ export interface GitHubClient {
    * @param ref PR reference.
    */
   fetchDiff(ref: PrRef): Promise<string>;
+  /** Assembles a review patch from per-file responses when the full diff is unavailable. */
+  fetchDiffFromFiles(
+    ref: PrRef,
+    revision: Pick<PrSnapshot, "headSha" | "baseSha" | "changedFiles">,
+    maxApiCalls: number,
+    signal?: AbortSignal,
+  ): Promise<string>;
   /**
    * Lists the PR's changed files at its current head.
    *
@@ -193,7 +219,7 @@ const PR_QUERY: string = `query($owner: String!, $name: String!, $number: Int!, 
     pullRequest(number: $number) {
       title url state isDraft additions deletions changedFiles body
       author { login }
-      headRefOid
+      headRefOid baseRefOid
       comments { totalCount }
       reviewThreads(first: 100) {
         nodes {
@@ -434,6 +460,7 @@ export function parsePrResponse(
     author: text(obj(pr.author).login),
     state,
     headSha: text(pr.headRefOid) || text(commit.oid),
+    baseSha: text(pr.baseRefOid),
     headAuthor: text(obj(commitAuthor.user).login) || text(commitAuthor.name),
     ci: rollUpCi(checkContexts(commit, workflowPullRequests)),
     previousHeadCi: repository.previous
@@ -555,19 +582,110 @@ export class GhCliClient implements GitHubClient {
     const stdout: string = await this.run([
       "api",
       "--paginate",
-      `repos/${ref.repo}/pulls/${ref.number}/files?per_page=100`,
+      `repos/${ref.repo}/pulls/${ref.number}/files?per_page=${FILES_PER_PAGE}`,
       "--jq",
-      ".[] | {filename, status, patch}",
+      FILE_FIELDS,
     ]);
     const currentHead = await this.run(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", ".head.sha"]);
     if (currentHead.trim() !== headSha) throw new Error("The PR head changed while loading the diff.");
+    return this.parseChangedFiles(stdout);
+  }
+
+  private parseChangedFiles(stdout: string): ChangedFile[] {
     return stdout
       .split("\n")
       .filter((line: string) => line.trim() !== "")
       .map((line: string): ChangedFile => {
         const file: Json = obj(JSON.parse(line));
-        return { path: text(file.filename), status: text(file.status), patch: text(file.patch) };
+        return {
+          path: text(file.filename),
+          status: text(file.status),
+          patch: text(file.patch),
+          ...(typeof file.previous_filename === "string" && { previousPath: file.previous_filename }),
+          ...(typeof file.additions === "number" && { additions: file.additions }),
+          ...(typeof file.deletions === "number" && { deletions: file.deletions }),
+        };
       });
+  }
+
+  /** @inheritdoc */
+  async fetchDiffFromFiles(
+    ref: PrRef,
+    revision: Pick<PrSnapshot, "headSha" | "baseSha" | "changedFiles">,
+    maxApiCalls: number,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const { headSha, baseSha, changedFiles } = revision;
+    let remaining = maxApiCalls;
+    const api = (endpoint: string, ...args: string[]): Promise<string> => {
+      signal?.throwIfAborted();
+      remaining--;
+      return this.run(["api", endpoint, ...args]);
+    };
+    const files: ChangedFile[] = [];
+    const endpoint = `repos/${ref.repo}/pulls/${ref.number}/files?per_page=${FILES_PER_PAGE}`;
+    for (let page = 1; remaining > 0; page++) {
+      const batch = this.parseChangedFiles(await api(`${endpoint}&page=${page}`, "--jq", FILE_FIELDS));
+      files.push(...batch);
+      if (batch.length < FILES_PER_PAGE || files.length >= Math.min(changedFiles, MAX_LISTED_FILES)) break;
+    }
+    let capped = remaining === 0 && files.length < changedFiles;
+    const incomplete = files.filter((file) => (file.additions || file.deletions) && !hasAllHunks(file));
+    if (incomplete.length && baseSha) {
+      const requestsNeeded = (file: ChangedFile): number =>
+        file.status === "added" || file.status === "removed" ? 1 : 2;
+      if (remaining < 1 + Math.min(...incomplete.map(requestsNeeded))) {
+        capped = true;
+      } else {
+        const base = (
+          await api(
+            `repos/${ref.repo}/compare/${baseSha}...${headSha}`,
+            "--jq",
+            ".merge_base_commit.sha",
+          ).catch(() => {
+            log.warn("gh", `could not resolve the merge base for ${ref.repo}#${ref.number}`);
+            return "";
+          })
+        ).trim();
+        const read = (path: string, sha: string): Promise<string> =>
+          api(
+            `repos/${ref.repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(sha)}`,
+            "-H",
+            "Accept: application/vnd.github.raw+json",
+          );
+        if (/^[a-f0-9]{40}$/.test(base)) {
+          for (let i = 0; i < incomplete.length; i += 4) {
+            signal?.throwIfAborted();
+            await Promise.all(
+              incomplete.slice(i, i + 4).map(async (file) => {
+                if (remaining < requestsNeeded(file)) {
+                  capped = true;
+                  return;
+                }
+                try {
+                  const [before, after] = await Promise.all([
+                    file.status === "added" ? "" : read(file.previousPath || file.path, base),
+                    file.status === "removed" ? "" : read(file.path, headSha),
+                  ]);
+                  const patch = diffFileContents(before, after);
+                  if (patch) {
+                    file.patch = patch;
+                    // A locally generated diff can group edits differently from GitHub's diff.
+                    delete file.additions;
+                    delete file.deletions;
+                  }
+                } catch {
+                  // Keep the per-file response when GitHub cannot supply the underlying contents.
+                }
+              }),
+            );
+          }
+        }
+      }
+    }
+    signal?.throwIfAborted();
+    const note = capped ? `# Patch reconstruction was limited to ${maxApiCalls} GitHub API calls.\n` : "";
+    return note + patchFromFiles(files, changedFiles);
   }
 
   /** @inheritdoc */

@@ -17,12 +17,20 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { REPO_PATTERN } from "../shared/prInput";
-import { isPollInterval, MAX_POLL_SECONDS, MIN_POLL_SECONDS } from "../shared/settings";
+import {
+  DEFAULT_MAX_PATCH_API_CALLS,
+  DEFAULT_PATCH_PREVIEW_BYTES,
+  DEFAULT_PATCH_PREVIEW_LINES,
+  isPatchLimit,
+  isPollInterval,
+  MAX_POLL_SECONDS,
+  MIN_POLL_SECONDS,
+} from "../shared/settings";
 import type { AgentSandboxMode, RepositorySettings, SettingsFields, SettingsView } from "../shared/settings";
 import { isCursorPreference, toThemePreference } from "../shared/theme";
 import type {
@@ -96,6 +104,10 @@ export interface AppConfig {
   showDone: boolean;
   /** Seconds between polls of each active PR; at least 15. */
   pollIntervalSeconds: number;
+  patchPreviewBytes: number;
+  patchPreviewLines: number;
+  maxPatchApiCalls: number;
+  patchTempDirectory: string;
   /** Checkout and personal paths keyed by lowercase owner/name. */
   repositories: Record<string, RepositorySettings>;
   /** Old unscoped paths kept for manual assignment when there is no valid default repo. */
@@ -151,6 +163,10 @@ export function defaultConfig(): AppConfig {
     cursor: "bar",
     showDone: true,
     pollIntervalSeconds: DEFAULT_POLL_SECONDS,
+    patchPreviewBytes: DEFAULT_PATCH_PREVIEW_BYTES,
+    patchPreviewLines: DEFAULT_PATCH_PREVIEW_LINES,
+    maxPatchApiCalls: DEFAULT_MAX_PATCH_API_CALLS,
+    patchTempDirectory: "",
     repositories: {},
     unassignedPersonalCodePaths: [],
     reviewerLogin: "",
@@ -245,6 +261,16 @@ export function parseConfig(text: string): AppConfig {
         ? Math.min(MAX_POLL_SECONDS, Math.max(MIN_POLL_SECONDS, Math.round(poll)))
         : DEFAULT_POLL_SECONDS,
     repositories,
+    patchPreviewBytes: isPatchLimit(agent.max_patch_preview_bytes)
+      ? agent.max_patch_preview_bytes
+      : defaults.patchPreviewBytes,
+    patchPreviewLines: isPatchLimit(agent.max_patch_preview_lines)
+      ? agent.max_patch_preview_lines
+      : defaults.patchPreviewLines,
+    maxPatchApiCalls: isPatchLimit(agent.max_patch_api_calls)
+      ? agent.max_patch_api_calls
+      : defaults.maxPatchApiCalls,
+    patchTempDirectory: str(agent.patch_temp_directory, "").trim(),
     unassignedPersonalCodePaths: hasDefaultScope ? [] : legacyPaths,
     reviewerLogin: str(data.reviewer_login, defaults.reviewerLogin),
     // Anything but a boolean (absent, or an empty string) follows the OS.
@@ -343,6 +369,13 @@ auto_approve = ${config.autoApprove}
 # ReviewBuddy-managed specialist launches per turn. Auto asks beyond the soft limit.
 reviewer_soft_limit = ${config.reviewerSoftLimit}
 reviewer_hard_limit = ${config.reviewerHardLimit}
+# Inline patch preview limits. The full patch is available as a local file when either limit is reached.
+max_patch_preview_bytes = ${config.patchPreviewBytes}
+max_patch_preview_lines = ${config.patchPreviewLines}
+# Maximum GitHub requests used to reconstruct an unavailable patch.
+max_patch_api_calls = ${config.maxPatchApiCalls}
+# Absolute parent directory for temporary patches. Empty uses the OS temp directory.
+patch_temp_directory = ${tomlValue(config.patchTempDirectory)}
 # Codex sandbox: "read-only" (default), "workspace-write", or "danger-full-access".
 # ReviewBuddy fetches patches itself, so the agent needs neither writes nor network by default.
 sandbox_mode = ${tomlValue(config.agent.sandboxMode)}
@@ -474,6 +507,11 @@ export function settingsView(config: AppConfig, trackedRepos: string[]): Setting
     prefersReducedMotion: config.prefersReducedMotion ?? null,
     defaultRepo: config.defaultRepo,
     pollIntervalSeconds: config.pollIntervalSeconds,
+    patchPreviewBytes: config.patchPreviewBytes,
+    patchPreviewLines: config.patchPreviewLines,
+    maxPatchApiCalls: config.maxPatchApiCalls,
+    patchTempDirectory: config.patchTempDirectory,
+    defaultPatchTempDirectory: tmpdir(),
     autoApprove: config.autoApprove,
     reviewerSoftLimit: config.reviewerSoftLimit,
     reviewerHardLimit: config.reviewerHardLimit,
@@ -502,6 +540,10 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
     "prefersReducedMotion",
     "defaultRepo",
     "pollIntervalSeconds",
+    "patchPreviewBytes",
+    "patchPreviewLines",
+    "maxPatchApiCalls",
+    "patchTempDirectory",
     "autoApprove",
     "reviewerSoftLimit",
     "reviewerHardLimit",
@@ -525,6 +567,14 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
     return field.trim();
   }
   const defaultRepo = editedText("defaultRepo", "Default repository", config.defaultRepo);
+  const patchTempDirectory = editedText(
+    "patchTempDirectory",
+    "Patch temp directory",
+    config.patchTempDirectory,
+  );
+  if (patchTempDirectory && !isAbsolute(patchTempDirectory)) {
+    throw new Error("Enter an absolute patch temp directory.");
+  }
   if (fields.defaultRepo !== undefined && defaultRepo && !REPO_PATTERN.test(defaultRepo)) {
     throw new Error("Enter the default repository as owner/repo.");
   }
@@ -540,6 +590,16 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
   }
   if (pollIntervalSeconds !== undefined && !isPollInterval(pollIntervalSeconds)) {
     throw new Error("Enter a whole poll interval between 15 and 86,400 seconds (24 hours).");
+  }
+  const { patchPreviewBytes, patchPreviewLines, maxPatchApiCalls } = fields;
+  if (
+    (patchPreviewBytes !== undefined && !isPatchLimit(patchPreviewBytes)) ||
+    (patchPreviewLines !== undefined && !isPatchLimit(patchPreviewLines))
+  ) {
+    throw new Error("Enter positive whole numbers for both patch preview limits.");
+  }
+  if (maxPatchApiCalls !== undefined && !isPatchLimit(maxPatchApiCalls)) {
+    throw new Error("Enter a positive whole number for max patch API calls.");
   }
   if (fields.autoApprove !== undefined && typeof fields.autoApprove !== "boolean")
     throw new Error("Choose a valid Auto mode setting.");
@@ -601,6 +661,10 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
       prefersReducedMotion === undefined ? config.prefersReducedMotion : (prefersReducedMotion ?? undefined),
     defaultRepo,
     pollIntervalSeconds: pollIntervalSeconds ?? config.pollIntervalSeconds,
+    patchPreviewBytes: patchPreviewBytes ?? config.patchPreviewBytes,
+    patchPreviewLines: patchPreviewLines ?? config.patchPreviewLines,
+    maxPatchApiCalls: maxPatchApiCalls ?? config.maxPatchApiCalls,
+    patchTempDirectory,
     autoApprove: fields.autoApprove ?? config.autoApprove,
     ...reviewerLimits(
       fields.reviewerSoftLimit === undefined ? config.reviewerSoftLimit : fields.reviewerSoftLimit,

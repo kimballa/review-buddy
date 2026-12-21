@@ -172,6 +172,7 @@ export class CodexAgent implements ReviewAgent {
         this.runtimeDirectory,
         codexPath,
         conversation.workingDirectory,
+        conversation.patchDirectories,
       );
       const options = {
         ...permissions.options,

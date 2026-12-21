@@ -321,3 +321,25 @@ it("round trips reviewer limits and rejects conflicting or fractional values", (
   expect(() => applySettings(config, { reviewerSoftLimit: 5 })).toThrow("Reviewer limits");
   expect(() => parseConfig("[agent]\nreviewer_soft_limit=1.2")).toThrow("Reviewer limits");
 });
+
+it("round trips the patch limits and temp location through TOML and Edit config", () => {
+  const config = parseConfig("[agent]\nmax_patch_preview_bytes=80000\nmax_patch_preview_lines=500");
+  expect(settingsView(config, [])).toMatchObject({
+    patchPreviewBytes: 80_000,
+    patchPreviewLines: 500,
+    maxPatchApiCalls: 100,
+    patchTempDirectory: "",
+    defaultPatchTempDirectory: tmpdir(),
+  });
+  const edited = applySettings(config, {
+    patchPreviewBytes: 90_000,
+    patchTempDirectory: tmpdir(),
+    maxPatchApiCalls: 25,
+  });
+  expect(parseConfig(renderConfig(edited))).toEqual(edited);
+  expect(() => applySettings(config, { patchPreviewLines: 0 })).toThrow("patch preview limits");
+  expect(() => applySettings(config, { maxPatchApiCalls: 0 })).toThrow("max patch API calls");
+  expect(() => applySettings(config, { patchTempDirectory: "relative" })).toThrow(
+    "absolute patch temp directory",
+  );
+});
