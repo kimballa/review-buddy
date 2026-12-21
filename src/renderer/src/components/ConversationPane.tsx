@@ -41,6 +41,7 @@ import { SyncIcon } from "./icons/SyncIcon";
 /** Length of the `msg-enter` animation in app.css, plus a frame of slack for keeping the view pinned. */
 const ENTER_FOLLOW_MS: number = 220;
 const VIEW_RETRY_MS = 1000;
+const MIN_VISIBLE_REPLY_HEIGHT = 16;
 
 /** Composer hint for the platform's newline chord. */
 const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "Ctrl+↵";
@@ -451,10 +452,15 @@ export function ConversationPane({
   // Newest message already present when this PR's conversation loaded; only later ones animate in,
   // so the first render and switching PRs never animate. Set during render (not in an effect) so
   // the loaded messages never render once as "new".
-  const [baseline, setBaseline] = useState<{ key: string; lastId: number } | undefined>(undefined);
+  const [baseline, setBaseline] = useState<{ key: string; initialLastId: number; lastId: number }>();
   // Give the jump its final layout even if some of these messages just arrived.
   if (allMessages && (baseline?.key !== pr.key || (revealReviewUpdate && baseline.lastId < lastId))) {
-    setBaseline({ key: pr.key, lastId: allMessages.at(-1)?.id ?? 0 });
+    const newestId = allMessages.at(-1)?.id ?? 0;
+    setBaseline({
+      key: pr.key,
+      initialLastId: baseline?.key === pr.key ? baseline.initialLastId : newestId,
+      lastId: newestId,
+    });
   }
   const appendedAfter: number = baseline?.key === pr.key && !reducedMotion ? baseline.lastId : Infinity;
   // Messages whose enter animation has finished; their slots drop the clipping it needs.
@@ -462,7 +468,11 @@ export function ConversationPane({
   const animatingAppend: boolean = lastId > appendedAfter;
   // Messages loaded when opening the PR still use the card's jump to the unread reply.
   const liveUpdateId =
-    !showIssues && !reviewerId && baseline && unreadUpdateId !== undefined && unreadUpdateId > baseline.lastId
+    !showIssues &&
+    !reviewerId &&
+    baseline &&
+    unreadUpdateId !== undefined &&
+    unreadUpdateId > baseline.initialLastId
       ? unreadUpdateId
       : undefined;
   const reviewUpdateMessageId = requestedUpdateId ?? liveUpdateId;
@@ -534,8 +544,14 @@ export function ConversationPane({
       } else {
         if (doc.querySelector("dialog:modal, .overlay:not([hidden])")) {
           present(false);
+          dialogObserver.observe(doc.body, {
+            subtree: true,
+            childList: true,
+            attributeFilter: ["open", "hidden"],
+          });
           return;
         }
+        dialogObserver.disconnect();
         // The PR snapshot and conversation can arrive separately.
         if (!reply) {
           present(followThread.current);
@@ -549,7 +565,7 @@ export function ConversationPane({
           Math.min(viewport.bottom, bounds.bottom, content.bottom) -
           Math.max(viewport.top, bounds.top, content.top);
         // A long update can be read a screenful at a time.
-        if (visibleHeight <= 0 || visibleHeight < Math.min(content.height, 16)) {
+        if (visibleHeight <= 0 || visibleHeight < Math.min(content.height, MIN_VISIBLE_REPLY_HEIGHT)) {
           present(
             followThread.current && reply.getAnimations().some(({ playState }) => playState === "running"),
           );
@@ -566,15 +582,25 @@ export function ConversationPane({
         retry = window.setTimeout(view, VIEW_RETRY_MS);
       });
     };
+    const dialogObserver = new MutationObserver(view);
+    // A disclosure above the reply can move it into view without scrolling or resizing it.
+    let replyObserver: IntersectionObserver | undefined;
+    const resizeObserver =
+      body &&
+      new ResizeObserver(() => {
+        const height = body.getBoundingClientRect().height;
+        replyObserver?.disconnect();
+        replyObserver = new IntersectionObserver(view, {
+          root: thread,
+          threshold: height > 0 ? Math.min(1, MIN_VISIBLE_REPLY_HEIGHT / height) : 1,
+        });
+        replyObserver.observe(body);
+      });
+    if (body) resizeObserver?.observe(body);
     view();
     doc.addEventListener("visibilitychange", view);
     window.addEventListener("focus", view);
     window.addEventListener("blur", view);
-    const resizeObserver = clip && new ResizeObserver(view);
-    if (clip && resizeObserver) {
-      resizeObserver.observe(clip);
-      resizeObserver.observe(thread);
-    }
     if (!revealReviewUpdate) {
       thread.addEventListener("scroll", view);
       reply?.addEventListener("animationend", view);
@@ -588,6 +614,8 @@ export function ConversationPane({
       window.removeEventListener("blur", view);
       thread.removeEventListener("scroll", view);
       reply?.removeEventListener("animationend", view);
+      dialogObserver.disconnect();
+      replyObserver?.disconnect();
       resizeObserver?.disconnect();
     };
   }, [
