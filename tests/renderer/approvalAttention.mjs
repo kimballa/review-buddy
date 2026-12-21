@@ -591,6 +591,52 @@ async function run() {
   assert.deepEqual(viewedTimeouts, [notice.id]);
   assert.ok(await render(timeoutVisible), "the acknowledged notice should stay in the chat");
   covering.destroy();
+
+  reducedMotion = false;
+  messages.push({
+    id: 32,
+    prKey: pr.key,
+    role: "agent",
+    reviewer: "Tests",
+    body: "Review context.\n\n".repeat(36),
+    createdAt: new Date().toISOString(),
+  });
+  window.webContents.send("rb:changed", {});
+  await waitFor(
+    () =>
+      render(
+        () =>
+          document.documentElement.dataset.reducedMotion !== "true" &&
+          [...document.querySelectorAll(".thread .msg-slot:not(.enter) .msg.agent")].some((message) =>
+            message.textContent.includes("Review context."),
+          ),
+      ),
+    "the specialist thread should have motion enabled",
+  );
+  await render(scrollThread, false);
+  await render(() => {
+    const style = document.createElement("style");
+    style.textContent = ".msg-slot.enter { animation-duration: 5s !important; }";
+    document.head.append(style);
+  });
+  unseenPermissionTimeouts.push({ ...notice, id: 33 });
+  messages.push({ ...messages.find(({ id }) => id === notice.id), id: 33 });
+  window.webContents.send("rb:changed", {});
+  await waitFor(
+    () =>
+      render(
+        () =>
+          !!document.querySelector(".row.needs-approval") &&
+          !!document.querySelector(".thread .msg-slot.enter .msg.system"),
+      ),
+    "the timeout should begin entering below the viewport",
+  );
+  await render(() => document.querySelector(".row.needs-approval").click());
+  await waitFor(
+    () => viewedTimeouts.includes(33),
+    "the click should settle and reveal the notice below the viewport",
+  );
+  await waitFor(async () => !(await render(glowing)), "the visible notice should clear the border");
 }
 
 async function waitFor(check, description) {

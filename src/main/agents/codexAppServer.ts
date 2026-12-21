@@ -55,6 +55,7 @@ type PendingReadApproval = {
 const INTERRUPT_CONFIRMATION_MS = 5_000;
 const INTERRUPTED_THREAD_POLL_MS = 1_000;
 const USER_STOP_DEADLINE_MS = 10_000;
+const PERMISSION_TIMEOUT_CONTEXT_MS = 1_000;
 
 function fields(value: unknown): RecordValue {
   return value && typeof value === "object" ? (value as RecordValue) : {};
@@ -804,12 +805,16 @@ export class CodexAppServer {
         granted = { fileSystem };
       } catch (error: unknown) {
         if (error instanceof PermissionTimeoutError && !signal.aborted) {
-          // Queue context on the waiting turn before releasing it with an empty grant.
-          void this.request("turn/steer", {
-            threadId,
-            expectedTurnId: turnId,
-            input: [{ type: "text", text: error.message, text_elements: [] }],
-          }).catch(() => log.warn("agent", "could not send permission timeout context"));
+          // Give Codex a bounded chance to accept the context before resuming with an empty grant.
+          await this.request(
+            "turn/steer",
+            {
+              threadId,
+              expectedTurnId: turnId,
+              input: [{ type: "text", text: error.message, text_elements: [] }],
+            },
+            PERMISSION_TIMEOUT_CONTEXT_MS,
+          ).catch(() => log.warn("agent", "could not send permission timeout context"));
         }
         // An empty grant declines the request without granting write or network access.
       } finally {

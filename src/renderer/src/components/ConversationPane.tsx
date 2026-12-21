@@ -434,7 +434,10 @@ export function ConversationPane({
       reviewerId,
   );
   const revealTimeout =
-    !showIssues && approvalChat?.timedOut && messages?.some(({ id }) => id === approvalChat.id);
+    !showIssues &&
+    approvalChat?.timedOut &&
+    timedOutIds.has(approvalChat.id) &&
+    messages?.some(({ id }) => id === approvalChat.id);
   const revealReviewUpdate =
     !showIssues && !reviewerId && messages?.some(({ id }) => id === requestedUpdateId);
   const entries: Array<{ message: ConversationMessage; reasoning?: string[] }> = [];
@@ -476,7 +479,10 @@ export function ConversationPane({
   // the loaded messages never render once as "new".
   const [baseline, setBaseline] = useState<{ key: string; initialLastId: number; lastId: number }>();
   // Give the jump its final layout even if some of these messages just arrived.
-  if (allMessages && (baseline?.key !== pr.key || (revealReviewUpdate && baseline.lastId < lastId))) {
+  if (
+    allMessages &&
+    (baseline?.key !== pr.key || ((revealReviewUpdate || revealTimeout) && baseline.lastId < lastId))
+  ) {
     const newestId = allMessages.at(-1)?.id ?? 0;
     setBaseline({
       key: pr.key,
@@ -532,10 +538,11 @@ export function ConversationPane({
 
   useLayoutEffect(() => {
     const notice = timeoutRef.current;
-    if (!revealTimeout || !notice || revealedApprovalRef.current === approvalChat) return;
-    notice.scrollIntoView({ block: "nearest" });
-    notice.focus({ preventScroll: true });
+    const thread = threadRef.current;
+    if (!revealTimeout || !notice || !thread || revealedApprovalRef.current === approvalChat) return;
     followThread.current = false;
+    thread.scrollTop += notice.getBoundingClientRect().top - thread.getBoundingClientRect().top;
+    notice.focus({ preventScroll: true });
     revealedApprovalRef.current = approvalChat;
   }, [approvalChat, revealTimeout, revealedApprovalRef]);
 

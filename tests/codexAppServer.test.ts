@@ -744,6 +744,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
     const skillReference = join(skillDirectory, "references", "policy.md");
     let previousReviewer = "user";
     let timeoutExplained = false;
+    let steerWithheldAt;
     let previousProfile = "reviewbuddy";
     const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
     const event = (method, params) => send({method, params});
@@ -843,11 +844,24 @@ it("limits mixed native grants to user-approved reads on the same thread", async
         assert.equal(params.threadId, "specialist");
         assert.equal(params.expectedTurnId, "child");
         assert.match(params.input[0].text, /ReviewBuddy denied.*timeout/);
-        timeoutExplained = true;
-        send({id, result: {turnId: "child"}});
+        if (timeoutExplained) {
+          steerWithheldAt = Date.now();
+          return;
+        }
+        setTimeout(() => {
+          timeoutExplained = true;
+          send({id, result: {turnId: "child"}});
+        }, 30);
       }
       if (id === "timeout") {
         assert.equal(timeoutExplained, true);
+        assert.deepEqual(result, {scope: "turn", permissions: {}});
+        send({id: "timeout-without-steer", method: "item/permissions/requestApproval", params: {
+          threadId: "specialist", turnId: "child", permissions: {fileSystem: {read: ["/external/other.md"]}},
+        }});
+      }
+      if (id === "timeout-without-steer") {
+        assert.ok(Date.now() - steerWithheldAt >= 900);
         assert.deepEqual(result, {scope: "turn", permissions: {}});
         event("turn/completed", {threadId: "specialist", turn: {id: "child", status: "completed"}});
         event("turn/completed", {threadId: "main", turn: {id: "current", status: "completed"}});
@@ -923,7 +937,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
       },
       "Network enabled",
     );
-    expect(approvals).toHaveLength(2);
+    expect(approvals).toHaveLength(3);
     await agent.runTurn(
       {
         ...conversation,
@@ -936,7 +950,7 @@ it("limits mixed native grants to user-approved reads on the same thread", async
     writeFileSync(join(pluginSkill, "SKILL.md"), "");
     writeFileSync(join(pluginSkill, "references", "policy.md"), "");
     await agent.runTurn({ ...conversation, threadId }, "Review manually again");
-    expect(approvals).toHaveLength(2);
+    expect(approvals).toHaveLength(3);
     expect(mainTools.map(([description]) => description)).toContain(
       "Allowed read access to installed skills.",
     );
