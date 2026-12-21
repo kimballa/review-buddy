@@ -2488,7 +2488,7 @@ dialog.dialog::backdrop {
 }
 .queue-actions .btn {
   flex: 1 0 auto;
-  padding-inline: 6px;
+  padding-inline: 4px;
   font-size: 12px;
   letter-spacing: 0;
   white-space: nowrap;

@@ -201,7 +201,11 @@ async function run() {
     { singleLine: false, caret: "none", animation: "none", rowAnimation: "msg-enter" },
   ]);
 
-  await render(() => document.querySelector(".chats button").click());
+  await render(() =>
+    [...document.querySelectorAll(".queue-actions button")]
+      .find((button) => button.textContent.trim() === "New conversation")
+      .click(),
+  );
   await waitFor(() =>
     render(() => document.querySelector(".thread")?.textContent.includes("Send a message")),
   );
