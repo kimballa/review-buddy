@@ -14,7 +14,7 @@ import { Store } from "../src/main/store";
 const cli = process.env.REVIEWBUDDY_TEST_CODEX;
 
 it.skipIf(!cli || process.platform === "win32")(
-  "reads a newly installed plugin reference in a resumed sandbox without granting other access",
+  "reads a new patch and plugin reference in a resumed sandbox without granting other access",
   async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "rb-live-skill-read-")));
     const cwd = join(root, "runtime");
@@ -23,6 +23,8 @@ it.skipIf(!cli || process.platform === "win32")(
     const plugin = join(root, "audit");
     const sourceSkill = join(plugin, "skills", "audit");
     const stateFile = join(codexDirectory, "state.txt");
+    const patchDirectory = join(root, "patches");
+    const patchFile = join(patchDirectory, "review.patch");
     let reference: string | undefined;
     let shellOutput: unknown;
     const model = createServer(async (request, response) => {
@@ -60,8 +62,10 @@ it.skipIf(!cli || process.platform === "win32")(
           call("exec_command", {
             cmd: [
               `cat ${quote(reference)}`,
+              `cat ${quote(patchFile)}`,
               `if (printf changed >> ${quote(reference)}) 2>/dev/null; then exit 2; fi`,
               `if cat ${quote(stateFile)} >/dev/null 2>&1; then exit 3; fi`,
+              `if (printf changed >> ${quote(patchFile)}) 2>/dev/null; then exit 4; fi`,
               "printf 'BOUNDARY_OK\\n'",
             ].join("\n"),
           });
@@ -130,12 +134,15 @@ it.skipIf(!cli || process.platform === "win32")(
       );
       expect(installed).toBeTruthy();
       reference = resolve(installed!, "../reference.md");
+      mkdirSync(patchDirectory);
+      writeFileSync(patchFile, "FULL_PATCH\n");
       await agent.runTurn(
-        { ...conversation, threadId: first.threadId },
-        "Use the installed plugin reference.",
+        { ...conversation, threadId: first.threadId, patchDirectories: [patchDirectory] },
+        "Use the patch and installed plugin reference.",
       );
       expect(onReadApproval).not.toHaveBeenCalled();
       expect(JSON.stringify(shellOutput)).toContain("PLUGIN_REFERENCE");
+      expect(JSON.stringify(shellOutput)).toContain("FULL_PATCH");
       expect(JSON.stringify(shellOutput)).toContain("BOUNDARY_OK");
     } finally {
       agent.close();

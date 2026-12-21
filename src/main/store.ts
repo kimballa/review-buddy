@@ -461,6 +461,32 @@ export class Store {
     this.pendingToolCalls.delete(key);
   }
 
+  patchFiles(key: string): string[] {
+    return this.db
+      .prepare("SELECT path FROM patch_files WHERE pr_key=?")
+      .all(key)
+      .map(({ path }) => String(path));
+  }
+
+  lastPatchIncomplete(key: string): boolean {
+    return (
+      this.db.prepare("SELECT last_patch_incomplete FROM prs WHERE key=?").get(key)?.last_patch_incomplete ===
+      1
+    );
+  }
+
+  setLastPatchIncomplete(key: string, incomplete: boolean): void {
+    this.db.prepare("UPDATE prs SET last_patch_incomplete=? WHERE key=?").run(Number(incomplete), key);
+  }
+
+  rememberPatchFile(key: string, path: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO patch_files(pr_key,path) VALUES(?,?)").run(key, path);
+  }
+
+  forgetPatchFile(key: string, path: string): void {
+    this.db.prepare("DELETE FROM patch_files WHERE pr_key=? AND path=?").run(key, path);
+  }
+
   /** Reuse the original key, including legacy repository casing, and its local history. */
   restorePr(key: string): TrackedPr | undefined {
     const restored = this.db

@@ -27,6 +27,7 @@ export async function reviewPermissions(
   runtimeDirectory: string,
   codexPath: string,
   checkout: string | undefined,
+  patchDirectories: string[] = [],
 ): Promise<{
   options: Record<string, unknown>;
   config: object;
@@ -73,7 +74,7 @@ export async function reviewPermissions(
     config,
     options: {
       permissions: profile,
-      runtimeWorkspaceRoots: root ? [root] : [],
+      runtimeWorkspaceRoots: [...(root ? [root] : []), ...patchDirectories],
       // Codex Auto-review can grant the full native request before the client can limit it to reads.
       approvalsReviewer: "user",
       approvalPolicy: profile === FULL_PROFILE ? "never" : READ_APPROVAL_POLICY,
