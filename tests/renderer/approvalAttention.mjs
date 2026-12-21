@@ -160,10 +160,18 @@ async function run() {
     window.webContents.sendInputEvent({ type: "keyDown", keyCode });
     window.webContents.sendInputEvent({ type: "keyUp", keyCode });
   };
+  const waitForFocused = async (check, message) => {
+    await waitFor(async () => {
+      if (!(await render(() => document.hasFocus()))) {
+        app.focus({ steal: true });
+        window.focus();
+        window.webContents.focus();
+      }
+      return check();
+    }, message);
+  };
   const focusReview = async () => {
-    app.focus({ steal: true });
-    window.focus();
-    await waitFor(() => render(() => document.hasFocus()), "the review window should be focused");
+    await waitForFocused(() => render(() => document.hasFocus()), "the review window should be focused");
   };
   const activatePr = async () => {
     await focusReview();
@@ -598,7 +606,10 @@ async function run() {
   await waitFor(() => render(glowing), "the background notice should still light the revealed row");
   covering.hide();
   await focusReview();
-  await waitFor(() => viewedTimeouts.length === 1, "viewing the notice should acknowledge the timeout");
+  await waitForFocused(
+    () => viewedTimeouts.length === 1,
+    "viewing the notice should acknowledge the timeout",
+  );
   await waitFor(async () => !(await render(glowing)), "acknowledgement should clear the PR border");
   assert.deepEqual(viewedTimeouts, [notice.id]);
   assert.ok(await render(timeoutVisible), "the acknowledged notice should stay in the chat");
@@ -645,7 +656,7 @@ async function run() {
     "the timeout should begin entering below the viewport",
   );
   await render(() => document.querySelector(".row.needs-approval").click());
-  await waitFor(
+  await waitForFocused(
     () => viewedTimeouts.includes(33),
     "the click should settle and reveal the notice below the viewport",
   );
@@ -673,7 +684,7 @@ async function run() {
       ),
     "expiry should move focus from the removed approval to the timeout notice",
   );
-  await waitFor(() => viewedTimeouts.includes(34), "the focused notice should be acknowledged");
+  await waitForFocused(() => viewedTimeouts.includes(34), "the focused notice should be acknowledged");
   await waitFor(async () => !(await render(glowing)), "the acknowledgement should reach the queue");
 
   const saved = { ...notice, id: 35 };
@@ -690,7 +701,7 @@ async function run() {
   window.webContents.send("rb:changed", {});
   await waitFor(() => render(glowing), "both notices should be waiting for acknowledgement");
   await render(() => document.querySelector(".row.needs-approval").click());
-  await waitFor(
+  await waitForFocused(
     () => viewedTimeouts.includes(saved.id),
     "the saved notice should be reachable while a different chat has a temporary notice",
   );
@@ -715,13 +726,7 @@ async function run() {
     recoveredPermissionTimeout: true,
   };
   window.webContents.send("rb:changed", {});
-  await waitFor(() => {
-    if (!window.isFocused()) {
-      app.focus({ steal: true });
-      window.focus();
-    }
-    return viewedTimeouts.includes(36);
-  }, "the saved notice should still be acknowledged");
+  await waitForFocused(() => viewedTimeouts.includes(36), "the saved notice should still be acknowledged");
   assert.equal(
     await render(() => document.activeElement === window.focusedTimeoutNotice),
     true,

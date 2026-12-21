@@ -114,6 +114,32 @@ describe("SQLite migrations", () => {
     check.close();
   });
 
+  it("adopts the timeout migration from before patch files were added", async () => {
+    const file = tempDb();
+    const store = await Store.open(file);
+    const key = add(store, 1);
+    const { id } = store.addMessage(key, "system", "Permission escalation failed (timeout)", {
+      unseenPermissionTimeout: true,
+    });
+    store.close();
+    const previous = new DatabaseSync(file);
+    previous.exec(`
+      DROP TABLE patch_files;
+      ALTER TABLE prs DROP COLUMN last_patch_incomplete;
+      DELETE FROM schema_migrations WHERE name = '023-patch-files';
+      UPDATE schema_migrations SET name = '023-permission-timeouts' WHERE name = '024-permission-timeouts';
+    `);
+    previous.close();
+
+    const upgraded = await Store.open(file);
+    expect(upgraded.getPr(key)).toBeDefined();
+    expect(upgraded.unseenPermissionTimeouts()).toEqual([{ id, key, conversationId: "" }]);
+    upgraded.close();
+    const reopened = await Store.open(file);
+    expect(reopened.unseenPermissionTimeouts()).toEqual([{ id, key, conversationId: "" }]);
+    reopened.close();
+  });
+
   it("makes older started requests retryable without auto-queuing them", async () => {
     const file = tempDb();
     const db = new DatabaseSync(file);

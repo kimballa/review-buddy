@@ -88,11 +88,11 @@ function ApprovalDot({ label = "Approval needed" }: { label?: string }): ReactEl
 }
 
 function PermissionTimeoutMessage({ message }: { message: ConversationMessage }): ReactElement {
-  const ref = useRef<HTMLDivElement>(null);
-  useAcknowledgeWhenVisible(ref, message.id, window.reviewBuddy.viewPermissionTimeout);
+  const text = useRef<HTMLSpanElement>(null);
+  useAcknowledgeWhenVisible(text, message.id, window.reviewBuddy.viewPermissionTimeout);
   return (
-    <div className="msg system" ref={ref}>
-      ⚠ {message.body}
+    <div className="msg system">
+      <span ref={text}>⚠ {message.body}</span>
     </div>
   );
 }
