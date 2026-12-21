@@ -321,6 +321,10 @@ export function App(): ReactElement {
     });
   }
 
+  function openAddPr(): void {
+    setAdding(true);
+  }
+
   return (
     <div className="app" data-cursor={snapshot.config.cursor}>
       {approvalAnnouncements}
@@ -330,7 +334,7 @@ export function App(): ReactElement {
         </span>
         {snapshot.demo && <span className="demo-chip">DEMO</span>}
         <Tooltip content="Add a PR">
-          <button className="btn primary magenta icon" aria-label="Add a PR" onClick={() => setAdding(true)}>
+          <button className="btn primary magenta icon" aria-label="Add a PR" onClick={openAddPr}>
             +
           </button>
         </Tooltip>
@@ -479,6 +483,7 @@ export function App(): ReactElement {
           activity={snapshot.activity}
           needsApproval={unseenApprovalPrs}
           showDone={showDone}
+          onAddPr={openAddPr}
           onSelect={selectPr}
           onArchive={(key) => setChatDone(key, true)}
           onMove={(key, section, index) => void window.reviewBuddy.movePr(key, section, index)}
@@ -525,7 +530,7 @@ export function App(): ReactElement {
           <EmptyState
             hasVisibleReviews={visible.length > 0}
             hasAvailableReviews={available.length > 0}
-            onAdd={() => setAdding(true)}
+            onAdd={openAddPr}
           />
         )}
       </div>

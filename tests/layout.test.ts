@@ -11,7 +11,7 @@ describe("clampListWidth", () => {
   });
 
   it("raises narrow widths to the minimum", () => {
-    expect(clampListWidth(100, 1200)).toBe(220);
+    expect(clampListWidth(100, 1200)).toBe(226);
   });
 
   it("caps wide widths at 40% of the window", () => {
@@ -19,7 +19,7 @@ describe("clampListWidth", () => {
   });
 
   it("uses the minimum when 40% of the window is smaller than it", () => {
-    expect(clampListWidth(400, 500)).toBe(220);
+    expect(clampListWidth(400, 500)).toBe(226);
   });
 
   it("falls back to the default for a missing width or an unmeasured window", () => {

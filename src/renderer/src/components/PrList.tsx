@@ -9,6 +9,8 @@ import { PrRow } from "./PrRow";
 import { Tooltip } from "./Tooltip";
 import { ArchiveIcon } from "./icons/ArchiveIcon";
 import { ChevronRightIcon } from "./icons/ChevronRightIcon";
+import { DiscussIcon } from "./icons/DiscussIcon";
+import { GitHubIcon } from "./icons/GitHubIcon";
 
 /** Props for the queue list. */
 export interface PrListProps {
@@ -24,6 +26,7 @@ export interface PrListProps {
   needsApproval: ReadonlySet<string>;
   /** Whether to show the Done and Archived Conversations sections. */
   showDone: boolean;
+  onAddPr: () => void;
   /** Selects a PR. */
   onSelect: (key: string) => void;
   onArchive: (key: string) => void;
@@ -153,12 +156,20 @@ export function PrList(props: PrListProps): ReactElement {
   return (
     <nav className="queue" aria-label="Review queue">
       <div className="chats">
-        <button
-          className="btn"
-          onClick={() => void window.reviewBuddy.newChat().then((key) => props.onSelect(key))}
-        >
-          + New conversation
-        </button>
+        <div className="queue-actions">
+          <button className="btn" type="button" aria-haspopup="dialog" onClick={props.onAddPr}>
+            <GitHubIcon />
+            Track pull request
+          </button>
+          <button
+            className="btn"
+            type="button"
+            onClick={() => void window.reviewBuddy.newChat().then((key) => props.onSelect(key))}
+          >
+            <DiscussIcon />
+            New conversation
+          </button>
+        </div>
         {props.chats
           .filter((chat) => !chat.done)
           .map((chat) => (
