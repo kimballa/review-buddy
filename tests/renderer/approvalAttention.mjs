@@ -51,6 +51,7 @@ const messages = ["Docs", "Tests"].map((reviewer, index) => ({
   body: "Review in progress.",
   createdAt: new Date().toISOString(),
 }));
+const otherMessages = [];
 
 async function run() {
   const window = new BrowserWindow({
@@ -62,11 +63,22 @@ async function run() {
   const decisions = [];
   const viewedUpdates = [];
   let declineNextReviewView = false;
+  let declineLiveReviewView = false;
+  let declinedLiveReviewView = false;
   let delayedReply;
   let requestedDelayedReply = false;
   let reducedMotion = true;
   const reviewReplyId = 12;
   pr.reviewUpdateMessageId = reviewReplyId;
+  for (let id = 4; id < 22; id++) {
+    messages.push({
+      id,
+      prKey: pr.key,
+      role: "agent",
+      body: id === reviewReplyId ? "The recommendation changed here." : "Review context " + id,
+      createdAt: new Date().toISOString(),
+    });
+  }
   const handle = (name, handler) => ipcMain.handle("rb:" + name, (_event, ...args) => handler(...args));
   handle("getSnapshot", () => ({
     autoApprove: false,
@@ -91,7 +103,7 @@ async function run() {
       await delayedReply.promise;
     }
     await delay(40);
-    return key === pr.key ? messages : [];
+    return key === pr.key ? messages : otherMessages;
   });
   handle("viewReviewUpdate", async (key, id) => {
     if (!window.isFocused()) return false;
@@ -105,8 +117,13 @@ async function run() {
       declineNextReviewView = false;
       return false;
     }
+    if (declineLiveReviewView) {
+      declinedLiveReviewView = true;
+      return false;
+    }
     viewedUpdates.push({ key, id, replyFocused });
-    if (key === pr.key && id === pr.reviewUpdateMessageId) delete pr.reviewUpdateMessageId;
+    const updatedPr = key === pr.key ? pr : otherPr;
+    if (id === updatedPr.reviewUpdateMessageId) delete updatedPr.reviewUpdateMessageId;
     window.webContents.send("rb:changed", {});
     return true;
   });
@@ -129,7 +146,13 @@ async function run() {
     window.webContents.sendInputEvent({ type: "keyDown", keyCode });
     window.webContents.sendInputEvent({ type: "keyUp", keyCode });
   };
+  const focusReview = async () => {
+    app.focus({ steal: true });
+    window.focus();
+    await waitFor(() => render(() => document.hasFocus()), "the review window should be focused");
+  };
   const activatePr = async () => {
+    await focusReview();
     await render(() => document.querySelector(".row").focus());
     press("Return");
   };
@@ -227,15 +250,6 @@ async function run() {
   assert.equal(await render(() => document.querySelector(".row .needs-attention")), null);
   assert.deepEqual(viewedUpdates, []);
 
-  for (let id = 4; id < 22; id++) {
-    messages.push({
-      id,
-      prKey: pr.key,
-      role: "agent",
-      body: id === reviewReplyId ? "The recommendation changed here." : "Review context " + id,
-      createdAt: new Date().toISOString(),
-    });
-  }
   reducedMotion = false;
   window.webContents.send("rb:changed", {});
   await waitFor(
@@ -360,6 +374,172 @@ async function run() {
     "the accepted acknowledgement should clear the border",
   );
   otherWindow.destroy();
+
+  const composer = 'textarea[aria-label="Message the agent"]';
+  const scrollThread = (toBottom) => {
+    const thread = document.querySelector(".thread");
+    thread.scrollTop = toBottom ? thread.scrollHeight : 0;
+    thread.dispatchEvent(new Event("scroll"));
+  };
+  const appendReviewUpdate = (id, target = pr, conversation = messages) => {
+    target.reviewUpdateMessageId = id;
+    conversation.push({
+      id,
+      prKey: target.key,
+      role: "agent",
+      body: "New recommendation " + id,
+      createdAt: new Date().toISOString(),
+    });
+    window.webContents.send("rb:changed", {});
+  };
+
+  await focusReview();
+  await render((selector) => document.querySelector(selector).focus(), composer);
+  await render(scrollThread, true);
+  await render(() => {
+    new MutationObserver(() => {
+      if (document.querySelector(".row.selected.review-updated")) document.body.dataset.highlighted = "true";
+    }).observe(document.querySelector(".queue"), {
+      attributes: true,
+      attributeFilter: ["class"],
+      childList: true,
+      subtree: true,
+    });
+  });
+  pr.section = "quickGlance";
+  appendReviewUpdate(22);
+  await waitFor(
+    () => viewedUpdates.some(({ id }) => id === 22),
+    "a reply that arrives while following the conversation should be marked seen",
+  );
+  assert.equal(
+    await render(() => document.activeElement?.matches('textarea[aria-label="Message the agent"]')),
+    true,
+  );
+  assert.equal(
+    await render(() => document.body.dataset.highlighted),
+    undefined,
+    "a live reply in view should never light the selected row",
+  );
+
+  reducedMotion = true;
+  await render(scrollThread, false);
+  const scrollBeforeArrival = await render(() => document.querySelector(".thread").scrollTop);
+  appendReviewUpdate(23);
+  await waitFor(
+    () => render(() => document.querySelector(".thread").textContent.includes("New recommendation 23")),
+    "the next reply should load while scrolled up",
+  );
+  await waitFor(() => render(reviewUpdated), "a reply below the viewport should show the border");
+  const offscreenReply = await render(() => {
+    const thread = document.querySelector(".thread");
+    const reply = [...thread.querySelectorAll(".msg.agent")].at(-1);
+    return {
+      scrollTop: thread.scrollTop,
+      belowViewport: reply.getBoundingClientRect().top >= thread.getBoundingClientRect().bottom,
+    };
+  });
+  assert.deepEqual(offscreenReply, { scrollTop: scrollBeforeArrival, belowViewport: true });
+  assert.equal(
+    viewedUpdates.some(({ id }) => id === 23),
+    false,
+  );
+  await render(scrollThread, true);
+  await waitFor(
+    () => viewedUpdates.some(({ id }) => id === 23),
+    "scrolling to the reply should mark it seen without activating the card",
+  );
+
+  await render(() =>
+    [...document.querySelectorAll("#settings button")]
+      .find((button) => button.textContent === "Proposals")
+      .click(),
+  );
+  await waitFor(() => render(() => !!document.querySelector("#proposals-title")), "the dialog should open");
+  appendReviewUpdate(24);
+  await waitFor(
+    () => render(() => document.querySelector(".thread").textContent.includes("New recommendation 24")),
+    "the reply should render behind the dialog",
+  );
+  assert.ok(await render(reviewUpdated), "the dialog should keep the reply unread");
+  await render(() => document.querySelector(".overlay .dialog .buttons button").click());
+  await waitFor(
+    () => viewedUpdates.some(({ id }) => id === 24),
+    "closing the dialog should acknowledge the visible reply",
+  );
+
+  await render(scrollThread, false);
+  delayedReply = Promise.withResolvers();
+  appendReviewUpdate(25);
+  await waitFor(() => render(reviewUpdated), "the first update should light the row");
+  await render(() => document.querySelector(".row.review-updated").click());
+  messages.push({
+    id: 26,
+    prKey: pr.key,
+    role: "agent",
+    body: "Review context.\n\n".repeat(36),
+    createdAt: new Date().toISOString(),
+  });
+  appendReviewUpdate(27);
+  delayedReply.resolve();
+  delayedReply = undefined;
+  await waitFor(
+    () => viewedUpdates.some(({ id }) => id === 25),
+    "the row should reveal the requested reply when both messages load",
+  );
+  assert.equal(pr.reviewUpdateMessageId, 27, "the newer update should remain unread");
+  await focusReview();
+  await render(scrollThread, true);
+  await waitFor(
+    () => viewedUpdates.some(({ id }) => id === 27),
+    "scrolling to the newer reply should acknowledge it after the earlier jump",
+  );
+
+  otherMessages.push({
+    id: 28,
+    prKey: otherPr.key,
+    role: "reasoning",
+    body: "Review reasoning.\n\n".repeat(48),
+    createdAt: new Date().toISOString(),
+  });
+  await render(() =>
+    [...document.querySelectorAll(".row")].find((row) => row.textContent.includes("Other review")).click(),
+  );
+  await waitFor(() => render(() => !!document.querySelector(".reasoning")), "the reasoning should load");
+  await focusReview();
+  await render(() => (document.querySelector(".reasoning").open = true));
+  await render(scrollThread, false);
+  appendReviewUpdate(29, otherPr, otherMessages);
+  await waitFor(
+    () => render(() => document.querySelector(".thread").textContent.includes("New recommendation 29")),
+    "the reply should load below the expanded reasoning",
+  );
+  assert.ok(await render(reviewUpdated), "the reply below the reasoning should stay unread");
+  assert.equal(await render(() => document.querySelector(".thread").scrollTop), 0);
+  await render(() => (document.querySelector(".reasoning").open = false));
+  await waitFor(
+    () => viewedUpdates.some(({ id }) => id === 29),
+    "collapsing the reasoning should acknowledge the reply without scrolling",
+  );
+  assert.equal(await render(() => document.querySelector(".thread").scrollTop), 0);
+
+  await render((selector) => document.querySelector(selector).focus(), composer);
+  await render(scrollThread, true);
+  declineLiveReviewView = true;
+  appendReviewUpdate(30, otherPr, otherMessages);
+  await waitFor(() => declinedLiveReviewView, "the visible live reply should attempt acknowledgement");
+  await waitFor(() => render(reviewUpdated), "declining the live acknowledgement should restore the border");
+  assert.equal(await render((selector) => document.activeElement?.matches(selector), composer), true);
+  declineLiveReviewView = false;
+  await waitFor(
+    () => viewedUpdates.some(({ id }) => id === 30),
+    "the visible live reply should retry acknowledgement without reactivating the PR",
+  );
+  await waitFor(
+    async () => !(await render(reviewUpdated)),
+    "the successful live retry should clear the border",
+  );
+  assert.equal(await render((selector) => document.activeElement?.matches(selector), composer), true);
 }
 
 async function waitFor(check, description) {
