@@ -232,6 +232,9 @@ function requestWindow(event: IpcMainInvokeEvent): BrowserWindow | null {
 
 function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.newChat, () => service.newChat());
+  ipcMain.handle(IPC.setChatDone, (_event, key: unknown, done: unknown) => {
+    if (typeof key === "string" && typeof done === "boolean") service.setChatDone(key, done);
+  });
   ipcMain.handle(IPC.showTip, (_event, key: unknown) =>
     typeof key === "string" ? service.showTip(key) : null,
   );

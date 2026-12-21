@@ -31,6 +31,8 @@ export interface AgentConversation {
   settings?: AgentTurnSettings;
   /** Dispatch can be uncertain until the agent accepts or explicitly rejects the prompt. */
   onChatDelivery?: (delivery: ChatDelivery) => void;
+  onThread?: (threadId: string) => void;
+  beforeResumeThread?: (threadId: string) => Promise<void>;
   onTool?: (description: string, call?: AgentToolCall) => void;
   onReadApproval?: (
     signal: AbortSignal,
@@ -85,6 +87,7 @@ export interface ReviewAgent {
   /** Short display name, e.g. "Codex". */
   readonly name: string;
   close?(): void;
+  setThreadArchived?(threadId: string, archived: boolean): Promise<void>;
   listSkills?(refresh: boolean): Promise<Map<string, string | null>>;
   summarizeChat?(message: string, signal: AbortSignal): Promise<string>;
   /**

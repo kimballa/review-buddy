@@ -32,6 +32,39 @@ function nativeAgentPolicyReplies(reply = "(id, result) => send({ id, result })"
   `;
 }
 
+it("confirms a repeated Codex archive or restore against the saved rollout", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-codex-archive-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+    createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params} = JSON.parse(line);
+      if (method === "initialize") send({id, result: {}});
+      if (method === "thread/archive" || method === "thread/unarchive") {
+        const kind = method === "thread/archive" ? "" : "archived ";
+        send({id, error: {code: -32600, message: "no " + kind + "rollout found for thread id " + params.threadId}});
+      }
+      if (method === "thread/read") {
+        const directory = params.threadId === "archived" ? "archived_sessions" : "sessions/2026/12/20";
+        send({id, result: {thread: {id: params.threadId, path: "/codex/" + directory + "/rollout.jsonl"}}});
+      }
+    });
+    `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  try {
+    await expect(agent.setThreadArchived("archived", true)).resolves.toBeUndefined();
+    await expect(agent.setThreadArchived("active", false)).resolves.toBeUndefined();
+    await expect(agent.setThreadArchived("active", true)).rejects.toThrow("no rollout found");
+    await expect(agent.setThreadArchived("archived", false)).rejects.toThrow("no archived rollout found");
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 it("keeps handling App Server notifications with deep and oversized tool data", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "rb-tool-preview-"));
   writeFileSync(

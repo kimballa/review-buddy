@@ -195,17 +195,94 @@ export class Store {
     this.db.prepare("INSERT INTO chats(key) VALUES(?)").run(key);
   }
 
+  setChatDone(key: string, done: boolean): boolean {
+    return (
+      this.db
+        .prepare("UPDATE chats SET done = ? WHERE key = ? AND done <> ?")
+        .run(Number(done), key, Number(done)).changes !== 0
+    );
+  }
+
+  isDone(key: string): boolean | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT done FROM chats WHERE key = ? UNION ALL SELECT section = 'done' FROM prs WHERE key = ? AND tracked = 1",
+      )
+      .get(key, key);
+    return row && Boolean(row.done);
+  }
+
+  rememberCodexThread(key: string, threadId: string): void {
+    this.db
+      .prepare("INSERT OR IGNORE INTO codex_threads (conversation_key, thread_id) VALUES (?, ?)")
+      .run(key, threadId);
+  }
+
+  codexThreadsNeedingArchiveChange(key: string, archived: boolean): string[] {
+    return this.db
+      .prepare(
+        `SELECT thread_id FROM codex_threads
+         WHERE conversation_key = ? AND (archived <> ? OR archive_uncertain = 1) ORDER BY rowid`,
+      )
+      .all(key, Number(archived))
+      .map(({ thread_id }) => String(thread_id));
+  }
+
+  codexThreadNeedsRestore(key: string, threadId: string): boolean {
+    return !!this.db
+      .prepare(
+        `SELECT 1 FROM codex_threads WHERE conversation_key = ? AND thread_id = ?
+         AND (archived = 1 OR archive_uncertain = 1)`,
+      )
+      .get(key, threadId);
+  }
+
+  beginCodexArchiveChange(key: string, threadId: string): void {
+    this.transaction(() => {
+      this.db
+        .prepare(
+          "UPDATE codex_threads SET archive_uncertain = 1 WHERE conversation_key = ? AND thread_id = ?",
+        )
+        .run(key, threadId);
+      this.queueCodexArchive(key);
+    });
+  }
+
+  setCodexThreadArchived(key: string, threadId: string, archived: boolean): void {
+    this.db
+      .prepare(
+        "UPDATE codex_threads SET archived = ?, archive_uncertain = 0 WHERE conversation_key = ? AND thread_id = ?",
+      )
+      .run(Number(archived), key, threadId);
+  }
+
+  queueCodexArchive(key: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO codex_archive_pending VALUES (?)").run(key);
+  }
+
+  pendingCodexArchives(): string[] {
+    return this.db
+      .prepare("SELECT conversation_key FROM codex_archive_pending")
+      .all()
+      .map(({ conversation_key }) => String(conversation_key));
+  }
+
+  finishCodexArchive(key: string): void {
+    this.db.prepare("DELETE FROM codex_archive_pending WHERE conversation_key = ?").run(key);
+  }
+
   listChats(): Chat[] {
     return this.db
       .prepare(
-        `SELECT key, coalesce(title, (SELECT substr(body,1,60) FROM messages WHERE pr_key=chats.key AND role='user' ORDER BY id LIMIT 1)) AS title
+        `SELECT key, done, coalesce(title, (SELECT substr(body,1,60) FROM messages WHERE pr_key=chats.key AND role='user' ORDER BY id LIMIT 1)) AS title
          FROM chats ORDER BY rowid DESC`,
       )
       .all()
-      .map(({ key, title }) => ({
+      .map(({ key, title, done }) => ({
         detached: true,
         key: String(key),
         title: String(title ?? "New conversation").split(/[\r\n]/, 1)[0],
+        done: Boolean(done),
       }));
   }
 

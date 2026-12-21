@@ -54,6 +54,7 @@ class RecordingAgent implements ReviewAgent {
   readonly contexts: AgentConversation[] = [];
   readonly prompts: string[] = [];
   private readonly inner: FakeAgent = new FakeAgent(0);
+  setThreadArchived?: ReviewAgent["setThreadArchived"];
 
   runTurn(conversation: AgentConversation, prompt: string): Promise<AgentReply> {
     this.contexts.push(conversation);
@@ -2966,6 +2967,149 @@ it("keeps simultaneous native requests scoped to their chats with Auto on", asyn
   ]);
   await expect(ask(keys[0], "late")).rejects.toThrow();
   expect(service.snapshot().permissions).toEqual([]);
+  store.close();
+});
+
+it("archives a standalone chat after its turn and restores its linked Codex threads", async () => {
+  const store = await Store.open(join(dir, "archive.sqlite"));
+  const service = makeService(store);
+  const setArchived = vi.fn(async () => undefined);
+  agent.setThreadArchived = setArchived;
+  const key = service.newChat();
+  store.rememberCodexThread("chat:unrelated", "other-thread");
+  let finish!: (reply: AgentReply) => void;
+  const turn = new Promise<AgentReply>((resolve) => {
+    finish = resolve;
+  });
+  agent.runTurn = async ({ onThread, onNativeReviewer }) => {
+    onThread?.("chat-thread");
+    onNativeReviewer?.({ threadId: "child-thread", status: "Complete" });
+    return turn;
+  };
+  service.sendMessage(key, "hello");
+  service.setChatDone(key, true);
+  expect(service.snapshot().chats).toEqual([{ key, detached: true, title: "hello", done: true }]);
+  expect(setArchived).not.toHaveBeenCalled();
+  finish({ threadId: "chat-thread", text: "Saved reply" });
+  await vi.waitFor(() => expect(store.pendingCodexArchives()).toEqual([]));
+  expect(setArchived.mock.calls).toEqual([
+    ["child-thread", true],
+    ["chat-thread", true],
+  ]);
+
+  service.close();
+  store.close();
+  const reopened = await Store.open(join(dir, "archive.sqlite"));
+  const next = makeService(reopened);
+  expect(next.snapshot().chats[0].done).toBe(true);
+  next.setChatDone(key, false);
+  await vi.waitFor(() => expect(reopened.pendingCodexArchives()).toEqual([]));
+  expect(setArchived.mock.calls.slice(2)).toEqual([
+    ["chat-thread", false],
+    ["child-thread", false],
+  ]);
+  expect(reopened.listMessages(key).some(({ body }) => body === "Saved reply")).toBe(true);
+  next.close();
+  reopened.close();
+});
+
+it.each([false, true])(
+  "reconciles a timed-out Codex archive change when reversed (was archived: %s)",
+  async (wasArchived) => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = service.newChat();
+    store.rememberCodexThread(key, "chat-thread");
+    let archivedInCodex = false;
+    const setArchived = vi.fn(async (_id: string, archived: boolean) => {
+      archivedInCodex = archived;
+    });
+    agent.setThreadArchived = setArchived;
+    vi.useFakeTimers();
+    try {
+      service.setChatDone(key, wasArchived);
+      await vi.advanceTimersByTimeAsync(0);
+      setArchived.mockClear().mockImplementationOnce(async (_id, archived) => {
+        archivedInCodex = archived;
+        throw new Error("Timed out waiting for the RPC reply.");
+      });
+      service.setChatDone(key, !wasArchived);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(archivedInCodex).toBe(!wasArchived);
+      expect(store.pendingCodexArchives()).toEqual([key]);
+      expect(store.codexThreadsNeedingArchiveChange(key, wasArchived)).toEqual(["chat-thread"]);
+
+      service.setChatDone(key, wasArchived);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(archivedInCodex).toBe(wasArchived);
+      expect(store.pendingCodexArchives()).toEqual([]);
+      await vi.runAllTimersAsync();
+      expect(setArchived.mock.calls).toEqual([
+        ["chat-thread", !wasArchived],
+        ["chat-thread", wasArchived],
+      ]);
+    } finally {
+      service.close();
+      vi.useRealTimers();
+      store.close();
+    }
+  },
+);
+
+it("retries a busy Codex archive after the thread becomes idle", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = service.newChat();
+  store.rememberCodexThread(key, "chat-thread");
+  const setArchived = vi.fn(async () => undefined).mockRejectedValueOnce(new ReviewThreadBusyError());
+  agent.setThreadArchived = setArchived;
+  vi.useFakeTimers();
+  try {
+    service.setChatDone(key, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setArchived).toHaveBeenCalledTimes(1);
+    expect(store.pendingCodexArchives()).toEqual([key]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(setArchived).toHaveBeenCalledTimes(2);
+    expect(store.pendingCodexArchives()).toEqual([]);
+    expect(store.codexThreadNeedsRestore(key, "chat-thread")).toBe(true);
+  } finally {
+    service.close();
+    vi.useRealTimers();
+    store.close();
+  }
+});
+
+it("archives linked PR and specialist threads on entry to Done, including after a merge", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const setArchived = vi.fn(async () => undefined);
+  agent.setThreadArchived = setArchived;
+  const key = "o/r#7";
+  await service.addPr("7");
+  await service.turns.whenIdle(key);
+  store.rememberCodexThread(key, "review-thread");
+  store.rememberCodexThread(key, "specialist-thread");
+
+  service.movePr(key, "done", 0);
+  await vi.waitFor(() => expect(store.pendingCodexArchives()).toEqual([]));
+  expect(setArchived.mock.calls).toEqual([
+    ["specialist-thread", true],
+    ["review-thread", true],
+  ]);
+  service.movePr(key, "needsReview", 0);
+  await vi.waitFor(() => expect(store.pendingCodexArchives()).toEqual([]));
+  setArchived.mockClear();
+  pr.state = "MERGED";
+  await service.syncPr(key);
+  await vi.waitFor(() => expect(store.pendingCodexArchives()).toEqual([]));
+  expect(store.getPr(key)?.section).toBe("done");
+  expect(setArchived.mock.calls).toEqual([
+    ["specialist-thread", true],
+    ["review-thread", true],
+  ]);
+  service.close();
   store.close();
 });
 

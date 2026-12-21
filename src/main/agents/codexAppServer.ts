@@ -270,6 +270,35 @@ export class CodexAppServer {
     return result;
   }
 
+  async setThreadArchived(threadId: string, archived: boolean): Promise<void> {
+    await this.ready;
+    if (archived && (this.turns.has(threadId) || this.unconfirmedTurns.has(threadId))) {
+      const result = fields(await this.request("thread/read", { threadId }));
+      if (fields(fields(result.thread).status).type === "active") {
+        throw new ReviewThreadBusyError("Codex is still finishing the previous turn.");
+      }
+    }
+    try {
+      await this.request(archived ? "thread/archive" : "thread/unarchive", { threadId });
+    } catch (error: unknown) {
+      const missing = `no ${archived ? "" : "archived "}rollout found for thread id ${threadId}`;
+      if (!(error instanceof AppServerError) || error.code !== -32600 || error.message !== missing) {
+        throw error;
+      }
+      // Older servers can reject a repeated archive or restore after the first request succeeded.
+      const result = fields(await this.request("thread/read", { threadId }));
+      const path = fields(result.thread).path;
+      const parts = typeof path === "string" ? path.split(/[\\/]/) : [];
+      const archivedOnDisk = parts.at(-2) === "archived_sessions";
+      const activeOnDisk = parts.at(-5) === "sessions";
+      if (archived ? !archivedOnDisk : !activeOnDisk) throw error;
+    }
+    if (archived) {
+      this.routes.delete(threadId);
+      this.unconfirmedTurns.delete(threadId);
+    }
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -342,7 +371,11 @@ export class CodexAppServer {
     signal?.throwIfAborted();
     const route: Route = { report: (event) => onNativeReviewer?.(event), child: false, onTool };
     // Replayed tool events can arrive in the same batch as the resume response.
-    if (threadId) this.routes.set(threadId, route);
+    if (threadId) {
+      if (conversation.beforeResumeThread) await conversation.beforeResumeThread(threadId);
+      signal?.throwIfAborted();
+      this.routes.set(threadId, route);
+    }
     // Start directly in the existing runtime directory, including for read-only turns.
     const params = { ...options, cwd: this.cwd };
     const result = fields(
@@ -371,6 +404,7 @@ export class CodexAppServer {
       throw new Error("Chat titles require a Codex CLI with isolated tool support.");
     }
     if (signal?.aborted && options.ephemeral) this.unsubscribeEphemeralThread(id);
+    if (!options.ephemeral) conversation.onThread?.(id);
     signal?.throwIfAborted();
     if (this.turns.has(id)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
     const status = fields(thread.status).type;

@@ -23,6 +23,7 @@ import type { UserTagCheck } from "./userTags";
 /** IPC channel names; the main process registers one handler per invoke channel. */
 export const IPC = {
   newChat: "rb:newChat",
+  setChatDone: "rb:setChatDone",
   showTip: "rb:showTip",
   dismissTip: "rb:dismissTip",
   getSnapshot: "rb:getSnapshot",
@@ -73,6 +74,7 @@ export interface ChangeEvent {
 export interface ReviewBuddyApi {
   /** Returns the full queue state. */
   newChat(): Promise<string>;
+  setChatDone(key: string, done: boolean): Promise<void>;
   showTip(key: string): Promise<Tip | null>;
   dismissTip(key: string, hide: boolean): Promise<void>;
   getSnapshot(): Promise<AppSnapshot>;
@@ -114,7 +116,7 @@ export interface ReviewBuddyApi {
   postComment(key: string, body: string, location?: CommentLocation): Promise<PostCommentResult>;
   /** Persists the theme preference to the config file; fails while the file is invalid. */
   setTheme(theme: ThemePreference): Promise<SaveResult>;
-  /** Persists whether the review queue shows the Done section. */
+  /** Persists whether the review queue shows Done PRs and archived conversations. */
   setShowDone(showDone: boolean): Promise<SaveResult>;
   /** Persists the queue column width to the config file; fails while the file is invalid. */
   setListWidth(width: number): Promise<SaveResult>;

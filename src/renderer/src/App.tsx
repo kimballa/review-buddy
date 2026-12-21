@@ -151,6 +151,7 @@ export function App(): ReactElement {
   const reducedMotion: boolean = useReducedMotion(snapshot?.config.prefersReducedMotion ?? null);
 
   const showDone: boolean = showDoneFilter ?? true;
+  const chats = (snapshot?.chats ?? []).filter((chat) => showDone || !chat.done);
   const available = (snapshot?.prs ?? []).filter((pr) => showDone || pr.section !== "done");
   const visible = available.filter(
     (pr) =>
@@ -159,10 +160,11 @@ export function App(): ReactElement {
       (repoFilter === "all" || pr.repo === repoFilter),
   );
   const selected =
-    snapshot?.chats.find((chat) => chat.key === selectedKey) ??
+    chats.find((chat) => chat.key === selectedKey) ??
     visible.find((pr) => pr.key === selectedKey) ??
     (approvalChat?.fromApprovalsMenu && approvalChat.key === selectedKey
-      ? snapshot?.prs.find((pr) => pr.key === selectedKey)
+      ? (snapshot?.chats.find((chat) => chat.key === selectedKey) ??
+        snapshot?.prs.find((pr) => pr.key === selectedKey))
       : undefined);
   const effectiveKey = selected?.key;
   const selectedRef = useRef<string | undefined>(undefined);
@@ -269,6 +271,12 @@ export function App(): ReactElement {
     void window.reviewBuddy.setListWidth(clamped).then((result: SaveResult) => {
       showSaveResult(result);
       setPendingListWidth((current) => (current === clamped ? undefined : current));
+    });
+  }
+
+  function setChatDone(key: string, done: boolean): void {
+    void window.reviewBuddy.setChatDone(key, done).catch(() => {
+      setSaveError(done ? "Could not archive the conversation." : "Could not unarchive the conversation.");
     });
   }
 
@@ -464,7 +472,7 @@ export function App(): ReactElement {
       )}
       <div className="main" style={{ "--list-width": `${listWidth}px` } as CSSProperties}>
         <PrList
-          chats={snapshot.chats}
+          chats={chats}
           prs={visible}
           sectionSizes={sectionSizes}
           selectedKey={effectiveKey}
@@ -472,6 +480,7 @@ export function App(): ReactElement {
           needsApproval={unseenApprovalPrs}
           showDone={showDone}
           onSelect={selectPr}
+          onArchive={(key) => setChatDone(key, true)}
           onMove={(key, section, index) => void window.reviewBuddy.movePr(key, section, index)}
         />
         <PaneDivider
@@ -490,6 +499,7 @@ export function App(): ReactElement {
             attachment={attachments[selected.key]}
             attach={(issue) => setAttachments((current) => ({ ...current, [selected.key]: issue }))}
             onClose={() => selectPr("")}
+            onSetChatDone={(done) => setChatDone(selected.key, done)}
             approvalChat={approvalChat}
             revealedApprovalRef={revealedApprovalRef}
             reviewUpdate={reviewUpdate?.key === selected.key ? reviewUpdate : undefined}

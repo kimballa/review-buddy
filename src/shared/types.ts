@@ -67,6 +67,7 @@ export interface Chat {
   detached: true;
   key: string;
   title: string;
+  done: boolean;
 }
 export type Tip = "mcp" | "checkout" | "reviewers";
 
@@ -222,7 +223,7 @@ export interface ConfigView {
   theme: ThemePreference;
   /** Saved composer cursor shape. */
   cursor: CursorPreference;
-  /** Whether the review queue shows the Done section. */
+  /** Whether the review queue shows Done PRs and archived conversations. */
   showDone: boolean;
   /** Saved queue column width in CSS pixels, before clamping to the window. */
   listWidth: number;

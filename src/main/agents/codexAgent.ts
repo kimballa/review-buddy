@@ -125,6 +125,13 @@ export class CodexAgent implements ReviewAgent {
     return this.appServer(await realpath(resolved.path)).listSkills(refresh);
   }
 
+  async setThreadArchived(threadId: string, archived: boolean): Promise<void> {
+    const resolved = resolveCodexPath(this.codexPath);
+    if (!resolved.ok) throw new Error(resolved.error);
+    if (!resolved.path) throw new Error(CODEX_MISSING_MESSAGE);
+    await this.appServer(await realpath(resolved.path)).setThreadArchived(threadId, archived);
+  }
+
   async summarizeChat(message: string, signal: AbortSignal): Promise<string> {
     const resolved = resolveCodexPath(this.codexPath);
     if (!resolved.ok) throw new Error(resolved.error);
@@ -205,6 +212,7 @@ export class CodexAgent implements ReviewAgent {
         "ReviewBuddy tools require Codex App Server. Install the Codex CLI on PATH or set [tools] codex_path in config.toml.",
       );
     const codex = await this.client();
+    if (conversation.threadId) await conversation.beforeResumeThread?.(conversation.threadId);
     const thread = conversation.threadId
       ? codex.resumeThread(conversation.threadId, this.threadOptions(conversation))
       : codex.startThread(this.threadOptions(conversation));
@@ -213,6 +221,7 @@ export class CodexAgent implements ReviewAgent {
     const { events } = await thread.runStreamed(input, { outputSchema, signal: conversation.signal });
     let text = "";
     for await (const event of events) {
+      if (event.type === "thread.started") conversation.onThread?.(event.thread_id);
       if (event.type === "turn.started") {
         conversation.onChatDelivery?.("accepted");
         text = "";
