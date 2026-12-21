@@ -85,6 +85,8 @@ export interface PrSnapshot {
   ci: CiRollup;
   /** Rolled-up CI status of the commit requested as the previous head, or null when not requested or not found. */
   previousHeadCi: CiRollup | null;
+  /** The previous head's workflow metadata could not be loaded. */
+  previousHeadCiUnavailable?: boolean;
   /** Review threads started by the reviewer. */
   reviewerThreads: number;
   /** How many reviewer threads are unresolved. */
@@ -567,10 +569,19 @@ export class GhCliClient implements GitHubClient {
       headRuns,
       head.oid === previous.oid ? headRuns : this.workflowRunInfo(ref.repo, previous),
     ]);
-    return parsePrResponse(response, login, new Map([...headRunInfo, ...previousRunInfo]));
+    const snapshot = parsePrResponse(
+      response,
+      login,
+      new Map([...(headRunInfo ?? []), ...(previousRunInfo ?? [])]),
+    );
+    if (previousRunInfo === null) {
+      snapshot.previousHeadCi = null;
+      snapshot.previousHeadCiUnavailable = true;
+    }
+    return snapshot;
   }
 
-  private async workflowRunInfo(repo: string, commit: Json): Promise<Map<string, WorkflowRunInfo>> {
+  private async workflowRunInfo(repo: string, commit: Json): Promise<Map<string, WorkflowRunInfo> | null> {
     const runs = new Map<string, WorkflowRunInfo>();
     const sha = text(commit.oid);
     if (!sha || !hasMultiplePullRequestRuns(commit)) return runs;
@@ -597,6 +608,7 @@ export class GhCliClient implements GitHubClient {
       }
     } catch {
       log.warn("gh", `could not resolve workflow pull requests for ${repo}`);
+      return null;
     }
     return runs;
   }

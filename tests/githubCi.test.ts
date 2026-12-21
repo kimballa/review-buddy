@@ -125,6 +125,34 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "resolves repeated workflows with different job names (lookup fails: %s)",
+  async (fails) => {
+    const response = payload([
+      check("FAILURE", 1, "pull_request", "feature", "old gate"),
+      check("SUCCESS", 2, "pull_request", "feature", "replacement gate"),
+    ]);
+    const run = vi.fn(async (args: string[]) => {
+      if (args[1] === "graphql") return JSON.stringify(response);
+      if (fails) throw new Error("Actions temporarily unavailable");
+      return JSON.stringify({
+        workflow_runs: ["cancelled", "success"].map((conclusion, index) => ({
+          html_url: `https://github.com/owner/repo/actions/runs/${index + 1}`,
+          event: "pull_request",
+          conclusion,
+          pull_requests: [{ id: 7 }],
+        })),
+      });
+    });
+    expect((await new GhCliClient(run).fetchPr(pr, "reviewer")).ci).toEqual(
+      fails
+        ? { status: "failing", detail: "1 failing: old gate" }
+        : { status: "passing", detail: "All 1 checks passed" },
+    );
+    expect(run).toHaveBeenCalledTimes(2);
+  },
+);
+
 it("uses the real commit rollup from uv after a failed job was rerun successfully", () => {
   // Run 50427295186: job 155595538859 failed in attempt 1. GraphQL returns the successful
   // replacement job 155598422303 in the commit rollup for the same check suite.
