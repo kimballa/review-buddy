@@ -18,6 +18,7 @@ export interface CheckRunContext {
     ref?: string;
     runNumber: number;
     pullRequestId?: number;
+    cancelled?: boolean;
   };
 }
 
@@ -68,18 +69,30 @@ function outcomeOf(context: CheckContext): ContextOutcome {
 
 function latestChecks(contexts: readonly CheckContext[]): CheckContext[] {
   const latest = new Map<string, number>();
+  const latestWorkflow = new Map<string, number>();
   const keyed = contexts.map((context) => {
     const run = context.kind === "CheckRun" ? context.workflowRun : undefined;
     if (!run) return { context };
     const scope = isPullRequestWorkflow(run.event) ? run.pullRequestId : run.ref;
     if (!scope) return { context };
-    const key = JSON.stringify([run.workflowId, run.event, scope, context.name]);
+    const workflowKey = JSON.stringify([run.workflowId, run.event, scope]);
+    latestWorkflow.set(workflowKey, Math.max(latestWorkflow.get(workflowKey) ?? 0, run.runNumber));
+    const key = JSON.stringify([workflowKey, context.name]);
     latest.set(key, Math.max(latest.get(key) ?? 0, run.runNumber));
-    return { context, key, run };
+    return { context, key, workflowKey, run };
   });
   return keyed
-    .filter(({ context, key, run }) => {
-      if (!key || !run || run.runNumber === latest.get(key)) return true;
+    .filter(({ context, key, workflowKey, run }) => {
+      if (!key || !workflowKey || !run) return true;
+      // A superseded PR workflow can contain failed jobs and unexpanded matrix names.
+      if (
+        isPullRequestWorkflow(run.event) &&
+        run.cancelled &&
+        run.runNumber !== latestWorkflow.get(workflowKey)
+      ) {
+        return false;
+      }
+      if (run.runNumber === latest.get(key)) return true;
       // A cancellation can be superseded only within a known PR.
       const cancelled = context.kind === "CheckRun" && context.conclusion?.toUpperCase() === "CANCELLED";
       return isPullRequestWorkflow(run.event) ? !cancelled : cancelled;
