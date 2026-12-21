@@ -8,6 +8,10 @@ import { slashInvocations } from "../shared/skillInvocations";
 /** Skill name to the path of its `SKILL.md`. */
 export type SkillIndex = ReadonlyMap<string, string>;
 
+export function codexHome(env: Readonly<Record<string, string | undefined>>, homeDir: string): string {
+  return env.CODEX_HOME && isAbsolute(env.CODEX_HOME) ? env.CODEX_HOME : join(homeDir, ".codex");
+}
+
 /**
  * Directories the user's own skills live in: `~/.agents/skills`, then Codex's skills folder
  * (`$CODEX_HOME/skills`, or `~/.codex/skills` when `CODEX_HOME` is not an absolute path).
@@ -20,9 +24,7 @@ export function personalSkillRoots(
   env: Readonly<Record<string, string | undefined>>,
   homeDir: string,
 ): string[] {
-  const codexHome: string =
-    env.CODEX_HOME && isAbsolute(env.CODEX_HOME) ? env.CODEX_HOME : join(homeDir, ".codex");
-  return [join(homeDir, ".agents", "skills"), join(codexHome, "skills")];
+  return [join(homeDir, ".agents", "skills"), join(codexHome(env, homeDir), "skills")];
 }
 
 /**

@@ -1,7 +1,10 @@
-// Codex enforces the filesystem boundary. ReviewBuddy grants user-approved reads for one turn.
+// Codex enforces the filesystem boundary. ReviewBuddy grants additional reads for one turn.
+import { realpathSync, statSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { checkoutPath, requireCanonicalCheckout, type AgentTurnSettings } from "../config";
+import { codexHome, personalSkillRoots } from "../skillFiles";
 import { findOnPath } from "../toolPaths";
 
 const READ_PROFILE = "reviewbuddy";
@@ -76,6 +79,78 @@ export async function reviewPermissions(
       approvalPolicy: profile === FULL_PROFILE ? "never" : READ_APPROVAL_POLICY,
     },
   };
+}
+
+function containsPath(directory: string, path: string): boolean {
+  const suffix = relative(directory, path);
+  return suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix);
+}
+
+function installedSkillRoots(): string[] {
+  const home = homedir();
+  const codexDirectory = codexHome(process.env, home);
+  const [userSkills, codexSkills] = personalSkillRoots(process.env, home);
+  const roots = [
+    [home, userSkills],
+    [codexDirectory, codexSkills],
+    [codexDirectory, join(codexDirectory, "plugins", "cache")],
+  ];
+  const directories: string[] = [];
+  for (const [base, root] of roots) {
+    try {
+      // Resolve the user's home directories, then reject redirects anywhere below them.
+      const expected = join(realpathSync(base), relative(base, root));
+      if (realpathSync(root) === expected && statSync(expected).isDirectory()) {
+        directories.push(expected);
+      }
+    } catch {
+      // Skill roots are optional and may be removed while Codex is running.
+    }
+  }
+  return directories;
+}
+
+export function areEnabledSkillReads(
+  paths: readonly string[],
+  listSkills: () => Promise<string[]>,
+): false | Promise<boolean> {
+  if (!paths.length) return false;
+  const roots = installedSkillRoots();
+  const underSkillRoot = (path: string): boolean =>
+    roots.some((root) => path !== root && containsPath(root, path));
+  if (!paths.every(underSkillRoot)) return false;
+  return checkEnabledSkillReads(paths, listSkills, underSkillRoot);
+}
+
+async function checkEnabledSkillReads(
+  paths: readonly string[],
+  listSkills: () => Promise<string[]>,
+  underSkillRoot: (path: string) => boolean,
+): Promise<boolean> {
+  // Check the actual targets and grant only the canonical paths that were requested.
+  try {
+    if (!(await Promise.all(paths.map(async (path) => (await realpath(path)) === path))).every(Boolean))
+      return false;
+  } catch {
+    return false;
+  }
+
+  const skillDirectories: string[] = [];
+  for (const skill of await listSkills()) {
+    const directory = dirname(skill);
+    if (
+      basename(skill) !== "SKILL.md" ||
+      !underSkillRoot(directory) ||
+      !paths.some((path) => containsPath(directory, path))
+    )
+      continue;
+    try {
+      if ((await realpath(skill)) === skill) skillDirectories.push(directory);
+    } catch {
+      // The skill may have been removed since discovery.
+    }
+  }
+  return paths.every((path) => skillDirectories.some((directory) => containsPath(directory, path)));
 }
 
 async function executableReads(paths: Array<string | undefined>): Promise<Record<string, "read">> {
