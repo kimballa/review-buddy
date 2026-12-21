@@ -1,4 +1,5 @@
-import { createTwoFilesPatch } from "diff";
+import { createRequire } from "node:module";
+import { Worker } from "node:worker_threads";
 import type { ChangedFile } from "./github";
 
 export function hasAllHunks(file: ChangedFile): boolean {
@@ -40,11 +41,37 @@ export function patchFromFiles(files: ChangedFile[], expectedCount: number): str
 }
 
 /** Reconstruct hunks from the exact before and after texts when GitHub omits a file patch. */
-export function diffFileContents(before: string, after: string): string {
+export async function diffFileContents(before: string, after: string, signal?: AbortSignal): Promise<string> {
   if (before.includes("\0") || after.includes("\0")) return "";
-  const patch = createTwoFilesPatch("before", "after", before, after, undefined, undefined, {
-    timeout: 1_000,
-  });
-  const hunk = patch?.indexOf("\n@@ ") ?? -1;
-  return hunk < 0 ? "" : (patch ?? "").slice(hunk + 1);
+  signal?.throwIfAborted();
+  const worker = new Worker(
+    `
+      const { parentPort, workerData } = require("node:worker_threads");
+      const { createTwoFilesPatch } = require(workerData.module);
+      const patch = createTwoFilesPatch("before", "after", workerData.before, workerData.after, undefined, undefined, {
+        timeout: 1_000,
+      }) ?? "";
+      const hunk = patch.indexOf("\\n@@ ");
+      parentPort.postMessage(hunk < 0 ? "" : patch.slice(hunk + 1));
+    `,
+    {
+      eval: true,
+      workerData: { module: createRequire(import.meta.url).resolve("diff"), before, after },
+    },
+  );
+  const terminate = (): void => {
+    void worker.terminate();
+  };
+  signal?.addEventListener("abort", terminate, { once: true });
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      worker.once("message", resolve);
+      worker.once("error", reject);
+      worker.once("exit", () => {
+        reject(signal?.reason ?? new Error("File diff worker exited before producing a patch."));
+      });
+    });
+  } finally {
+    signal?.removeEventListener("abort", terminate);
+  }
 }

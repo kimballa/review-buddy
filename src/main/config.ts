@@ -54,6 +54,8 @@ export interface AgentConfig {
   sandboxMode: AgentSandboxMode;
   /** Opt-in network access for agent commands (e.g. `gh`); honored by Codex in `workspace-write`. */
   networkAccess: boolean;
+  /** Per-turn tool call limit. Omitted or null leaves tools uncapped. */
+  maxToolCalls?: number | null;
   /** Token passed to Codex as `GH_TOKEN` when non-empty; intended to be a read-only fine-grained token. */
   githubToken: string;
 }
@@ -61,7 +63,7 @@ export interface AgentConfig {
 /** Saved settings that can be applied independently to each agent turn. */
 export type AgentTurnSettings = Pick<
   AgentConfig,
-  "model" | "reasoningEffort" | "sandboxMode" | "networkAccess"
+  "model" | "reasoningEffort" | "sandboxMode" | "networkAccess" | "maxToolCalls"
 >;
 
 /** Window layout from the `[window]` table, kept together because the queue width is relative to the window. */
@@ -129,6 +131,12 @@ export interface AppConfig {
 
 const DEFAULT_POLL_SECONDS: number = 90;
 
+function toolCallLimit(value: unknown): number | null {
+  if (value == null || (typeof value === "string" && value.trim() === "")) return null;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
+  throw new Error("Max tool calls must be a nonnegative whole number or empty.");
+}
+
 function reviewerLimits(
   soft: unknown,
   hard: unknown,
@@ -178,6 +186,7 @@ export function defaultConfig(): AppConfig {
       reasoningEffort: "",
       sandboxMode: "read-only",
       networkAccess: false,
+      maxToolCalls: null,
       githubToken: "",
     },
     tools: { ghPath: "", codexPath: "" },
@@ -289,6 +298,7 @@ export function parseConfig(text: string): AppConfig {
       reasoningEffort: str(data.reasoning, str(agent.reasoning_effort, "")).trim(),
       sandboxMode: sandbox === "workspace-write" || sandbox === "danger-full-access" ? sandbox : "read-only",
       networkAccess: agent.network_access === true,
+      maxToolCalls: toolCallLimit(agent.max_tool_calls),
       githubToken: str(agent.github_token, ""),
     },
     tools: {
@@ -374,6 +384,8 @@ max_patch_preview_bytes = ${config.patchPreviewBytes}
 max_patch_preview_lines = ${config.patchPreviewLines}
 # Maximum GitHub requests used to reconstruct an unavailable patch.
 max_patch_api_calls = ${config.maxPatchApiCalls}
+# Per-turn agent tool budget. Empty is uncapped and zero disables tools.
+max_tool_calls = ${tomlValue(config.agent.maxToolCalls ?? "")}
 # Absolute parent directory for temporary patches. Empty uses the OS temp directory.
 patch_temp_directory = ${tomlValue(config.patchTempDirectory)}
 # Codex sandbox: "read-only" (default), "workspace-write", or "danger-full-access".
@@ -510,6 +522,7 @@ export function settingsView(config: AppConfig, trackedRepos: string[]): Setting
     patchPreviewBytes: config.patchPreviewBytes,
     patchPreviewLines: config.patchPreviewLines,
     maxPatchApiCalls: config.maxPatchApiCalls,
+    maxToolCalls: agent.maxToolCalls ?? null,
     patchTempDirectory: config.patchTempDirectory,
     defaultPatchTempDirectory: tmpdir(),
     autoApprove: config.autoApprove,
@@ -543,6 +556,7 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
     "patchPreviewBytes",
     "patchPreviewLines",
     "maxPatchApiCalls",
+    "maxToolCalls",
     "patchTempDirectory",
     "autoApprove",
     "reviewerSoftLimit",
@@ -678,6 +692,8 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
       reasoningEffort: editedText("reasoningEffort", "Reasoning level", config.agent.reasoningEffort),
       sandboxMode: sandboxMode ?? config.agent.sandboxMode,
       networkAccess: networkAccess ?? config.agent.networkAccess,
+      maxToolCalls:
+        fields.maxToolCalls === undefined ? config.agent.maxToolCalls : toolCallLimit(fields.maxToolCalls),
       githubToken: editedText("githubToken", "GitHub token", config.agent.githubToken),
     },
     tools: {

@@ -50,6 +50,7 @@ interface FakePrState {
   changedFiles?: number;
   diffTooLarge?: boolean;
   omittedHunks?: number;
+  failedFilePage?: number;
   threads: Array<{ isResolved: boolean; author: string }>;
   checks: Array<{ __typename: "CheckRun"; name: string; status: string; conclusion: string | null }>;
 }
@@ -164,11 +165,17 @@ async function stubGh(args: string[], input?: string): Promise<string> {
   if (args[0] === "api" && args[1] === "user") return "reviewer\n";
   if (args.includes(".head.sha")) return pr.head + "\n";
   if (args.includes(".merge_base_commit.sha")) return "1".repeat(40);
-  if (args.some((arg) => arg.startsWith("repos/o/r/contents/"))) {
-    return args.some((arg) => arg.endsWith("ref=" + pr.head)) ? "fresh text\n" : "old text\n";
+  if (args[1]?.startsWith("repos/o/r/git/trees/")) {
+    return Array.from({ length: pr.omittedHunks ?? 1 }, (_, i) =>
+      JSON.stringify({ path: "orders/changed-" + i + ".py", sha: "2".repeat(40) }),
+    ).join("\n");
+  }
+  if (args[1]?.startsWith("repos/o/r/git/blobs/")) {
+    return Buffer.from(args[1].endsWith("3".repeat(40)) ? "fresh text\n" : "old text\n").toString("base64");
   }
   const page = Number(args.find((arg) => arg.includes("/files?"))?.match(/&page=(\d+)$/)?.[1]);
   if (args[1] === "--paginate" || page) {
+    if (page === pr.failedFilePage) throw new Error("GitHub timed out on the files page.");
     if (pr.diffTooLarge) {
       return Array.from({ length: pr.changedFiles ?? 3 }, (_, i) =>
         JSON.stringify({
@@ -176,6 +183,7 @@ async function stubGh(args: string[], input?: string): Promise<string> {
           status: "modified",
           additions: 1,
           deletions: 1,
+          sha: "3".repeat(40),
           patch: i < (pr.omittedHunks ?? 1) ? undefined : "@@ -1 +1 @@\n-old\n+" + pr.head,
         }),
       )
@@ -1676,10 +1684,16 @@ describe("ReviewService", () => {
     }
   });
 
-  it("keeps the full diff available when a single long line exceeds the byte limit", async () => {
+  it("keeps the full oversized diff available when the persisted thread resumes after restart", async () => {
     patchText = "+é".repeat(100_000) + "\n+tail\n";
-    const store = await Store.open(":memory:");
-    const service = makeService(store);
+    new ConfigFile(join(dir, "config.toml")).save({
+      ...defaultConfig(),
+      defaultRepo: "o/r",
+      patchTempDirectory: dir,
+    });
+    const database = join(dir, "restart.sqlite");
+    let store = await Store.open(database);
+    let service = makeService(store);
     try {
       await service.addPr("7");
       await service.turns.whenIdle("o/r#7");
@@ -1689,6 +1703,17 @@ describe("ReviewService", () => {
       expect(prompt).not.toContain("+tail");
       expect(readFileSync(path!, "utf8")).toBe(patchText);
       expect(calls.some((args) => args.some((arg) => arg.includes("/files?")))).toBe(false);
+      service.close();
+      store.close();
+      store = await Store.open(database);
+      service = makeService(store);
+      service.sendMessage("o/r#7", "Read the full patch.");
+      await service.turns.whenIdle("o/r#7");
+      expect(agent.contexts.at(-1)?.threadId).toBeTruthy();
+      expect(agent.contexts.at(-1)?.patchDirectories).toEqual(agent.contexts[0].patchDirectories);
+      expect(readFileSync(path!, "utf8")).toBe(patchText);
+      service.stopTracking("o/r#7");
+      expect(() => readFileSync(path!, "utf8")).toThrow("ENOENT");
     } finally {
       service.close();
       store.close();
@@ -1697,7 +1722,7 @@ describe("ReviewService", () => {
 
   it.each([
     { count: 340, budget: 1, pages: 1, reads: 0, gap: "GitHub returned 100 of 340 changed files." },
-    { count: 3, budget: 4, pages: 1, reads: 2, gap: "2 files have no textual hunks available." },
+    { count: 3, budget: 5, pages: 1, reads: 2, gap: "2 files have no textual hunks available." },
   ])(
     "uses at most $budget GitHub calls for patch reconstruction",
     async ({ count, budget, pages, reads, gap }) => {
@@ -1717,10 +1742,12 @@ describe("ReviewService", () => {
         expect(agent.prompts[0]).toContain(`limited to ${budget} GitHub API calls`);
         expect(agent.prompts[0]).toContain(gap);
         expect(calls.filter((args) => args.some((arg) => arg.includes("/files?")))).toHaveLength(pages);
-        expect(calls.filter((args) => args.includes(".merge_base_commit.sha"))).toHaveLength(
-          budget - pages - reads,
-        );
-        expect(calls.filter((args) => args.some((arg) => arg.includes("/contents/")))).toHaveLength(reads);
+        expect(
+          calls.filter(
+            (args) => args.includes(".merge_base_commit.sha") || args[1]?.startsWith("repos/o/r/git/trees/"),
+          ),
+        ).toHaveLength(budget - pages - reads);
+        expect(calls.filter((args) => args[1]?.startsWith("repos/o/r/git/blobs/"))).toHaveLength(reads);
         expect(store.getPr("o/r#7")?.lastReviewedSha).toBe(pr.head);
       } finally {
         service.close();
@@ -1728,6 +1755,33 @@ describe("ReviewService", () => {
       }
     },
   );
+
+  it("uses files from completed pages and revisits incomplete coverage on the next revision", async () => {
+    pr.changedFiles = 340;
+    pr.diffTooLarge = true;
+    pr.failedFilePage = 2;
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    try {
+      await service.addPr("7");
+      await service.turns.whenIdle("o/r#7");
+      expect(agent.prompts[0]).toContain("file list stopped at page 2");
+      expect(agent.prompts[0]).toContain("orders/changed-99.py");
+      expect(store.lastPatchIncomplete("o/r#7")).toBe(true);
+      pr.failedFilePage = undefined;
+      pr.diffTooLarge = false;
+      pr.changedFiles = 5;
+      pr.head = "bbbbbbb2";
+      await service.pollPr("o/r#7");
+      await service.turns.whenIdle("o/r#7");
+      expect(agent.prompts[1]).toContain("The previous review had incomplete patch coverage.");
+      expect(agent.prompts[1]).toContain(patchText.trim());
+      expect(store.lastPatchIncomplete("o/r#7")).toBe(false);
+    } finally {
+      service.close();
+      store.close();
+    }
+  });
 
   it("posts a confirmed comment with gh and records it, and refuses empty or failed ones", async () => {
     const store = await Store.open(":memory:");
@@ -2945,6 +2999,7 @@ describe("chat review controls", () => {
       if (prompt.startsWith("Fold the specialist feedback")) {
         expect(conversation.mainConversation).toBe(true);
         expect(prompt).toContain("The backfill may block writes.");
+        expect(prompt).toContain(patchText.trim());
         if (++combinations === 1)
           throw new ReviewThreadBusyError("Codex is still finishing the previous turn.");
         return { threadId: conversation.threadId, text: "Combined specialist report." };

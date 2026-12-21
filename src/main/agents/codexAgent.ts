@@ -147,8 +147,10 @@ export class CodexAgent implements ReviewAgent {
 
   /** @inheritdoc */
   async runTurn(conversation: AgentConversation, prompt: string): Promise<AgentReply> {
+    const settings = conversation.settings ?? this.config;
+    const limit = settings.maxToolCalls;
     // A resumed Codex thread already holds the backscroll; a new one gets the stored history.
-    const input: string = conversation.threadId ? prompt : withHistory(conversation, prompt);
+    const input: string = conversation.threadId && limit !== 0 ? prompt : withHistory(conversation, prompt);
     const outputSchema = conversation.reviewerNames
       ? {
           type: "object",
@@ -164,9 +166,28 @@ export class CodexAgent implements ReviewAgent {
     if (resolved.path) {
       const codexPath = await realpath(resolved.path);
       const server = this.appServer(codexPath);
-      const settings = conversation.settings ?? this.config;
       const model = conversation.model || settings.model;
       const effort = conversation.reasoning || settings.reasoningEffort;
+      if (limit === 0) {
+        const generation = { model: model || undefined, effort: effort || undefined };
+        const { text } = await server.runTurn(
+          "",
+          {
+            ...generation,
+            ephemeral: true,
+            isolatedDynamicTools: true,
+            environments: [],
+            sandbox: "read-only",
+            approvalPolicy: "never",
+            config: { project_root_markers: [], features: { hooks: false } },
+          },
+          generation,
+          input + "\n\nTools are disabled for this turn. Review the supplied evidence and state any gaps.",
+          outputSchema,
+          { ...conversation, threadId: "", mainConversation: false, tools: undefined, skills: [] },
+        );
+        return { text, threadId: "" };
+      }
       const permissions = await reviewPermissions(
         settings,
         this.runtimeDirectory,
@@ -195,6 +216,9 @@ export class CodexAgent implements ReviewAgent {
         },
         [
           input,
+          limit != null
+            ? `Use at most ${limit} tools in this turn. Leave enough budget to report your findings.`
+            : "",
           checkout
             ? `Use the configured checkout as the shell working directory for this PR: ${checkout}.`
             : "",
@@ -205,10 +229,10 @@ export class CodexAgent implements ReviewAgent {
           .filter(Boolean)
           .join("\n\n"),
         outputSchema,
-        conversation,
+        { ...conversation, settings },
       );
     }
-    if (conversation.tools?.specs.length)
+    if (conversation.tools?.specs.length || limit != null)
       throw new Error(
         "ReviewBuddy tools require Codex App Server. Install the Codex CLI on PATH or set [tools] codex_path in config.toml.",
       );

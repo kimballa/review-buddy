@@ -277,6 +277,19 @@ function ConfigFields({
         ))}
         {textInput("patchTempDirectory", "Patch temp directory", settings.defaultPatchTempDirectory)}
         <label>
+          Max tool calls per turn
+          <input
+            type="number"
+            min={0}
+            step={1}
+            placeholder="Unlimited"
+            value={current.maxToolCalls ?? ""}
+            onChange={(event) =>
+              change("maxToolCalls", event.target.value === "" ? null : event.target.valueAsNumber)
+            }
+          />
+        </label>
+        <label>
           Sandbox mode
           <select
             className="sandbox-select"

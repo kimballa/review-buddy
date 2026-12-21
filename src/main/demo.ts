@@ -6,7 +6,7 @@ import type { CheckContext } from "../shared/ciStatus";
 import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
 import type { CiResult, MessageRole, PrRef, PrState, SectionId, ToolCallDetails } from "../shared/types";
 import { issueDiscussion } from "../shared/issueDiscussion";
-import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot } from "./github";
+import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot, ReviewPatch } from "./github";
 import type { Store } from "./store";
 
 interface DemoPr {
@@ -286,6 +286,7 @@ export class DemoGitHub implements GitHubClient {
       state: demo?.state ?? "open",
       headSha: `demo${ref.number}0000000000000000000000000000000000`.slice(0, 40),
       baseSha: "",
+      updatedAt: "",
       headAuthor: demo?.author ?? "octocat",
       ci: rollUpCi(checks),
       previousHeadCi: null,
@@ -306,8 +307,8 @@ export class DemoGitHub implements GitHubClient {
   }
 
   /** @inheritdoc */
-  async fetchDiffFromFiles(): Promise<string> {
-    return DEMO_DIFF;
+  async fetchDiffFromFiles(): Promise<ReviewPatch> {
+    return { patch: DEMO_DIFF, incomplete: false };
   }
 
   /** @inheritdoc */

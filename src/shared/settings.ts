@@ -36,6 +36,7 @@ export interface SettingsFields {
   patchPreviewBytes: number;
   patchPreviewLines: number;
   maxPatchApiCalls: number;
+  maxToolCalls: number | null;
   patchTempDirectory: string;
   autoApprove: boolean;
   reviewerSoftLimit: number;

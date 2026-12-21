@@ -343,3 +343,14 @@ it("round trips the patch limits and temp location through TOML and Edit config"
     "absolute patch temp directory",
   );
 });
+
+it("distinguishes zero agent tool calls from an empty limit", () => {
+  const config = parseConfig("[agent]\nmax_tool_calls=0");
+  expect(settingsView(config, []).maxToolCalls).toBe(0);
+  expect(parseConfig(renderConfig(config)).agent.maxToolCalls).toBe(0);
+  expect(applySettings(config, { maxToolCalls: 3 }).agent.maxToolCalls).toBe(3);
+  expect(applySettings(config, { maxToolCalls: null }).agent.maxToolCalls).toBeNull();
+  expect(applySettings(config, { maxToolCalls: "" }).agent.maxToolCalls).toBeNull();
+  expect(parseConfig('[agent]\nmax_tool_calls=""').agent.maxToolCalls).toBeNull();
+  expect(() => applySettings(config, { maxToolCalls: -1 })).toThrow("Max tool calls");
+});

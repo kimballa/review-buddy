@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { log } from "./log";
+import { protectPrivateDirectory } from "./statePermissions";
+import type { Store } from "./store";
 
 export function patchPreview(patch: string, maxBytes: number, maxLines: number): string {
   let end = 0;
@@ -19,21 +21,25 @@ export function patchPreview(patch: string, maxBytes: number, maxLines: number):
   return bytes.toString("utf8", 0, length);
 }
 
-/** Private patch files that stay readable by this PR's agents throughout the app session. */
+/** Private patch files stay readable when a tracked PR's conversation resumes. */
 export class PatchFiles {
-  private readonly directories = new Map<string, Map<string, string>>();
+  constructor(private readonly store: Store) {}
 
   save(key: string, parent: string, patch: string): string {
     const configured = parent || tmpdir();
     if (!isAbsolute(configured)) throw new Error("Enter an absolute patch temp directory.");
     try {
       const root = realpathSync(configured);
-      const paths = this.directories.get(key) ?? new Map<string, string>();
-      let directory = paths.get(root);
+      let directory = this.roots(key).find((path) => dirname(path) === root);
       if (!directory) {
         directory = mkdtempSync(join(root, "reviewbuddy-"));
-        paths.set(root, directory);
-        this.directories.set(key, paths);
+        try {
+          protectPrivateDirectory(directory);
+          this.store.rememberPatchDirectory(key, directory);
+        } catch (error) {
+          rmSync(directory, { recursive: true, force: true });
+          throw error;
+        }
       }
       const name = createHash("sha256").update(patch).digest("hex") + ".patch";
       const path = join(directory, name);
@@ -52,7 +58,17 @@ export class PatchFiles {
   }
 
   roots(key: string): string[] {
-    return [...(this.directories.get(key)?.values() ?? [])];
+    return this.store.patchDirectories(key).filter((directory) => this.isPrivate(directory));
+  }
+
+  lostFiles(key: string): boolean {
+    return this.store.patchDirectories(key).some((directory) => !this.isPrivate(directory));
+  }
+
+  forgetMissing(key: string): void {
+    for (const directory of this.store.patchDirectories(key)) {
+      if (!this.isPrivate(directory)) this.store.forgetPatchDirectory(key, directory);
+    }
   }
 
   remove(key: string): void {
@@ -63,10 +79,19 @@ export class PatchFiles {
         log.warn("agent", "could not remove temporary patches for " + key);
       }
     }
-    this.directories.delete(key);
   }
 
-  close(): void {
-    for (const key of this.directories.keys()) this.remove(key);
+  private isPrivate(directory: string): boolean {
+    try {
+      if (!isAbsolute(directory) || !/^reviewbuddy-[a-zA-Z0-9]{6}$/.test(basename(directory))) return false;
+      const stat = lstatSync(directory);
+      return (
+        stat.isDirectory() &&
+        realpathSync(directory) === directory &&
+        (!process.getuid || (stat.uid === process.getuid() && (stat.mode & 0o077) === 0))
+      );
+    } catch {
+      return false;
+    }
   }
 }
