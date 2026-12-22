@@ -28,8 +28,7 @@ findings list is a good result. Silently drop findings that fall below the bar, 
 asks for them.
 
 Raise problems this PR introduces or worsens that are likely to matter in normal use, that break a
-documented project rule, or that plausibly cause data loss, corruption, a security or
-tenant-isolation breach, or an outage.
+documented project rule, or that plausibly cause serious issues.
 
 Do not raise:
 

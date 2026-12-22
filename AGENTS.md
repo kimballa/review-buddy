@@ -97,6 +97,7 @@ rsvg-convert -w 1024 -h 1024 assets/icon.svg -o assets/icon.png   # brew install
 ## Layout
 
 - `src/main/`: Electron main process: config, SQLite state, `gh` client, poller, agents, turn queue.
+  The system prompt is in `prompts/`.
 - `src/preload/`: the validated IPC bridge exposed to the renderer.
 - `src/renderer/`: React UI and styles.
 - `src/shared/`: pure logic used by both sides (PR input parsing, sections, CI status, code refs).

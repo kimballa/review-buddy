@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import system from "./system.md?raw";
+import system from "./prompts/system.md?raw";
+import { formatMemories, type Memories } from "./memories";
 import type { ReviewThread } from "./github";
 import { DEFAULT_PATCH_PREVIEW_BYTES, DEFAULT_PATCH_PREVIEW_LINES } from "../shared/settings";
 import { patchPreview } from "./patchFiles";
@@ -49,6 +50,8 @@ export interface PromptContext {
   /** Whether the agent has network access (and so can run `gh` itself). */
   networkAccess: boolean;
   toolsDisabled?: boolean;
+  /** Lasting guidance saved by the reviewer. */
+  memories: Memories;
   patchPreview?: { text: string; file?: string };
 }
 
@@ -121,6 +124,7 @@ function preamble(context: PromptContext): string {
     "The reviewer's personal code paths for this repository (changes there deserve more attention):\n" +
       paths,
     checkout,
+    formatMemories(context.memories),
   ].join("\n\n");
 }
 

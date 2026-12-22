@@ -1,6 +1,6 @@
 // Electron main-process entry: wires config, state, GitHub, the agent, IPC, and the app windows.
 
-import { existsSync, cpSync, rmSync } from "node:fs";
+import { existsSync, cpSync, mkdirSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { BrowserWindow, Menu, app, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
@@ -402,8 +402,9 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.setListWidth, (_event, width: unknown) => {
     return typeof width === "number" && Number.isFinite(width) ? service.setListWidth(width) : { ok: true };
   });
-  ipcMain.handle(IPC.decideProposal, (_event, id: unknown, approve: unknown) => {
-    return typeof id === "number" ? service.decideProposal(id, approve === true) : { ok: true };
+  ipcMain.handle(IPC.decideProposal, (_event, id: unknown, approve: unknown, scope: unknown) => {
+    const memoryScope = scope === "global" || scope === "repository" ? scope : undefined;
+    return typeof id === "number" ? service.decideProposal(id, approve === true, memoryScope) : { ok: true };
   });
   ipcMain.handle(IPC.openExternal, async (_event, url: unknown) => {
     if (typeof url === "string" && isGithubHttpsUrl(url)) await shell.openExternal(url);
@@ -417,6 +418,10 @@ function registerIpc(service: ReviewService): void {
     if (failure) log.warn("app", `could not open skill ${name}: ${failure}`);
   });
   ipcMain.handle(IPC.openPrompts, () => shell.openPath(service.promptsDir));
+  ipcMain.handle(IPC.openMemories, () => {
+    mkdirSync(service.memoriesDir, { recursive: true });
+    return shell.openPath(service.memoriesDir);
+  });
   ipcMain.handle(IPC.saveReviewers, (_event, value: unknown, baseline: unknown) =>
     Array.isArray(baseline)
       ? service.saveReviewers(value, baseline)

@@ -16,6 +16,7 @@ const context: PromptContext = {
   personalCodePaths: [],
   workingDirectory: "",
   networkAccess: false,
+  memories: { global: [], repository: [] },
 };
 
 describe("prompt bounds", () => {

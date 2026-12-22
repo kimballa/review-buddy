@@ -26,6 +26,7 @@ ReviewBuddy is a local Electron app giving a curated inbox of the PRs the user r
 | What | Where | Format |
 | --- | --- | --- |
 | Local state | `ReviewBuddy` folder under XDG data home (`$XDG_DATA_HOME` or `~/.local/share`) | SQLite database |
+| Memories | `memories/` in the config folder, and `.ReviewBuddy/memories/` in a repository checkout | Markdown, hand-editable |
 | User preferences | `ReviewBuddy` folder under XDG config (`$XDG_CONFIG_HOME` or `~/.config`) | conf file (TOML or INI-like; hand-editable) |
 
 Preferences include: default repository (used when a bare PR number is typed), theme mode (system/light/dark), per-repository personal code paths, poll interval, agent settings.
@@ -39,7 +40,7 @@ Use the `gh` CLI for all GitHub access (no custom client). While running, poll e
 - v1 uses only the **Codex agent**, built on the Codex SDK (`@openai/codex-sdk`), running on the user's account, so their skills/plugins are available. Call the SDK directly with no provider-neutral wrapper. It analyzes PRs and updates, writes summaries/notes, classifies sections, recommends which comment threads to close.
 - Put the agent behind a small internal interface (`runTurn(conversation, prompt)`) so tests can use a fake agent; the app must run and be testable with a fake agent when no Codex credentials exist.
 - JEV classification agent is v2; out of scope.
-- ReviewBuddy can propose configuration changes through `ProposeConfigChange`. Only explicit approval in Proposals applies a change.
+- ReviewBuddy can propose configuration changes and lasting review guidance (memories) through `ProposeConfigChange`. Only explicit approval in Proposals applies a change.
 
 ## Queue and adding PRs
 
@@ -104,8 +105,6 @@ Turns are short. When the poller sees a new commit/comment on a PR whose convers
 
 ## Open questions (resolve pragmatically, document choices in README)
 
-- Does the Codex SDK share Codex's memory folder? Not required for v1.
-- Where agent memories live: not in v1.
 - Front-end change closer-look criteria: leave configurable in the triage prompt.
 
 ## v1 Acceptance criteria

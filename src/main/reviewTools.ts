@@ -1,6 +1,7 @@
 import { reviewersFor } from "./config";
 import { z } from "zod";
 import { REPO_PATTERN } from "../shared/prInput";
+import { MEMORY_NAME } from "./memories";
 import { validateProposal } from "../shared/directives";
 import { MAX_POLL_SECONDS, MIN_POLL_SECONDS } from "../shared/settings";
 import type { ConfigProposal, Issue, IssueFields, Reviewer } from "../shared/types";
@@ -87,9 +88,15 @@ const reviewer = z.strictObject({
   trigger: z.string().trim().min(1),
   instruction: z.string().trim().min(1),
 });
+const memory = z.strictObject({
+  scope: z.enum(["global", "repository"]),
+  repo: repo.optional(),
+  name: z.string().regex(MEMORY_NAME),
+  text: z.string().trim().min(1).max(2000),
+});
 export const proposeConfigChangeTool = tool(
   "ProposeConfigChange",
-  "Queue a suggestion for explicit approval in Proposals. Use owner/repo for default_repo, whole seconds (15 to 86400) for poll_interval_seconds, or the complete replacement list of paths for this PR's repository for personal_code_paths. For working_directory provide {repo,path} with an absolute path. For add_reviewer provide {repo,name,trigger,instruction}.",
+  "Queue a suggestion for explicit approval in Proposals. Use owner/repo for default_repo, whole seconds (15 to 86400) for poll_interval_seconds, or the complete replacement list of paths for this PR's repository for personal_code_paths. For working_directory provide {repo,path} with an absolute path. For add_reviewer provide {repo,name,trigger,instruction}. For memory provide {scope,name,text}, plus repo for a repository memory in standalone chat. The name is a short lowercase slug, and an existing name is replaced.",
   {
     key: {
       type: "string",
@@ -99,12 +106,14 @@ export const proposeConfigChangeTool = tool(
         "personal_code_paths",
         "working_directory",
         "add_reviewer",
+        "memory",
       ],
     },
     value: {
       anyOf: [
         z.toJSONSchema(checkout),
         z.toJSONSchema(reviewer),
+        z.toJSONSchema(memory),
         string,
         { type: "integer", minimum: MIN_POLL_SECONDS, maximum: MAX_POLL_SECONDS },
         { type: "array", items: string },
@@ -121,6 +130,11 @@ export function configProposal(value: unknown): Pick<ConfigProposal, "key" | "va
     const reason = z.string().trim().min(1).parse(args.reason);
     const value = (args.key === "working_directory" ? checkout : reviewer).parse(args.value);
     return { key: args.key, value, reason };
+  }
+  if (args.key === "memory") {
+    const reason = z.string().trim().min(1).parse(args.reason);
+    const { repo = "", ...value } = memory.parse(args.value);
+    return { key: args.key, value: { ...value, repo }, reason };
   }
   const proposal = validateProposal(args);
   if (!proposal || !proposal.reason.trim())

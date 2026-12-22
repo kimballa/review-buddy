@@ -109,6 +109,7 @@ describe("SQLite migrations", () => {
       "022-first-look-pending",
       "023-patch-files",
       "024-permission-timeouts",
+      "025-memory-tool",
     ]);
     expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_context'").get()).toBeUndefined();
     check.close();
@@ -126,7 +127,7 @@ describe("SQLite migrations", () => {
     previous.exec(`
       DROP TABLE patch_files;
       ALTER TABLE prs DROP COLUMN last_patch_incomplete;
-      DELETE FROM schema_migrations WHERE name = '023-patch-files';
+      DELETE FROM schema_migrations WHERE name IN ('023-patch-files', '025-memory-tool');
       UPDATE schema_migrations SET name = '023-permission-timeouts' WHERE name = '024-permission-timeouts';
     `);
     previous.close();

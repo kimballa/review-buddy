@@ -171,7 +171,22 @@ export type ProposalStatus = "pending" | "approved" | "rejected";
 
 /** Config keys an agent may propose to change; anything else is rejected at parse time. */
 export type ProposableConfigKey =
-  "working_directory" | "add_reviewer" | "default_repo" | "personal_code_paths" | "poll_interval_seconds";
+  | "working_directory"
+  | "add_reviewer"
+  | "default_repo"
+  | "personal_code_paths"
+  | "poll_interval_seconds"
+  | "memory";
+
+export type MemoryScope = "global" | "repository";
+
+/** Lasting reviewer guidance; `repo` is empty when it can only be global. */
+export interface MemoryProposal {
+  scope: MemoryScope;
+  repo: string;
+  name: string;
+  text: string;
+}
 
 /** An agent-proposed configuration change awaiting the user's decision. */
 export interface ConfigProposal {
@@ -187,6 +202,7 @@ export interface ConfigProposal {
     | number
     | string[]
     | { repo: string; path: string }
+    | MemoryProposal
     | Pick<Reviewer, "repo" | "name" | "trigger" | "instruction">;
   /** Agent's explanation for the change. */
   reason: string;

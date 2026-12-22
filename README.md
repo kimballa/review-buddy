@@ -96,6 +96,8 @@ ReviewBuddy follows XDG on every platform, so a future CLI can share the same fi
 | --- | --- |
 | Preferences | `$XDG_CONFIG_HOME/ReviewBuddy/config.toml` (default `~/.config/ReviewBuddy/config.toml`) |
 | State (SQLite, via `node:sqlite`) | `$XDG_DATA_HOME/ReviewBuddy/state.sqlite` (default `~/.local/share/ReviewBuddy/state.sqlite`) |
+| Global memories | `$XDG_CONFIG_HOME/ReviewBuddy/memories/*.md` |
+| Repository memories | `.ReviewBuddy/memories/*.md` in the configured checkout |
 
 Config keys are documented in [docs/config.md](docs/config.md).
 
@@ -161,6 +163,10 @@ claude mcp add --scope user reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "
 ```
 
 ## Customizing reviews
+
+Tell ReviewBuddy in chat how you want it to review, such as “stop suggesting tests for retry
+timing.” It proposes a **memory**, and you choose in **Proposals** whether to save it globally or
+for that repository. See [Memories](docs/config.md#memories).
 
 Filter by **mine** to see PRs you authored. Open **Settings → Prompts directory** to edit prompts.
 ReviewBuddy restores missing files on startup and keeps your changes. Codex automatically detects
