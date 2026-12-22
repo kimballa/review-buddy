@@ -3677,7 +3677,8 @@ it("reconciles unfinished and previously unqueued Codex archives on startup", as
   const store = await Store.open(file);
   const service = makeService(store);
   const key = "o/r#7";
-  const doneChat = service.newChat();
+  const interruptedChat = service.newChat();
+  const unqueuedChat = service.newChat();
   const openChat = service.newChat();
   await service.addPr(key);
   await service.turns.whenIdle(key);
@@ -3685,11 +3686,13 @@ it("reconciles unfinished and previously unqueued Codex archives on startup", as
   store.rememberCodexThread(key, "review-thread");
   store.rememberCodexThread(key, "already-archived");
   store.setCodexThreadArchived(key, "already-archived", true);
-  store.setChatDone(doneChat, true);
-  store.rememberCodexThread(doneChat, "interrupted-thread");
-  store.beginCodexArchiveChange(doneChat, "interrupted-thread");
+  store.setChatDone(interruptedChat, true);
+  store.rememberCodexThread(interruptedChat, "interrupted-thread");
+  store.beginCodexArchiveChange(interruptedChat, "interrupted-thread");
+  store.setChatDone(unqueuedChat, true);
+  store.rememberCodexThread(unqueuedChat, "unqueued-chat-thread");
   store.rememberCodexThread(openChat, "open-thread");
-  expect(store.pendingCodexArchives()).toEqual([doneChat]);
+  expect(store.pendingCodexArchives()).toEqual([interruptedChat]);
   service.close();
   store.close();
 
@@ -3704,9 +3707,10 @@ it("reconciles unfinished and previously unqueued Codex archives on startup", as
       expect.arrayContaining([
         ["review-thread", true],
         ["interrupted-thread", true],
+        ["unqueued-chat-thread", true],
       ]),
     );
-    expect(setArchived).toHaveBeenCalledTimes(2);
+    expect(setArchived).toHaveBeenCalledTimes(3);
   } finally {
     restarted.close();
     reopened.close();
