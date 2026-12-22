@@ -4174,7 +4174,7 @@ it("answers a coding agent's response through MCP and applies only the verdict o
     expect(await respond(own.id, "Still not worth it")).toMatchObject({
       issue: { status: "resolved", resolution: "notWorthFixing", body: "Add a test" },
     });
-    expect(service.messages(key).at(-1)).toMatchObject({ issueId: own.id, issueEvent: "resolved" });
+    expect(service.messages(key).at(-1)).toMatchObject({ issueId: own.id, issueEvent: "notWorthFixing" });
     const again = await respond(own.id, "Still not worth it");
     expect(again).toMatchObject({ status: "answered", issue: { resolution: "notWorthFixing" } });
     expect(await respond(own.id, "again")).toMatch(/already resolved/);

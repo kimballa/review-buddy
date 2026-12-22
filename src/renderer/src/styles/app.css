@@ -2410,7 +2410,7 @@ body.resizing {
 .issue-event:hover {
   border-color: var(--accent);
 }
-.issue-event[data-event="resolved"] {
+.issue-event:not([data-event="created"]) {
   border-left-color: var(--text-dim);
 }
 .issue-event strong {

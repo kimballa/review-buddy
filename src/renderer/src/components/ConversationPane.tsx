@@ -339,13 +339,15 @@ function IssueEventCard({
   event: IssueEvent;
   onOpen: () => void;
 }): ReactElement {
-  const { id, code, priority, body, resolution } = issue;
-  const outcome = event === "resolved" && resolution ? ISSUE_RESOLUTION_TITLES[resolution] : "";
+  const { id, code, priority, body } = issue;
   return (
     <button type="button" className="msg issue-event" data-event={event} onClick={onOpen}>
       <span>
-        {event === "created" ? "New issue" : "Resolved"}
-        {outcome && ` · ${outcome}`}
+        {event === "created"
+          ? "New issue"
+          : event === "resolved"
+            ? "Resolved"
+            : `Resolved · ${ISSUE_RESOLUTION_TITLES[event]}`}
       </span>
       {priority && <strong>{priority}</strong>}
       <span>{code || "#" + id}</span>

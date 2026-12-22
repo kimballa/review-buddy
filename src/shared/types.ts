@@ -138,8 +138,8 @@ export interface MessageDetails {
   toolCall?: ToolCallDetails;
 }
 
-/** What the agent did to an issue, shown as a card in the conversation. */
-export type IssueEvent = "created" | "resolved";
+/** What the agent did to an issue, shown as a card in the conversation; a verdict records its reason. */
+export type IssueEvent = "created" | "resolved" | IssueResolution;
 
 /** One entry in a PR's conversation thread or activity feed. */
 export interface ConversationMessage {

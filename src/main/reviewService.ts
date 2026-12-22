@@ -1317,7 +1317,7 @@ export class ReviewService {
             key,
             "activity",
             `Issue ${label} resolved: ${ISSUE_RESOLUTION_TITLES[verdict.decision].toLowerCase()}.`,
-            { issueId: issue.id, issueEvent: "resolved" },
+            { issueId: issue.id, issueEvent: verdict.decision },
           );
         } else if (verdict.body || verdict.priority) {
           const { body = issue.body, priority = issue.priority } = verdict;
