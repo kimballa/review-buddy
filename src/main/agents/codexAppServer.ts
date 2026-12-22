@@ -174,14 +174,13 @@ const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
 };
 
 // ReviewBuddy launches specialists itself so each launch goes through its limits and approvals.
-const NATIVE_AGENT_FEATURES = { multi_agent: false, multi_agent_v2: false } as const;
-
 export const REVIEW_TOOL_CONFIG = {
   agents: { enabled: false },
   // Supply a complete disabled entry even before the user has registered a transport.
   mcp_servers: { reviewbuddy: { command: "/usr/bin/false", enabled: false } },
-  // Codex memories mix with the user's other Codex work. ReviewBuddy keeps its own.
-  features: { ...NATIVE_AGENT_FEATURES, memories: false },
+  // Reviews can read the user's Codex memories. ReviewBuddy saves its own lessons separately.
+  memories: { use_memories: true, generate_memories: false },
+  features: { multi_agent: false, multi_agent_v2: false },
 } as const;
 
 export class CodexAppServer {
@@ -221,6 +220,10 @@ export class CodexAppServer {
         `agents.enabled=${REVIEW_TOOL_CONFIG.agents.enabled}`,
         "-c",
         'mcp_servers.reviewbuddy={command="/usr/bin/false",enabled=false}',
+        ...Object.entries(REVIEW_TOOL_CONFIG.memories).flatMap(([key, enabled]) => [
+          "-c",
+          `memories.${key}=${enabled}`,
+        ]),
         ...Object.entries(REVIEW_TOOL_CONFIG.features).flatMap(([feature, enabled]) => [
           "-c",
           `features.${feature}=${enabled}`,
@@ -259,7 +262,7 @@ export class CodexAppServer {
     if (inbox !== undefined && fields(inbox).enabled !== false)
       throw new Error("ReviewBuddy MCP must be disabled for internal reviews.");
 
-    const remaining = new Set(Object.keys(NATIVE_AGENT_FEATURES));
+    const remaining = new Set(Object.keys(REVIEW_TOOL_CONFIG.features));
     let cursor: string | undefined;
     do {
       const page = fields(await this.request("experimentalFeature/list", { cursor, limit: 200 }));

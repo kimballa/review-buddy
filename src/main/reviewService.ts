@@ -76,6 +76,7 @@ import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot, ReviewPatch
 import { elapsed, errorText, log } from "./log";
 import { resolveChatSkills, findSkills, UnavailableSkillError, type SkillIndex } from "./skillFiles";
 import {
+  preamble,
   wholePrContext,
   templateFor,
   expand,
@@ -99,8 +100,7 @@ import {
   issueFields,
   requestedReviewer,
 } from "./reviewTools";
-import { formatMemories, globalMemoriesDir, loadMemories, REPO_MEMORIES, saveMemory } from "./memories";
-import type { Memories } from "./memories";
+import { formatMemories, globalMemoriesDir, loadMemories, saveMemory } from "./memories";
 import { hasCodexMcp, registerMcp } from "./mcp/mcpSetup";
 import { ReviewWave, type ReviewSnapshot } from "./reviewWave";
 import { TurnQueue } from "./turnQueue";
@@ -1571,18 +1571,6 @@ export class ReviewService {
     }
   }
 
-  /** A checkout may have the PR's branch checked out, so a PR never supplies its own review guidance. */
-  private async memoriesFor(pr: TrackedPr, checkout?: string): Promise<Memories> {
-    const memories = loadMemories(this.memoriesDir, checkout);
-    if (!memories.repository.length) return memories;
-    const changed = await this.prFiles(pr.key);
-    if (!changed || changed.files.some(({ path }) => path.startsWith(REPO_MEMORIES + "/"))) {
-      log.info("agent", `${pr.key} changes ${REPO_MEMORIES} or its files are unknown; ignoring them`);
-      return { ...memories, repository: [] };
-    }
-    return memories;
-  }
-
   /** Starts (or restarts) the periodic poll of active PRs. */
   startPolling(): void {
     this.stopPolling();
@@ -1922,7 +1910,7 @@ export class ReviewService {
       personalCodePaths: repo?.personalCodePaths ?? [],
       workingDirectory: repo?.workingDirectory ?? "",
       networkAccess: this.config.agent.networkAccess,
-      memories: await this.memoriesFor(pr, repo?.workingDirectory),
+      memories: loadMemories(this.memoriesDir, repo?.workingDirectory),
     };
   }
 
@@ -2433,7 +2421,7 @@ export class ReviewService {
       }
       if (automatic.length) {
         const { snapshot } = plan;
-        const memories = await this.memoriesFor(pr, plan.context.workingDirectory);
+        const memories = loadMemories(this.memoriesDir, plan.context.workingDirectory);
         const context: PromptContext = { ...plan.context, memories };
         const wave = this.waves.get(key)!;
         wave.head = pending.head;
@@ -2471,7 +2459,9 @@ export class ReviewService {
         { prKey: key, threadId: this.reviewThreadId(key), history: this.mainHistory(key) },
         "Recover interrupted triage for revision " +
           pending.head +
-          ". Use only these reports and this patch. Check existing issues before filing findings.\n" +
+          ". Use only these reports and this patch. Check existing issues before filing findings.\n\n" +
+          preamble(await this.promptContext(pr)) +
+          "\n\n" +
           patchContext +
           "\n" +
           expand(template, { FEEDBACK: JSON.stringify(feedback) }),
@@ -3218,7 +3208,10 @@ export class ReviewService {
       const instructions = expand(combine, { FEEDBACK: JSON.stringify(feedback, null, 2) });
       const patchContext =
         !threadId || request.mode === "approval"
-          ? "\n\n" + wholePrContext(this.withPatchPreview(context, patch), details, patch)
+          ? "\n\n" +
+            preamble(context) +
+            "\n\n" +
+            wholePrContext(this.withPatchPreview(context, patch), details, patch)
           : "";
       reply = await this.runAgent(
         { prKey: key, threadId, history: this.mainHistory(key) },
