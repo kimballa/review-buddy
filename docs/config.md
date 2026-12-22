@@ -70,8 +70,8 @@ propose one. Nothing is saved until you approve it in **Proposals**.
 - **Repository:** `.ReviewBuddy/memories/` in the repository's `working_directory`. Commit these to
   share them. They take precedence over global memories.
 
-ReviewBuddy reads up to 20,000 characters per scope. Codex's own memories are turned off for
-ReviewBuddy threads.
+ReviewBuddy reads up to 20,000 characters per scope. If you enabled Codex's own
+memories, reviews can read them, but ReviewBuddy threads never add to them.
 
 ## Review agents
 
