@@ -398,6 +398,7 @@ export async function seedDemo(store: Store): Promise<void> {
     code: "C-3",
     status: "open",
   });
+  store.addMessage(key, "activity", "Issue C-3 created.", { issueId: issue.id, issueEvent: "created" });
   store.addMessage(key, "activity", "Launching " + reviewer + "...", { launch: reviewer });
   store.addMessage(key, "activity", "ReviewBuddy requested a review.", {
     template: templateFor("specialist-review"),

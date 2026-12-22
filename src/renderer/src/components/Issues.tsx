@@ -1,5 +1,6 @@
 import { useState, useLayoutEffect, useMemo, useRef } from "react";
 import type { FormEvent, ReactElement } from "react";
+import { ISSUE_RESOLUTION_TITLES } from "../../../shared/types";
 import type { CommentLocation, Issue, IssueFields } from "../../../shared/types";
 import { findFile, resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
 import { issuesMarkdown } from "../issueMarkdown";
@@ -191,12 +192,30 @@ interface Props {
   repo: string;
   headSha: string;
   issues: Issue[];
+  /** Issue to scroll to when the list opens. */
+  targetId?: number;
   fileIndex: PrFileIndex | null;
   discuss: (issue: Issue) => void;
   post: (body: string, location?: CommentLocation) => void;
 }
-export function Issues({ prKey, repo, headSha, issues, fileIndex, discuss, post }: Props): ReactElement {
-  const [showResolved, setShowResolved] = useState(false);
+export function Issues({
+  prKey,
+  repo,
+  headSha,
+  issues,
+  targetId,
+  fileIndex,
+  discuss,
+  post,
+}: Props): ReactElement {
+  const [showResolved, setShowResolved] = useState(() =>
+    issues.some(({ id, status }) => id === targetId && status === "resolved"),
+  );
+  const targetRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    targetRef.current?.scrollIntoView({ block: "start" });
+    targetRef.current?.focus({ preventScroll: true });
+  }, []);
   const [creating, setCreating] = useState(false);
   const [reanchoring, setReanchoring] = useState<{ issue: Issue; comment: string }>();
   const [preparing, setPreparing] = useState(false);
@@ -269,7 +288,13 @@ export function Issues({ prKey, repo, headSha, issues, fileIndex, discuss, post 
         const resolved = status === "resolved";
         const label = resolved ? "Unresolve" : "Resolve";
         return (
-          <article key={id} className="issue-card" data-status={status}>
+          <article
+            key={id}
+            ref={id === targetId ? targetRef : undefined}
+            tabIndex={id === targetId ? -1 : undefined}
+            className="issue-card"
+            data-status={status}
+          >
             <div className="issue-meta">
               {priority && <strong>{priority}</strong>}
               <span>{code || "#" + id}</span>
@@ -285,7 +310,11 @@ export function Issues({ prKey, repo, headSha, issues, fileIndex, discuss, post 
               ) : (
                 location
               )}
-              {resolved && <span className="chip">Resolved</span>}
+              {resolved && (
+                <span className="chip">
+                  {issue.resolution ? ISSUE_RESOLUTION_TITLES[issue.resolution] : "Resolved"}
+                </span>
+              )}
               {stale && <span>Location needs review</span>}
             </div>
             <Markdown source={body} fileIndex={fileIndex} />

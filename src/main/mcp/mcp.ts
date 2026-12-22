@@ -5,10 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { createMcpServer } from "./mcpServer";
 
 const { values } = parseArgs({
-  options: { database: { type: "string" }, "allow-add-pr": { type: "boolean", default: false } },
+  options: { database: { type: "string" } },
 });
-const server = createMcpServer(
-  values.database ?? resolveAppPaths(process.env, homedir()).databaseFile,
-  values["allow-add-pr"],
-);
+const server = createMcpServer(values.database ?? resolveAppPaths(process.env, homedir()).databaseFile);
 void server.connect(new StdioServerTransport());

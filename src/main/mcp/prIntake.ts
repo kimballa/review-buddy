@@ -5,16 +5,46 @@ import { createServer, request } from "node:http";
 import { join } from "node:path";
 import { z } from "zod";
 import { parsePrInput, prKey } from "../../shared/prInput";
-import type { AddPrResult, PrRef } from "../../shared/types";
+import { log } from "../log";
+import type { AddPrResult, IssueResponseResult, PrRef } from "../../shared/types";
 
-const ENDPOINT = "/add-pr";
+const ADD_PR = "/add-pr";
+const RESPOND = "/respond-to-issue";
 const MAX_PR_LENGTH = 2048;
-const MAX_RESPONSE_BYTES = 64 * 1024;
+export const MAX_RESPONSE_MESSAGE_CHARS = 4000;
+const MAX_BODY_BYTES = 64 * 1024;
 const endpointSchema = z.object({ socketPath: z.string(), token: z.uuid() });
 const resultSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), key: z.string(), alreadyTracked: z.literal(true).optional() }),
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
+const responseRequestSchema = z.strictObject({
+  pr: z.string(),
+  issueId: z.int().positive(),
+  message: z.string().trim().min(1).max(MAX_RESPONSE_MESSAGE_CHARS),
+});
+const responseResultSchema = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), id: z.number() }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
+type IssueResponseRequest = z.infer<typeof responseRequestSchema>;
+
+/** What the running app does for MCP callers. */
+export interface IntakeHandlers {
+  trackPr: (ref: PrRef) => Promise<AddPrResult>;
+  respondToIssue: (ref: PrRef, issueId: number, message: string) => Promise<IssueResponseResult>;
+}
+
+async function readBody(stream: AsyncIterable<Buffer>): Promise<string> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of stream) {
+    bytes += chunk.length;
+    if (bytes > MAX_BODY_BYTES) throw new Error("Message is too large.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, bytes).toString("utf8");
+}
 
 function singlePr(input: string): PrRef {
   const parsed = parsePrInput(input, "");
@@ -26,7 +56,7 @@ function singlePr(input: string): PrRef {
 /** The running app owns writes and starts reviews. Its private endpoint file authorizes local MCP requests. */
 export async function startPrIntake(
   databaseFile: string,
-  trackPr: (ref: PrRef) => Promise<AddPrResult>,
+  { trackPr, respondToIssue }: IntakeHandlers,
 ): Promise<() => void> {
   // Keep Unix socket names short even when XDG_DATA_HOME or TMPDIR has a long path.
   const directory = process.platform === "win32" ? undefined : mkdtempSync("/tmp/reviewbuddy-mcp-");
@@ -40,16 +70,26 @@ export async function startPrIntake(
       res.writeHead(401).end();
       return;
     }
-    if (req.method !== "POST" || !req.url?.startsWith(ENDPOINT + "?")) {
+    const adding = req.url?.startsWith(ADD_PR + "?");
+    if (req.method !== "POST" || (!adding && req.url !== RESPOND)) {
       res.writeHead(404).end();
       return;
     }
-    let result: AddPrResult;
+    let result: AddPrResult | IssueResponseResult;
     try {
-      const query = new URLSearchParams(req.url.slice(ENDPOINT.length + 1));
-      result = await trackPr(singlePr(query.get("pr") ?? ""));
-    } catch {
-      result = { ok: false, error: "ReviewBuddy could not add the PR." };
+      if (adding) {
+        const query = new URLSearchParams(req.url!.slice(ADD_PR.length + 1));
+        result = await trackPr(singlePr(query.get("pr") ?? ""));
+      } else {
+        const { pr, issueId, message } = responseRequestSchema.parse(JSON.parse(await readBody(req)));
+        result = await respondToIssue(singlePr(pr), issueId, message);
+      }
+    } catch (error) {
+      log.error("app", "MCP request failed", error);
+      result = {
+        ok: false,
+        error: adding ? "ReviewBuddy could not add the PR." : "ReviewBuddy could not take the response.",
+      };
     }
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(result));
   });
@@ -80,55 +120,69 @@ export async function startPrIntake(
 
 export async function addPrThroughApp(databaseFile: string, input: string): Promise<AddPrResult> {
   const pr = prKey(singlePr(input));
-  const signal = AbortSignal.timeout(60_000);
+  return callApp(databaseFile, `${ADD_PR}?pr=${encodeURIComponent(pr)}`, "", resultSchema, {
+    action: "add a PR",
+    retry: "Check the queue or retry.",
+    timeoutMs: 60_000,
+  });
+}
+
+export async function respondThroughApp(
+  databaseFile: string,
+  request: IssueResponseRequest,
+): Promise<IssueResponseResult> {
+  return callApp(databaseFile, RESPOND, JSON.stringify(request), responseResultSchema, {
+    action: "respond to an issue",
+    retry: "Send the same message again to get its result.",
+    timeoutMs: 40_000,
+  });
+}
+
+async function callApp<T>(
+  databaseFile: string,
+  path: string,
+  body: string,
+  schema: z.ZodType<T>,
+  { action, retry, timeoutMs }: { action: string; retry: string; timeoutMs: number },
+): Promise<T> {
+  const signal = AbortSignal.timeout(timeoutMs);
   try {
     const endpoint = endpointSchema.parse(JSON.parse(readFileSync(databaseFile + ".mcp", "utf8")));
-    return await requestAddPr(endpoint, pr, signal);
+    return schema.parse(JSON.parse(await post(endpoint, path, body, signal)));
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ECONNREFUSED")
-      throw new Error("Open ReviewBuddy with this database to add a PR.", { cause: error });
+      throw new Error(`Open ReviewBuddy with this database to ${action}.`, { cause: error });
     throw new Error(
-      signal.aborted
-        ? "ReviewBuddy timed out while adding the PR. Check the queue or retry."
-        : "The connection to ReviewBuddy was interrupted. Check the queue or retry.",
+      (signal.aborted ? "ReviewBuddy timed out. " : "The connection to ReviewBuddy was interrupted. ") +
+        retry,
       { cause: error },
     );
   }
 }
 
-function requestAddPr(
+function post(
   { socketPath, token }: z.infer<typeof endpointSchema>,
-  pr: string,
+  path: string,
+  body: string,
   signal: AbortSignal,
-): Promise<AddPrResult> {
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const req = request(
       {
         socketPath,
-        path: `${ENDPOINT}?pr=${encodeURIComponent(pr)}`,
+        path,
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         agent: false,
         signal,
       },
-      async (res) => {
-        try {
-          if (res.statusCode !== 200) throw new Error("ReviewBuddy rejected the request.");
-          const chunks: Buffer[] = [];
-          let bytes = 0;
-          for await (const chunk of res) {
-            bytes += chunk.length;
-            if (bytes > MAX_RESPONSE_BYTES) throw new Error("ReviewBuddy response is too large.");
-            chunks.push(chunk);
-          }
-          resolve(resultSchema.parse(JSON.parse(Buffer.concat(chunks, bytes).toString("utf8"))));
-        } catch (error) {
-          reject(error);
-        }
+      (res) => {
+        if (res.statusCode !== 200) reject(new Error("ReviewBuddy rejected the request."));
+        else readBody(res).then(resolve, reject);
       },
     );
     req.once("error", reject);
-    req.end();
+    req.end(body);
   });
 }

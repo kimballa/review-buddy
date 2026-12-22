@@ -10,12 +10,23 @@ import { MIN_LIST_WIDTH } from "../shared/layout";
 import type { UserTagCheck } from "../shared/userTags";
 import type { SettingsResult } from "../shared/settings";
 import type { Rect } from "../shared/windowBounds";
-import { ADDITIONAL_REVIEWERS_LANG, classificationReason, parseDirectives } from "../shared/directives";
+import {
+  ADDITIONAL_REVIEWERS_LANG,
+  classificationReason,
+  parseDirectives,
+  ISSUE_DECISION_LANG,
+  withoutDirectives,
+} from "../shared/directives";
 import type { ParsedDirectives } from "../shared/directives";
 import { parsePrInput, prKey } from "../shared/prInput";
 import type { PrInputResult } from "../shared/prInput";
 import { isPolledSection, sectionForState } from "../shared/sections";
-import { COMMENT_OUTCOME_UNKNOWN, reviewerConversationId, SECTION_TITLES } from "../shared/types";
+import {
+  COMMENT_OUTCOME_UNKNOWN,
+  reviewerConversationId,
+  SECTION_TITLES,
+  ISSUE_RESOLUTION_TITLES,
+} from "../shared/types";
 import type {
   Issue,
   Tip,
@@ -30,6 +41,8 @@ import type {
   MemoryScope,
   ConversationMessage,
   IssueLocation,
+  IssueResponse,
+  IssueResponseResult,
   MessageDetails,
   PostCommentResult,
   PrRef,
@@ -70,6 +83,7 @@ import {
   chatPrompt,
   firstLookPrompt,
   followUpPrompt,
+  issueResponsePrompt,
 } from "./skills";
 import type { PrDetails, PromptContext } from "./skills";
 import { PatchFiles, patchPreview } from "./patchFiles";
@@ -116,6 +130,9 @@ export interface ReviewServiceDeps {
   /** Clock; injectable for tests. */
   now?: () => Date;
 }
+
+/** Answered responses allowed per issue, so two agents cannot argue without end. */
+const MAX_ISSUE_RESPONSES = 2;
 
 /** GitHub's limit on the length of a comment. */
 const MAX_COMMENT_CHARS: number = 65536;
@@ -1230,6 +1247,89 @@ export class ReviewService {
     );
   }
 
+  /**
+   * Queues a coding agent's response to an open issue; ReviewBuddy answers it in the main conversation.
+   *
+   * @returns The saved response id, or why it was not accepted.
+   */
+  async respondToIssue(ref: PrRef, issueId: number, message: string): Promise<IssueResponseResult> {
+    const { store } = this.deps;
+    const key = this.findTracked(prKey(ref))?.key;
+    // A fix may have been pushed since the last poll. Its follow-up runs before this response.
+    if (key) await this.pollPr(key);
+    const pr = key ? store.getPr(key) : undefined;
+    if (!key || !pr) return { ok: false, error: "PR is not tracked in ReviewBuddy." };
+    if (pr.section === "done") return { ok: false, error: "This PR is in Done." };
+    const issue = this.issues(key).find(({ id }) => id === issueId);
+    if (!issue) return { ok: false, error: `Issue ${issueId} was not found on ${key}.` };
+    const earlier = store.issueResponses(key).filter((response) => response.issueId === issueId);
+    // The caller may resend a message whose acknowledgement it never received.
+    const last = earlier.at(-1);
+    if (last?.message === message && last.headSha === pr.headSha && last.status !== "failed")
+      return { ok: true, id: last.id };
+    if (issue.status !== "open") return { ok: false, error: `Issue ${issueId} is already resolved.` };
+    const pending = earlier.find(({ status }) => status === "pending");
+    if (pending) return { ok: false, error: `Response ${pending.id} to this issue is still pending.` };
+    if (earlier.filter(({ status }) => status === "answered").length >= MAX_ISSUE_RESPONSES)
+      return {
+        ok: false,
+        error: `ReviewBuddy already answered ${MAX_ISSUE_RESPONSES} responses to this issue. Leave it for the reviewer.`,
+      };
+    const id = store.transaction(() => {
+      store.addMessage(key, "implementer", `Issue ${issue.code || "#" + issue.id}: ${message}`);
+      return store.addIssueResponse(key, issueId, message, pr.headSha);
+    });
+    log.info("agent", `${key} coding agent responded to issue ${issueId} (${message.length} chars)`);
+    this.queue.requestIssueResponse(key, id);
+    this.deps.onChange(key);
+    return { ok: true, id };
+  }
+
+  /**
+   * Saves the reply and applies the verdict, unless the reviewer owns the issue or changed it
+   * during the turn.
+   */
+  private answerIssueResponse(key: string, response: IssueResponse, disputed: Issue, text: string): void {
+    const { store } = this.deps;
+    const reply = withoutDirectives(text);
+    if (!reply) throw new Error("ReviewBuddy did not reply.");
+    const directives = parseDirectives(text);
+    const verdict = directives.issueDecision;
+    const issue = this.issues(key).find(({ id }) => id === response.issueId);
+    store.transaction(() => {
+      store.addMessage(key, "agent", withoutDirectives(text, ISSUE_DECISION_LANG));
+      const editable =
+        issue?.status === "open" &&
+        issue.source !== "User" &&
+        JSON.stringify(issue) === JSON.stringify(disputed);
+      if (issue && editable && !verdict) {
+        store.finishIssueResponse(response.id, "failed", "ReviewBuddy gave no verdict. It said:\n\n" + reply);
+        return;
+      }
+      if (issue && editable && verdict) {
+        const label = issue.code || "#" + issue.id;
+        if (verdict.decision !== "open") {
+          store.editIssue(key, issue, {
+            ...issueFields({ status: "resolved" }, issue),
+            resolution: verdict.decision,
+          });
+          store.addMessage(
+            key,
+            "activity",
+            `Issue ${label} resolved: ${ISSUE_RESOLUTION_TITLES[verdict.decision].toLowerCase()}.`,
+            { issueId: issue.id, issueEvent: verdict.decision },
+          );
+        } else if (verdict.body || verdict.priority) {
+          const { body = issue.body, priority = issue.priority } = verdict;
+          store.editIssue(key, issue, issueFields({ body, priority }, issue));
+          store.addMessage(key, "activity", `Issue ${label} updated.`);
+        }
+      }
+      this.applyDirectives(key, { ...directives, proposals: [] });
+      store.finishIssueResponse(response.id, "answered", reply);
+    });
+  }
+
   private startNamedReviewer(pr: TrackedPr, name: string, approval: string): SaveResult | undefined {
     const { key } = pr;
     const matches = this.messages(key).flatMap((request) => {
@@ -1508,6 +1608,10 @@ export class ReviewService {
       }
       for (const { prKey, id } of store.unfinishedReviewerRequests()) {
         this.queue.requestReviewers(prKey, id);
+      }
+      for (const { key } of store.listPrs()) {
+        for (const { id, status } of store.issueResponses(key))
+          if (status === "pending") this.queue.requestIssueResponse(key, id);
       }
       for (const { key, id } of store.unfinishedReviewerSelections()) {
         this.queue.requestReviewerSelection(key, id);
@@ -1996,6 +2100,21 @@ export class ReviewService {
         );
         return;
       }
+      const response =
+        job.kind === "issueResponse"
+          ? store.issueResponses(key).find(({ id }) => id === job.responseId)
+          : undefined;
+      const disputed = response && this.issues(key).find(({ id }) => id === response.issueId);
+      if (job.kind === "issueResponse" && (response?.status !== "pending" || !disputed)) return;
+      if (response && pr.lastReviewedSha !== pr.headSha) {
+        store.finishIssueResponse(
+          response.id,
+          "failed",
+          "ReviewBuddy has not reviewed the latest commit yet. Respond again after it does.",
+        );
+        this.deps.onChange(key);
+        return;
+      }
       let deferredFollowUp = job.kind === "followUp" ? store.deferredFollowUp(key) : undefined;
       const threadId: string = this.reviewThreadId(key);
       const lostPatch = this.patchFiles.lostFiles(key);
@@ -2086,7 +2205,10 @@ export class ReviewService {
         reviewedSha = to;
         this.handOff(key, handOffText, template);
       } else {
-        prompt = chatPrompt(chat?.messages ?? job.messages, context, template);
+        prompt =
+          job.kind === "chat"
+            ? chatPrompt(chat?.messages ?? job.messages, context, template)
+            : issueResponsePrompt(context, disputed!, response!.message, pr.lastReviewedSha);
         if (!threadId || lostPatch) {
           const details = await this.prDetails(pr);
           const { patch } = await this.wholePrDiff(pr, details);
@@ -2095,7 +2217,8 @@ export class ReviewService {
           chatHeadSha = details.headSha;
           prompt += "\n\n" + wholePrContext(this.withPatchPreview(context, patch), details, patch);
         }
-        this.handOff(key, "your message", template);
+        if (job.kind === "chat") this.handOff(key, "your message", template);
+        else this.handOff(key, "the coding agent's response", prompt);
       }
       const started: number = Date.now();
       log.info(
@@ -2121,6 +2244,7 @@ export class ReviewService {
               return issue;
             }
           : undefined;
+      wave.readOnlyTools = !!response;
       const reply = await this.runAgent(
         { prKey: key, threadId, history, onChatDelivery, skills: chat?.skills },
         prompt,
@@ -2134,6 +2258,13 @@ export class ReviewService {
         "agent",
         `${key} ${this.deps.agent.name} replied in ${elapsed(started)} (${reply.text.length} chars)`,
       );
+      if (response) {
+        if (reply.threadId && reply.threadId !== threadId) store.setAgentThreadId(key, reply.threadId);
+        this.answerIssueResponse(key, response, disputed!, reply.text);
+        if (lostPatch) this.patchFiles.forgetMissing(key);
+        this.deps.onChange(key);
+        return;
+      }
       const directives = parseDirectives(reply.text);
       const recommendation = directives.classification?.recommendation;
       const previous = job.kind === "followUp" && recommendation ? latestRecommendation(history) : undefined;
@@ -2180,6 +2311,14 @@ export class ReviewService {
         } else if (!store.changeReviewerRequest(key, job.requestId, "queued", "retry")) {
           store.changeReviewerRequest(key, job.requestId, "running", "retry");
         }
+      }
+      if (job.kind === "issueResponse") {
+        if (wave.parent.signal.reason === USER_STOPPED_TURN)
+          store.finishIssueResponse(job.responseId, "failed", "The reviewer stopped this turn.");
+        else if (threadBusy) this.queue.requestIssueResponse(key, job.responseId);
+        // On shutdown it stays pending, and the next launch answers it.
+        else if (!this.closed)
+          store.finishIssueResponse(job.responseId, "failed", `ReviewBuddy failed: ${errorText(error)}`);
       }
       if (wave.parent.signal.reason === USER_STOPPED_TURN) {
         if (wave.chatDelivery === "pending") this.queue.restoreChat(key);
@@ -2512,6 +2651,8 @@ export class ReviewService {
         signal.throwIfAborted();
         if (pr && !store.getPr(key)) throw new Error("PR is no longer tracked.");
         if (selection) throw new Error("Selection only.");
+        if (wave.readOnlyTools && tool !== "ListIssues")
+          throw new Error("Only ListIssues is available while answering the coding agent.");
         if (!reviewer && tool === "ListReviewers")
           return reviewerList(args, this.config.reviewAgents, pr?.repo);
         if (!reviewer && tool === "ShowTip" && chat) {
@@ -2527,7 +2668,7 @@ export class ReviewService {
             signal,
             key,
             "SetupMcp",
-            `Register ReviewBuddy in ${client} for your user account? Sessions can read issues and agent reports for all tracked PRs. Adding a PR uses ReviewBuddy's GitHub credentials and starts a review with the configured agent. This may replace an existing reviewbuddy entry.`,
+            `Register ReviewBuddy in ${client} for your user account? Sessions can read issues and agent reports for all tracked PRs. Adding a PR uses ReviewBuddy's GitHub credentials and starts a review with the configured agent. Responding to an issue also starts an agent turn, which can close the issue. This may replace an existing reviewbuddy entry.`,
             true,
           );
           await registerMcp(
@@ -2616,9 +2757,23 @@ export class ReviewService {
           { reviewer },
         );
         signal.throwIfAborted();
-        const save = (): Issue =>
-          previous ? store.editIssue(key, previous, data) : store.createIssue(key, author, data);
-        const issue = saveFollowUpIssue ? saveFollowUpIssue(save, previous) : save();
+        const save = (): Issue => {
+          const saved = previous
+            ? store.editIssue(key, previous, data)
+            : store.createIssue(key, author, data);
+          const issueEvent = !previous
+            ? "created"
+            : previous.status === "open" && saved.status === "resolved"
+              ? "resolved"
+              : undefined;
+          if (issueEvent)
+            store.addMessage(key, "activity", `Issue ${saved.code || "#" + saved.id} ${issueEvent}.`, {
+              issueId: saved.id,
+              issueEvent,
+            });
+          return saved;
+        };
+        const issue = saveFollowUpIssue ? saveFollowUpIssue(save, previous) : store.transaction(save);
         onChange(key);
         return issue;
       },
@@ -2673,7 +2828,7 @@ export class ReviewService {
       prompt +=
         "\nFor requested reviews use StartReviewer. Supply a one-off focus if none of these configured reviewers match: " +
         JSON.stringify(reviewerList({ detail: "triggers" }, this.config.reviewAgents, pr.repo));
-    if (pr && !reviewer && !conversation.reviewerNames)
+    if (pr && !reviewer && !conversation.reviewerNames && !wave.readOnlyTools)
       prompt +=
         "\nUse ProposeConfigChange when the reviewer requests a supported setting change or describes a lasting preference, such as owning a directory. Preserve existing paths unless asked to remove them. Only suggest changes grounded in reviewer input. Tell the reviewer the suggestion awaits approval in Proposals. Do not also emit a config proposal block." +
         "\nCurrent settings: " +

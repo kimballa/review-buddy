@@ -3,10 +3,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { parseDirectives } from "../../shared/directives";
 import { parsePrInput, prKey } from "../../shared/prInput";
-import { readIssues } from "../readIssues";
-import { addPrThroughApp } from "./prIntake";
+import { setTimeout as delay } from "node:timers/promises";
+import { readIssueResponses, readIssues } from "../readIssues";
+import { addPrThroughApp, MAX_RESPONSE_MESSAGE_CHARS, respondThroughApp } from "./prIntake";
 
-export function createMcpServer(databaseFile: string, allowAddPr = false): McpServer {
+/** Shorter than the 60 seconds Codex allows a tool call. */
+const RESPONSE_WAIT_MS = 45_000;
+
+export function createMcpServer(databaseFile: string): McpServer {
   const server = new McpServer(
     { name: "reviewbuddy", version: "0.1.0" },
     {
@@ -17,15 +21,17 @@ export function createMcpServer(databaseFile: string, allowAddPr = false): McpSe
   const pr = z.string().describe("owner/repo#123 or GitHub pull request URL");
   const annotations = { readOnlyHint: true, openWorldHint: false };
 
-  function read(input: string, query: (db: DatabaseSync, key: string) => unknown) {
+  function read(input: string, query: (db: DatabaseSync, key: string) => unknown, includeUntracked = false) {
     const parsed = parsePrInput(input, "");
     if (!parsed.ok || parsed.stack) throw new Error("Specify one PR as owner/repo#123.");
     const db = new DatabaseSync(databaseFile, { readOnly: true });
     try {
       db.exec("PRAGMA busy_timeout=3000; BEGIN");
       const row = db
-        .prepare("SELECT key,head_sha,last_reviewed_sha FROM prs WHERE key=? COLLATE NOCASE AND tracked=1")
-        .get(prKey(parsed.ref));
+        .prepare(
+          "SELECT key,head_sha,last_reviewed_sha FROM prs WHERE key=? COLLATE NOCASE AND (tracked=1 OR ?)",
+        )
+        .get(prKey(parsed.ref), Number(includeUntracked));
       if (!row) throw new Error("PR is not tracked in ReviewBuddy.");
       const result = query(db, String(row.key));
       return { content: [{ type: "text" as const, text: JSON.stringify({ ...row, result }) }] };
@@ -34,27 +40,87 @@ export function createMcpServer(databaseFile: string, allowAddPr = false): McpSe
     }
   }
 
-  if (allowAddPr)
-    server.registerTool(
-      "add_pr",
-      {
-        description:
-          "Track one GitHub pull request in the running ReviewBuddy app. A new PR starts the normal first look. If ReviewBuddy already tracks the PR, return its existing key.",
-        annotations: {
-          readOnlyHint: false,
-          destructiveHint: false,
-          idempotentHint: true,
-          openWorldHint: true,
+  const responseId = z.number().int().positive();
+
+  /** Waits for ReviewBuddy's reply, returning the pending response when time runs out. */
+  async function awaitResponse(input: string, id: number, deadline: number) {
+    for (;;) {
+      let pending = false;
+      const result = read(
+        input,
+        (db, key) => {
+          const response = readIssueResponses(db, key).find((row) => row.id === id);
+          if (!response) throw new Error(`Response ${id} was not found on this PR.`);
+          pending = response.status === "pending";
+          return {
+            response_id: id,
+            status: response.status,
+            reply: response.reply || null,
+            issue: readIssues(db, key).find((issue) => issue.id === response.issueId) ?? null,
+          };
         },
-        inputSchema: { pr },
+        true,
+      );
+      if (!pending || Date.now() >= deadline) return result;
+      await delay(500);
+    }
+  }
+
+  server.registerTool(
+    "respond_to_issue",
+    {
+      description:
+        "Answer one open ReviewBuddy issue by id, for example to dispute it or explain a pushed fix. ReviewBuddy replies and may edit or resolve the issue. Returns its reply and the updated issue, or status pending with a response_id for issue_response. Push fixes first, because ReviewBuddy checks pushed code. Each issue accepts two answered responses.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
       },
-      async ({ pr }) => {
-        const result = await addPrThroughApp(databaseFile, pr);
-        if (!result.ok) throw new Error(result.error);
-        const status = result.alreadyTracked ? "already_tracking" : "added";
-        return { content: [{ type: "text", text: JSON.stringify({ key: result.key, status }) }] };
+      inputSchema: {
+        pr,
+        issueId: z.number().int().positive(),
+        message: z.string().trim().min(1).max(MAX_RESPONSE_MESSAGE_CHARS),
       },
-    );
+    },
+    async ({ pr, issueId, message }) => {
+      const deadline = Date.now() + RESPONSE_WAIT_MS;
+      const result = await respondThroughApp(databaseFile, { pr, issueId, message });
+      if (!result.ok) throw new Error(result.error);
+      return awaitResponse(pr, result.id, deadline);
+    },
+  );
+  server.registerTool(
+    "add_pr",
+    {
+      description:
+        "Track one GitHub pull request in the running ReviewBuddy app. A new PR starts the normal first look. If ReviewBuddy already tracks the PR, return its existing key.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      inputSchema: { pr },
+    },
+    async ({ pr }) => {
+      const result = await addPrThroughApp(databaseFile, pr);
+      if (!result.ok) throw new Error(result.error);
+      const status = result.alreadyTracked ? "already_tracking" : "added";
+      return { content: [{ type: "text", text: JSON.stringify({ key: result.key, status }) }] };
+    },
+  );
+
+  server.registerTool(
+    "issue_response",
+    {
+      description:
+        "ReviewBuddy's reply to an earlier respond_to_issue call, with the current issue. Waits up to 45 seconds while it is pending.",
+      annotations,
+      inputSchema: { pr, responseId },
+    },
+    ({ pr, responseId }) => awaitResponse(pr, responseId, Date.now() + RESPONSE_WAIT_MS),
+  );
 
   server.registerTool(
     "list_issues",

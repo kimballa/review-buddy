@@ -38,7 +38,6 @@ export async function registerMcp(
     ...command,
     "--database",
     databasePath,
-    "--allow-add-pr",
   ];
   let binary: string = client;
   if (client === "codex") {

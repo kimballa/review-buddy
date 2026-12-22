@@ -16,6 +16,8 @@ export class ReviewWave {
   noTip = false;
   parentRunning = false;
   recovering = false;
+  /** Answering the coding agent, whose untrusted message must not lead to any writes. */
+  readOnlyTools = false;
   chatDelivery?: ChatDelivery;
   stopTimedOut = false;
   snapshot?: Promise<ReviewSnapshot>;

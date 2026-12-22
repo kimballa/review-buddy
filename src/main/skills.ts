@@ -1,6 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import issueDecision from "./prompts/issue-decision.md?raw";
+import issueResponse from "./prompts/issue-response.md?raw";
 import system from "./prompts/system.md?raw";
+import type { Issue } from "../shared/types";
 import { formatMemories, type Memories } from "./memories";
 import type { ReviewThread } from "./github";
 import { DEFAULT_PATCH_PREVIEW_BYTES, DEFAULT_PATCH_PREVIEW_LINES } from "../shared/settings";
@@ -234,6 +237,32 @@ export function followUpPrompt(
       PR_DETAILS: detailSections(input.details).join("\n\n"),
       PATCH: "## " + patchHeading + "\n\n" + note + formatPatch(context, input.patch, "(no code changes)"),
     }),
+  ].join("\n\n");
+}
+
+/** Asks for a verdict on an issue the coding agent responded to. */
+export function issueResponsePrompt(
+  context: PromptContext,
+  issue: Issue,
+  message: string,
+  reviewedSha: string,
+): string {
+  const { id, source, code, priority, file, line, endLine, body } = issue;
+  const instructions =
+    source === "User"
+      ? "The reviewer filed this issue, so only they can change or close it. Give your assessment."
+      : issueDecision.trim();
+  return [
+    "[skill:issue-response]",
+    preamble(context),
+    expand(issueResponse, {
+      REVIEWED_SHA: reviewedSha || "(none)",
+      INSTRUCTIONS: instructions,
+      RECORD: JSON.stringify({
+        issue: { id, source, code, priority, file, line, endLine, body },
+        codingAgentMessage: message,
+      }),
+    }).trim(),
   ].join("\n\n");
 }
 

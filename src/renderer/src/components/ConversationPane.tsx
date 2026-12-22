@@ -6,11 +6,12 @@ import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject }
 import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
-import { SECTION_TITLES, reviewerConversationId } from "../../../shared/types";
+import { ISSUE_RESOLUTION_TITLES, SECTION_TITLES, reviewerConversationId } from "../../../shared/types";
 import type {
   AgentActivity,
   CommentLocation,
   ConversationMessage,
+  IssueEvent,
   MessageDetails,
   ToolPermission,
   PermissionTimeoutNotice,
@@ -145,10 +146,12 @@ function StatusText({
 
 function MessageView({
   message,
+  issue,
   agentName,
   fileIndex,
   queued,
   select,
+  onOpenIssue,
   onPostQuestions,
   skills,
   reducedMotion,
@@ -156,10 +159,13 @@ function MessageView({
   entering,
 }: {
   message: ConversationMessage;
+  /** Issue that an issue event reports on. */
+  issue?: Issue;
   agentName: string;
   fileIndex: PrFileIndex | null;
   queued: boolean;
   select: (id: string) => void;
+  onOpenIssue: (id: number) => void;
   onPostQuestions?: (markdown: string) => void;
   skills: ReadonlySet<string>;
   reducedMotion: boolean;
@@ -184,6 +190,8 @@ function MessageView({
   useLayoutEffect(() => {
     if (expanded && details) followDetails();
   }, [expanded, details, followDetails]);
+  if (message.issueEvent && issue)
+    return <IssueEventCard issue={issue} event={message.issueEvent} onOpen={() => onOpenIssue(issue.id)} />;
   if (message.role === "activity" || message.role === "tool") {
     const detailsLabel = toolCall ? "tool details" : "prompt";
     const detailsId = `activity-details-${message.id}`;
@@ -292,7 +300,9 @@ function MessageView({
   return (
     <div className={`msg ${message.role}`}>
       <div className="msg-head">
-        <span className="who">{message.role === "agent" ? agentName : "You"}</span>
+        <span className="who">
+          {message.role === "agent" ? agentName : message.role === "implementer" ? "Coding agent" : "You"}
+        </span>
         <span>{timeOf(message.createdAt)}</span>
         {queued && <span className="msg-queued">Queued</span>}
         <div className="msg-copy">
@@ -303,6 +313,7 @@ function MessageView({
       </div>
       <Markdown
         source={discussion?.feedback ?? message.body}
+        renderDirectives={message.role !== "implementer"}
         fileIndex={fileIndex}
         onPostQuestions={message.role === "agent" ? onPostQuestions : undefined}
         reviewerRequest={
@@ -315,6 +326,33 @@ function MessageView({
       />
       {discussion && <DiscussedIssueCard issue={discussion.issue} fileIndex={fileIndex} />}
     </div>
+  );
+}
+
+/** One-line link to an issue the agent created or resolved. */
+function IssueEventCard({
+  issue,
+  event,
+  onOpen,
+}: {
+  issue: Issue;
+  event: IssueEvent;
+  onOpen: () => void;
+}): ReactElement {
+  const { id, code, priority, body } = issue;
+  return (
+    <button type="button" className="msg issue-event" data-event={event} onClick={onOpen}>
+      <span>
+        {event === "created"
+          ? "New issue"
+          : event === "resolved"
+            ? "Resolved"
+            : `Resolved · ${ISSUE_RESOLUTION_TITLES[event]}`}
+      </span>
+      {priority && <strong>{priority}</strong>}
+      <span>{code || "#" + id}</span>
+      <span className="issue-event-title">{body.trim().split("\n", 1)[0].replaceAll("`", "")}</span>
+    </button>
   );
 }
 
@@ -390,6 +428,7 @@ export function ConversationPane({
   const attached = !("detached" in pr);
   const requestedChat = approvalChat?.conversationId ?? "";
   const [choice, setChoice] = useState(requestedChat);
+  const [targetIssue, setTargetIssue] = useState<number>();
   const [tabs, setTabs] = useState<string[]>(requestedChat ? [requestedChat] : []);
   const [lastApprovalChat, setLastApprovalChat] = useState(approvalChat);
   if (lastApprovalChat !== approvalChat) {
@@ -488,6 +527,7 @@ export function ConversationPane({
   function select(id: string): void {
     if (reviewers.has(id)) setTabs((current) => (current.includes(id) ? current : [...current, id]));
     setChoice(id);
+    setTargetIssue(undefined);
   }
   // Refetched when the conversation grows so a skill added since the last message still links.
   const skills: ReadonlySet<string> = useSkillNames(allMessages?.length);
@@ -935,6 +975,7 @@ export function ConversationPane({
           repo={pr.repo}
           headSha={pr.headSha}
           issues={issues}
+          targetId={targetIssue}
           fileIndex={fileIndex}
           discuss={(issue) => {
             attach(issue);
@@ -1004,8 +1045,13 @@ export function ConversationPane({
                     ) : (
                       <MessageView
                         message={message}
+                        issue={issues.find(({ id }) => id === message.issueId)}
                         agentName={reviewer || agentName}
                         select={select}
+                        onOpenIssue={(id) => {
+                          select("issues");
+                          setTargetIssue(id);
+                        }}
                         fileIndex={fileIndex}
                         queued={activity?.queuedMessageIds.includes(message.id) ?? false}
                         onPostQuestions={attached ? onPostComment : undefined}

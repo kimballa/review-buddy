@@ -9,6 +9,8 @@ import { configProposalTool } from "./configProposalTool";
 import { conversations } from "./conversations";
 import { firstLookPending } from "./firstLookPending";
 import { initial } from "./initial";
+import { issueEvents } from "./issueEvents";
+import { issueResponses } from "./issueResponses";
 import { issues } from "./issues";
 import { memoryTool } from "./memoryTool";
 import { messageReview } from "./messageReview";
@@ -53,6 +55,8 @@ const migrations = [
   patchFiles,
   permissionTimeouts,
   memoryTool,
+  issueResponses,
+  issueEvents,
 ];
 
 function appliedMigrationNames(db: DatabaseSync): string[] {
