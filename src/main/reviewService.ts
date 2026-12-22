@@ -1018,7 +1018,18 @@ export class ReviewService {
     if (this.closed || !agent.setThreadArchived) return;
     // Codex can apply the change even when we never receive its reply.
     store.beginCodexArchiveChange(key, threadId);
-    await agent.setThreadArchived(threadId, archived);
+    try {
+      await agent.setThreadArchived(threadId, archived);
+    } catch (error: unknown) {
+      if (
+        !(error instanceof ReviewThreadResumeError) ||
+        error.reason !== "missing" ||
+        error.threadId !== threadId
+      )
+        throw error;
+      if (!this.closed) store.forgetCodexThread(key, threadId);
+      return;
+    }
     if (!this.closed) store.setCodexThreadArchived(key, threadId, archived);
   }
 
@@ -1463,7 +1474,9 @@ export class ReviewService {
         this.queue.requestReviewerSelection(key, id);
       }
       this.queue.startPending();
-      for (const key of store.pendingCodexArchives()) void this.syncCodexArchive(key);
+      if (this.deps.agent.setThreadArchived) {
+        for (const key of store.codexArchivesToReconcile()) void this.syncCodexArchive(key);
+      }
     }
     void this.reviewerLogin().then(() => this.deps.onChange());
     this.pollTimer = setInterval(() => void this.pollAll(), this.config.pollIntervalSeconds * 1000);

@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import type { ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
 import { dirname, join, isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
@@ -150,6 +150,18 @@ function isMissingProject(error: unknown, projectId: string): boolean {
   );
 }
 
+async function savedRolloutExists(path: string): Promise<boolean> {
+  const plainPath = path.endsWith(".zst") ? path.slice(0, -4) : path;
+  for (const candidate of [plainPath, plainPath + ".zst"]) {
+    try {
+      if ((await stat(candidate)).isFile()) return true;
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  return false;
+}
+
 const NATIVE_STATUS: Readonly<Record<string, NativeReviewerEvent["status"]>> = {
   pendingInit: "Running",
   started: "Running",
@@ -292,9 +304,23 @@ export class CodexAppServer {
         throw error;
       }
       // Older servers can reject a repeated archive or restore after the first request succeeded.
-      const result = fields(await this.request("thread/read", { threadId }));
+      const result = fields(
+        await this.request("thread/read", { threadId }).catch((readError: unknown) => {
+          if (
+            readError instanceof AppServerError &&
+            readError.code === -32600 &&
+            readError.message === `thread not loaded: ${threadId}`
+          ) {
+            throw new ReviewThreadResumeError("missing", threadId);
+          }
+          throw readError;
+        }),
+      );
       const path = fields(result.thread).path;
-      const parts = typeof path === "string" ? path.split(/[\\/]/) : [];
+      if (typeof path !== "string" || !isAbsolute(path)) throw error;
+      // Metadata-only reads can return a path even after the rollout file is deleted.
+      if (!(await savedRolloutExists(path))) throw new ReviewThreadResumeError("missing", threadId);
+      const parts = path.split(/[\\/]/);
       const archivedOnDisk = parts.at(-2) === "archived_sessions";
       const activeOnDisk = parts.at(-5) === "sessions";
       if (archived ? !archivedOnDisk : !activeOnDisk) throw error;

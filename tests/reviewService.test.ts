@@ -3672,6 +3672,100 @@ it("archives linked PR and specialist threads on entry to Done, including after 
   store.close();
 });
 
+it("reconciles unfinished and previously unqueued Codex archives on startup", async () => {
+  const file = join(dir, "archive.sqlite");
+  const store = await Store.open(file);
+  const service = makeService(store);
+  const key = "o/r#7";
+  const interruptedChat = service.newChat();
+  const unqueuedChat = service.newChat();
+  const openChat = service.newChat();
+  const restoringChat = service.newChat();
+  await service.addPr(key);
+  await service.turns.whenIdle(key);
+  store.movePr(key, "done", 0);
+  store.rememberCodexThread(key, "review-thread");
+  store.rememberCodexThread(key, "already-archived");
+  store.setCodexThreadArchived(key, "already-archived", true);
+  store.setChatDone(interruptedChat, true);
+  store.rememberCodexThread(interruptedChat, "interrupted-thread");
+  store.beginCodexArchiveChange(interruptedChat, "interrupted-thread");
+  store.setChatDone(unqueuedChat, true);
+  store.rememberCodexThread(unqueuedChat, "unqueued-chat-thread");
+  store.rememberCodexThread(openChat, "open-thread");
+  store.rememberCodexThread(restoringChat, "restoring-thread");
+  store.setCodexThreadArchived(restoringChat, "restoring-thread", true);
+  store.beginCodexArchiveChange(restoringChat, "restoring-thread");
+  expect(store.pendingCodexArchives()).toEqual([interruptedChat, restoringChat]);
+  service.close();
+  store.close();
+
+  const reopened = await Store.open(file);
+  const restarted = makeService(reopened);
+  const setArchived = vi.fn(async () => undefined);
+  agent.setThreadArchived = setArchived;
+  try {
+    restarted.startPolling();
+    await vi.waitFor(() => expect(reopened.codexArchivesToReconcile()).toEqual([]));
+    expect(setArchived.mock.calls).toEqual(
+      expect.arrayContaining([
+        ["review-thread", true],
+        ["interrupted-thread", true],
+        ["unqueued-chat-thread", true],
+        ["restoring-thread", false],
+      ]),
+    );
+    expect(setArchived).toHaveBeenCalledTimes(4);
+  } finally {
+    restarted.close();
+    reopened.close();
+  }
+});
+
+it("can reopen and send to a chat whose Codex rollout was missing during the startup sweep", async () => {
+  const file = join(dir, "lost-rollout.sqlite");
+  const store = await Store.open(file);
+  const service = makeService(store);
+  const key = service.newChat();
+  store.setChatDone(key, true);
+  store.setAgentThreadId(key, "missing-thread");
+  store.rememberCodexThread(key, "missing-thread");
+  service.close();
+  store.close();
+
+  const reopened = await Store.open(file);
+  const restarted = makeService(reopened);
+  const missing = new ReviewThreadResumeError("missing", "missing-thread");
+  agent.setThreadArchived = vi.fn(async () => {
+    throw missing;
+  });
+  const runTurn = vi.spyOn(agent, "runTurn").mockImplementation(async (context, prompt) => {
+    if (context.threadId) {
+      await context.beforeResumeThread?.(context.threadId);
+      throw missing;
+    }
+    expect(prompt).toContain("Continue the conversation");
+    context.onThread?.("replacement-thread");
+    context.onChatDelivery?.("accepted");
+    return { threadId: "replacement-thread", text: "Recovered reply" };
+  });
+  try {
+    restarted.startPolling();
+    await vi.waitFor(() => expect(reopened.codexArchivesToReconcile()).toEqual([]));
+    restarted.setChatDone(key, false);
+    restarted.sendMessage(key, "Continue the conversation");
+    await restarted.turns.whenIdle(key);
+
+    expect(agent.setThreadArchived).toHaveBeenCalledExactlyOnceWith("missing-thread", true);
+    expect(runTurn.mock.calls.map(([context]) => context.threadId)).toEqual(["missing-thread", ""]);
+    expect(reopened.getAgentThreadId(key)).toBe("replacement-thread");
+    expect(restarted.messages(key).at(-1)?.body).toBe("Recovered reply");
+  } finally {
+    restarted.close();
+    reopened.close();
+  }
+});
+
 it("starts detached chats on user input, resumes the thread and requires approval for MCP even in Auto", async () => {
   const store = await Store.open(":memory:");
   const service = makeService(store);
