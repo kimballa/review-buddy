@@ -2628,10 +2628,10 @@ export class ReviewService {
           poll_interval_seconds: this.config.pollIntervalSeconds,
           personal_code_paths: this.config.repositories[pr.repo.toLowerCase()]?.personalCodePaths ?? [],
         }) +
-        "\nTriage all specialist feedback. ListIssues first, then CreateIssue for every distinct valid finding, crediting its reporting reviewer via source. Coalesce duplicates, pick one source, rerank priorities and EditIssue as needed. Highlight the most important findings without a fixed limit and point to Issues for saved findings. Include findings whose writes failed or were denied in your reply. Never retry denied actions.";
+        '\nTriage all specialist feedback. ListIssues first, then CreateIssue only for distinct findings that clear the bar in "What is worth raising", crediting its reporting reviewer via source. Drop the rest, even when technically correct. Coalesce duplicates, pick one source, rerank priorities and EditIssue as needed. Highlight the most important findings without a fixed limit and point to Issues for saved findings. Include findings whose writes failed or were denied in your reply. Never retry denied actions.';
     else if (reviewer)
       prompt +=
-        "\nReport findings for ReviewBuddy to file and prioritize, including any whose writes failed or were denied. Only request an issue write if specifically instructed. Each write requires user approval. Never retry denied actions or launch other reviewers.";
+        '\nReport findings that clear the bar in "What is worth raising" for ReviewBuddy to file and prioritize, including any whose writes failed or were denied. Only request an issue write if specifically instructed. Each write requires user approval. Never retry denied actions or launch other reviewers.';
     let tracking = this.trackingLifetimes.get(key);
     if (!tracking) {
       tracking = new AbortController();
