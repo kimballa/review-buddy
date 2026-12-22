@@ -155,6 +155,7 @@ agent collects it with `issue_response`. ReviewBuddy answers two responses per i
 pnpm install && pnpm build
 db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
 codex mcp add reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
+claude mcp remove --scope user reviewbuddy || true
 claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
 ```
 
@@ -164,6 +165,7 @@ claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --dat
 app=/Applications/ReviewBuddy.app/Contents
 db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
 codex mcp add reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
+claude mcp remove --scope user reviewbuddy || true
 claude mcp add --scope user reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
 ```
 
