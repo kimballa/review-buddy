@@ -464,6 +464,9 @@ export function App(): ReactElement {
           <button onClick={() => void window.reviewBuddy.openPrompts().then(setSaveError)}>
             Prompts directory
           </button>
+          <button onClick={() => void window.reviewBuddy.openMemories().then(setSaveError)}>
+            Memories directory
+          </button>
         </div>
         <div className="segmented" role="group" aria-label="Theme">
           {THEME_OPTIONS.map((option) => (
@@ -620,6 +623,7 @@ export function App(): ReactElement {
       {showProposals && (
         <ProposalsDialog
           proposals={snapshot.proposals}
+          checkoutRepos={snapshot.config.checkoutRepos}
           onClose={() => setShowProposals(false)}
           onResult={showSaveResult}
         />

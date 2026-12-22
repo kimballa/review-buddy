@@ -10,6 +10,7 @@ import type {
   AppSnapshot,
   CommentLocation,
   ConversationMessage,
+  MemoryScope,
   MessageDetails,
   PostCommentResult,
   SaveResult,
@@ -57,6 +58,7 @@ export const IPC = {
   listSkills: "rb:listSkills",
   openSkill: "rb:openSkill",
   openPrompts: "rb:openPrompts",
+  openMemories: "rb:openMemories",
   saveReviewers: "rb:saveReviewers",
   openConfigFile: "rb:openConfigFile",
   refreshPr: "rb:refreshPr",
@@ -123,7 +125,7 @@ export interface ReviewBuddyApi {
   /** Persists the queue column width to the config file; fails while the file is invalid. */
   setListWidth(width: number): Promise<SaveResult>;
   /** Approves (applies to config) or rejects a pending proposal; fails while the file is invalid. */
-  decideProposal(id: number, approve: boolean): Promise<SaveResult>;
+  decideProposal(id: number, approve: boolean, scope?: MemoryScope): Promise<SaveResult>;
   /** Opens an https://github.com URL in the default browser; other URLs are ignored. */
   openExternal(url: string): Promise<void>;
   /** Returns the names of the skills that exist, for linking skill invocations in prompts. */
@@ -132,6 +134,8 @@ export interface ReviewBuddyApi {
   openSkill(name: string): Promise<void>;
   /** Opens the TOML config file in the OS default editor. */
   openPrompts(): Promise<string>;
+  /** Opens the folder of global memories. */
+  openMemories(): Promise<string>;
   saveReviewers(value: Reviewer[], baseline: Reviewer[]): Promise<SaveResult>;
   openConfigFile(): Promise<string>;
   /** Polls one PR immediately. */

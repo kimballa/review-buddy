@@ -60,6 +60,20 @@ working_directory = "/path/to/repo"
 Older top-level paths carry over to `default_repo` when that repository has no path list. If
 `default_repo` is unset, move the old list into a repository table to use it.
 
+## Memories
+
+Memories are short Markdown files with lasting guidance about how to review. Every review turn
+includes them, specialists too. Edit or delete the files directly, or ask ReviewBuddy in chat to
+propose one. Nothing is saved until you approve it in **Proposals**.
+
+- **Global:** `memories/` beside `config.toml`. Open it from **Settings → Memories directory**.
+- **Repository:** `.ReviewBuddy/memories/` in the repository's `working_directory`. Commit these to
+  share them. They take precedence over global memories.
+
+ReviewBuddy reads up to 100,000 bytes or 500 lines per scope, whichever comes first, in file name
+order. If you enabled Codex's own
+memories, reviews can read them, but ReviewBuddy threads never add to them.
+
 ## Review agents
 
 Use **Settings → Review agents** or add tables like these to the config file. Each reviewer needs

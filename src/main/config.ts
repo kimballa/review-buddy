@@ -494,6 +494,8 @@ export function applyConfigChange(
         return config;
       return { ...config, reviewAgents: validateReviewers([...config.reviewAgents, candidate]) };
     }
+    case "memory":
+      throw new Error("Memories are saved as files.");
     case "default_repo":
       return { ...config, defaultRepo: String(value) };
     case "poll_interval_seconds":

@@ -10,6 +10,7 @@ import { conversations } from "./conversations";
 import { firstLookPending } from "./firstLookPending";
 import { initial } from "./initial";
 import { issues } from "./issues";
+import { memoryTool } from "./memoryTool";
 import { messageReview } from "./messageReview";
 import { patchFiles } from "./patchFiles";
 import { permissionTimeouts } from "./permissionTimeouts";
@@ -51,6 +52,7 @@ const migrations = [
   firstLookPending,
   patchFiles,
   permissionTimeouts,
+  memoryTool,
 ];
 
 function appliedMigrationNames(db: DatabaseSync): string[] {

@@ -178,6 +178,8 @@ export const REVIEW_TOOL_CONFIG = {
   agents: { enabled: false },
   // Supply a complete disabled entry even before the user has registered a transport.
   mcp_servers: { reviewbuddy: { command: "/usr/bin/false", enabled: false } },
+  // The user's Codex config decides whether reviews read its memories. They never add to them.
+  memories: { generate_memories: false },
   features: { multi_agent: false, multi_agent_v2: false },
 } as const;
 
@@ -218,6 +220,8 @@ export class CodexAppServer {
         `agents.enabled=${REVIEW_TOOL_CONFIG.agents.enabled}`,
         "-c",
         'mcp_servers.reviewbuddy={command="/usr/bin/false",enabled=false}',
+        "-c",
+        `memories.generate_memories=${REVIEW_TOOL_CONFIG.memories.generate_memories}`,
         ...Object.entries(REVIEW_TOOL_CONFIG.features).flatMap(([feature, enabled]) => [
           "-c",
           `features.${feature}=${enabled}`,

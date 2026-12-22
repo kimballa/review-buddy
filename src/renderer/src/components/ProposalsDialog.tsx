@@ -1,16 +1,39 @@
 // Approval queue for agent-proposed configuration changes.
 
 import type { ReactElement } from "react";
-import type { ConfigProposal, SaveResult } from "../../../shared/types";
+import type { ConfigProposal, MemoryProposal, MemoryScope, SaveResult } from "../../../shared/types";
 
 /** Props for the proposals dialog. */
 export interface ProposalsDialogProps {
   /** Pending proposals, oldest first. */
   proposals: ConfigProposal[];
+  /** Lowercase names of repositories with a configured checkout, where memories can be saved. */
+  checkoutRepos: string[];
   /** Closes the dialog. */
   onClose: () => void;
   /** Receives the outcome of each decision so the app can show save errors. */
   onResult: (result: SaveResult) => void;
+}
+
+const SAVE_LABELS: Record<MemoryScope, string> = {
+  repository: "Save for this repo",
+  global: "Save globally",
+};
+
+/** Approval choices, with the agent's suggestion first; other proposals have a single choice. */
+function approvals(
+  { value }: ConfigProposal,
+  checkoutRepos: string[],
+): Array<{ label: string; scope?: MemoryScope }> {
+  if (typeof value !== "object" || !("scope" in value)) return [{ label: "Approve" }];
+  const { scope, repo }: MemoryProposal = value;
+  const other: MemoryScope = scope === "global" ? "repository" : "global";
+  return (checkoutRepos.includes(repo.toLowerCase()) ? [scope, other] : ["global" as const]).map(
+    (choice) => ({
+      label: SAVE_LABELS[choice],
+      scope: choice,
+    }),
+  );
 }
 
 /**
@@ -19,7 +42,12 @@ export interface ProposalsDialogProps {
  * @param props Proposals and close handler.
  * @returns The dialog overlay.
  */
-export function ProposalsDialog({ proposals, onClose, onResult }: ProposalsDialogProps): ReactElement {
+export function ProposalsDialog({
+  proposals,
+  checkoutRepos,
+  onClose,
+  onResult,
+}: ProposalsDialogProps): ReactElement {
   return (
     <div className="overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <div
@@ -29,8 +57,8 @@ export function ProposalsDialog({ proposals, onClose, onResult }: ProposalsDialo
         aria-labelledby="proposals-title"
         onKeyDown={(event) => event.key === "Escape" && onClose()}
       >
-        <h2 id="proposals-title">Config proposals</h2>
-        <p>Approving writes the change to your config file.</p>
+        <h2 id="proposals-title">Proposals</h2>
+        <p>Approving updates your config file or saves the memory.</p>
         {proposals.length === 0 && <p>Nothing pending.</p>}
         {proposals.map((proposal) => (
           <div className="proposal-item" key={proposal.id}>
@@ -43,7 +71,21 @@ export function ProposalsDialog({ proposals, onClose, onResult }: ProposalsDialo
                 </span>
               )}
             </div>
-            {typeof proposal.value === "object" && "instruction" in proposal.value ? (
+            {typeof proposal.value === "object" && "scope" in proposal.value ? (
+              <>
+                <h3>
+                  {proposal.value.name}
+                  {proposal.value.repo && ` · ${proposal.value.repo}`}
+                </h3>
+                <div style={{ whiteSpace: "pre-wrap" }}>{proposal.value.text}</div>
+                {proposal.value.repo && !checkoutRepos.includes(proposal.value.repo.toLowerCase()) && (
+                  <p>
+                    To save this for {proposal.value.repo} only, first set its working directory in{" "}
+                    <strong>Edit config</strong>.
+                  </p>
+                )}
+              </>
+            ) : typeof proposal.value === "object" && "instruction" in proposal.value ? (
               <>
                 <h3>
                   {proposal.value.name} · {proposal.value.repo}
@@ -63,12 +105,17 @@ export function ProposalsDialog({ proposals, onClose, onResult }: ProposalsDialo
             )}
             <div>{proposal.reason}</div>
             <div className="buttons" style={{ display: "flex", gap: 8, marginTop: 8 }}>
-              <button
-                className="btn primary"
-                onClick={() => void window.reviewBuddy.decideProposal(proposal.id, true).then(onResult)}
-              >
-                Approve
-              </button>
+              {approvals(proposal, checkoutRepos).map(({ label, scope }, index) => (
+                <button
+                  key={label}
+                  className={index === 0 ? "btn primary" : "btn"}
+                  onClick={() =>
+                    void window.reviewBuddy.decideProposal(proposal.id, true, scope).then(onResult)
+                  }
+                >
+                  {label}
+                </button>
+              ))}
               <button
                 className="btn"
                 onClick={() => void window.reviewBuddy.decideProposal(proposal.id, false).then(onResult)}
