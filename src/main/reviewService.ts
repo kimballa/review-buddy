@@ -1262,7 +1262,8 @@ export class ReviewService {
     const earlier = store.issueResponses(key).filter((response) => response.issueId === issueId);
     // The caller may resend a message whose acknowledgement it never received.
     const last = earlier.at(-1);
-    if (last?.message === message && last.status !== "failed") return { ok: true, id: last.id };
+    if (last?.message === message && last.headSha === pr.headSha && last.status !== "failed")
+      return { ok: true, id: last.id };
     if (issue.status !== "open") return { ok: false, error: `Issue ${issueId} is already resolved.` };
     const pending = earlier.find(({ status }) => status === "pending");
     if (pending) return { ok: false, error: `Response ${pending.id} to this issue is still pending.` };
@@ -1273,7 +1274,7 @@ export class ReviewService {
       };
     const id = store.transaction(() => {
       store.addMessage(key, "implementer", `Issue ${issue.code || "#" + issue.id}: ${message}`);
-      return store.addIssueResponse(key, issueId, message);
+      return store.addIssueResponse(key, issueId, message, pr.headSha);
     });
     log.info("agent", `${key} coding agent responded to issue ${issueId} (${message.length} chars)`);
     this.queue.requestIssueResponse(key, id);

@@ -395,10 +395,10 @@ export class Store {
     return readIssueResponses(this.db, key);
   }
 
-  addIssueResponse(key: string, issueId: number, message: string): number {
+  addIssueResponse(key: string, issueId: number, message: string, headSha: string): number {
     const result = this.db
-      .prepare("INSERT INTO issue_responses(pr_key,issue_id,message) VALUES(?,?,?)")
-      .run(key, issueId, message);
+      .prepare("INSERT INTO issue_responses(pr_key,issue_id,message,head_sha) VALUES(?,?,?,?)")
+      .run(key, issueId, message, headSha);
     return Number(result.lastInsertRowid);
   }
 

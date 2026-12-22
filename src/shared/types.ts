@@ -322,6 +322,8 @@ export interface IssueResponse {
   id: number;
   issueId: number;
   message: string;
+  /** PR head when the response was sent. */
+  headSha: string;
   status: "pending" | "answered" | "failed";
   /** ReviewBuddy's reply, or why there is none. */
   reply: string;

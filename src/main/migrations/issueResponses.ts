@@ -10,6 +10,7 @@ export const issueResponses: RunnableMigration<DatabaseSync> = {
         pr_key TEXT NOT NULL REFERENCES prs(key),
         issue_id INTEGER NOT NULL,
         message TEXT NOT NULL,
+        head_sha TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending',
         reply TEXT NOT NULL DEFAULT ''
       );

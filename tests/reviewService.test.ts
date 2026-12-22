@@ -4206,9 +4206,13 @@ it("reviews a newly pushed commit before answering, and answers after a restart"
     "issue-response",
   ]);
   expect(agent.prompts[1]).toContain("last reviewed commit bbbbbbb2");
+  pr.head = "ccccccc3";
+  await service.respondToIssue({ repo: "o/r", number: 7 }, issue.id, "Fixed");
+  await service.turns.whenIdle(key);
+  expect(agent.prompts[3]).toContain("last reviewed commit ccccccc3");
   service.close();
 
-  const id = store.addIssueResponse(key, issue.id, "Saved before the restart");
+  const id = store.addIssueResponse(key, issue.id, "Saved before the restart", pr.head);
   const restarted = makeService(store);
   restarted.startPolling();
   await restarted.turns.whenIdle(key);
