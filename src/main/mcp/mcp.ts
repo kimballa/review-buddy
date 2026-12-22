@@ -5,8 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { createMcpServer } from "./mcpServer";
 
 const { values } = parseArgs({
-  // Older registrations still pass allow-add-pr, which no longer does anything.
-  options: { database: { type: "string" }, "allow-add-pr": { type: "boolean" } },
+  options: { database: { type: "string" } },
 });
 const server = createMcpServer(values.database ?? resolveAppPaths(process.env, homedir()).databaseFile);
 void server.connect(new StdioServerTransport());
