@@ -120,6 +120,12 @@ it.each([0, 2])("applies a tool call limit of %i without resuming an isolated tu
 
 it("confirms a repeated Codex archive or restore against the saved rollout", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "rb-codex-archive-"));
+  const archivedPath = join(cwd, "archived_sessions", "rollout.jsonl");
+  const activePath = join(cwd, "sessions", "2026", "12", "20", "rollout.jsonl");
+  mkdirSync(join(cwd, "archived_sessions"));
+  mkdirSync(join(cwd, "sessions", "2026", "12", "20"), { recursive: true });
+  writeFileSync(archivedPath, "");
+  writeFileSync(activePath + ".zst", "");
   writeFileSync(
     join(cwd, "app-server"),
     `
@@ -139,8 +145,8 @@ it("confirms a repeated Codex archive or restore against the saved rollout", asy
         if (params.threadId === "unavailable") {
           return send({id, error: {code: -32603, message: "could not read rollout"}});
         }
-        const directory = params.threadId === "archived" ? "archived_sessions" : "sessions/2026/12/20";
-        send({id, result: {thread: {id: params.threadId, path: "/codex/" + directory + "/rollout.jsonl"}}});
+        const path = params.threadId === "archived" ? ${JSON.stringify(archivedPath)} : ${JSON.stringify(activePath)};
+        send({id, result: {thread: {id: params.threadId, path}}});
       }
     });
     `,
@@ -154,6 +160,9 @@ it("confirms a repeated Codex archive or restore against the saved rollout", asy
     await expect(agent.setThreadArchived("missing", true)).rejects.toMatchObject({ reason: "missing" });
     await expect(agent.setThreadArchived("missing", false)).rejects.toMatchObject({ reason: "missing" });
     await expect(agent.setThreadArchived("unavailable", true)).rejects.toThrow("could not read rollout");
+    rmSync(archivedPath);
+    await expect(agent.setThreadArchived("archived", true)).rejects.toMatchObject({ reason: "missing" });
+    await expect(agent.setThreadArchived("archived", false)).rejects.toMatchObject({ reason: "missing" });
   } finally {
     agent.close();
     rmSync(cwd, { recursive: true, force: true });
