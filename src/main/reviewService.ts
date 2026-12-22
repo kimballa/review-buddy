@@ -1317,6 +1317,7 @@ export class ReviewService {
             key,
             "activity",
             `Issue ${label} resolved: ${ISSUE_RESOLUTION_TITLES[verdict.decision].toLowerCase()}.`,
+            { issueId: issue.id, issueEvent: "resolved" },
           );
         } else if (verdict.body || verdict.priority) {
           const { body = issue.body, priority = issue.priority } = verdict;
@@ -2756,9 +2757,23 @@ export class ReviewService {
           { reviewer },
         );
         signal.throwIfAborted();
-        const save = (): Issue =>
-          previous ? store.editIssue(key, previous, data) : store.createIssue(key, author, data);
-        const issue = saveFollowUpIssue ? saveFollowUpIssue(save, previous) : save();
+        const save = (): Issue => {
+          const saved = previous
+            ? store.editIssue(key, previous, data)
+            : store.createIssue(key, author, data);
+          const issueEvent = !previous
+            ? "created"
+            : previous.status === "open" && saved.status === "resolved"
+              ? "resolved"
+              : undefined;
+          if (issueEvent)
+            store.addMessage(key, "activity", `Issue ${saved.code || "#" + saved.id} ${issueEvent}.`, {
+              issueId: saved.id,
+              issueEvent,
+            });
+          return saved;
+        };
+        const issue = saveFollowUpIssue ? saveFollowUpIssue(save, previous) : store.transaction(save);
         onChange(key);
         return issue;
       },

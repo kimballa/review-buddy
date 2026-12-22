@@ -484,6 +484,12 @@ describe("ReviewService", () => {
     await runFollowUp({ head: "ccccccc3" });
     const resolved = service.messages(key).at(-1)!;
     expect(updateId()).toBe(resolved.id);
+    expect(
+      service.messages(key).flatMap(({ issueId, issueEvent }) => (issueEvent ? [[issueId, issueEvent]] : [])),
+    ).toEqual([
+      [id, "created"],
+      [id, "resolved"],
+    ]);
     expect(service.issues(key)[0]).toMatchObject({ body: "Revised finding", status: "resolved" });
     store.close();
 
@@ -4168,6 +4174,7 @@ it("answers a coding agent's response through MCP and applies only the verdict o
     expect(await respond(own.id, "Still not worth it")).toMatchObject({
       issue: { status: "resolved", resolution: "notWorthFixing", body: "Add a test" },
     });
+    expect(service.messages(key).at(-1)).toMatchObject({ issueId: own.id, issueEvent: "resolved" });
     const again = await respond(own.id, "Still not worth it");
     expect(again).toMatchObject({ status: "answered", issue: { resolution: "notWorthFixing" } });
     expect(await respond(own.id, "again")).toMatch(/already resolved/);

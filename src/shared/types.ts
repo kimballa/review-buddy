@@ -138,6 +138,9 @@ export interface MessageDetails {
   toolCall?: ToolCallDetails;
 }
 
+/** What the agent did to an issue, shown as a card in the conversation. */
+export type IssueEvent = "created" | "resolved";
+
 /** One entry in a PR's conversation thread or activity feed. */
 export interface ConversationMessage {
   reviewer?: string;
@@ -148,6 +151,9 @@ export interface ConversationMessage {
   recoveredPermissionTimeout?: true;
   launch?: string;
   reviewerRequest?: ReviewerRequestStatus;
+  /** Issue this entry reports on; set together with `issueEvent`. */
+  issueId?: number;
+  issueEvent?: IssueEvent;
   /** Originating approval card or chat review request for a persisted outcome. */
   reviewerRequestId?: number;
   /** Fingerprint of the PR revision and patch supplied to a specialist. */

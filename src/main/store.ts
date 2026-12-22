@@ -17,6 +17,7 @@ import { checkUserTag } from "../shared/userTags";
 import type { UserTagCheck } from "../shared/userTags";
 import type {
   Issue,
+  IssueEvent,
   IssueResponse,
   CiStatus,
   ConfigProposal,
@@ -149,7 +150,7 @@ function rowToPr(row: Row, userTags: string[]): TrackedPr {
 const MESSAGE_COLUMNS = `
   id, pr_key, role, body, created_at, reviewer, launch, reviewer_request, reviewer_request_id,
   reviewer_diff, native_thread_id, octet_length(template) > 0 AS has_prompt, tool_call_id,
-  octet_length(tool_output) IS NOT NULL AS has_output
+  octet_length(tool_output) IS NOT NULL AS has_output, issue_id, issue_event
 `;
 
 function rowToMessage(row: Row, pendingToolCalls?: ReadonlySet<string>): ConversationMessage {
@@ -160,6 +161,10 @@ function rowToMessage(row: Row, pendingToolCalls?: ReadonlySet<string>): Convers
     launch: row.launch ? String(row.launch) : undefined,
     ...(row.reviewer_request && { reviewerRequest: row.reviewer_request as ReviewerRequestStatus }),
     ...(row.reviewer_request_id && { reviewerRequestId: Number(row.reviewer_request_id) }),
+    ...(row.issue_id && {
+      issueId: Number(row.issue_id),
+      issueEvent: row.issue_event as IssueEvent,
+    }),
     ...(row.reviewer_diff && { reviewerDiff: String(row.reviewer_diff) }),
     ...(row.native_thread_id && { nativeThreadId: String(row.native_thread_id) }),
     reviewer: row.reviewer ? String(row.reviewer) : undefined,
@@ -813,10 +818,19 @@ export class Store {
       reviewHead,
       reviewStatus,
       nativeThreadId,
+      issueId,
+      issueEvent,
       unseenPermissionTimeout = false,
     }: Pick<
       ConversationMessage,
-      "reviewer" | "launch" | "reviewerRequest" | "reviewerRequestId" | "reviewerDiff" | "nativeThreadId"
+      | "reviewer"
+      | "launch"
+      | "reviewerRequest"
+      | "reviewerRequestId"
+      | "reviewerDiff"
+      | "nativeThreadId"
+      | "issueId"
+      | "issueEvent"
     > & {
       template?: string;
       reviewHead?: string;
@@ -826,7 +840,7 @@ export class Store {
   ): ConversationMessage {
     const row = this.db
       .prepare(
-        `INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request, reviewer_request_id, reviewer_diff, native_thread_id, review_head, review_status, unseen_permission_timeout) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${MESSAGE_COLUMNS}`,
+        `INSERT INTO messages (pr_key, role, body, created_at, reviewer, launch, template, reviewer_request, reviewer_request_id, reviewer_diff, native_thread_id, review_head, review_status, unseen_permission_timeout, issue_id, issue_event) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${MESSAGE_COLUMNS}`,
       )
       .get(
         prKey,
@@ -843,6 +857,8 @@ export class Store {
         reviewHead || null,
         reviewStatus ?? null,
         Number(unseenPermissionTimeout),
+        issueId ?? null,
+        issueEvent ?? null,
       ) as Row;
     return rowToMessage(row);
   }
