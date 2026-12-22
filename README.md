@@ -81,7 +81,7 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
   pauses queued work, including across restarts, until you click **Resume** or send a new message.
 - Use **Issues** to track findings from you, ReviewBuddy, and its specialist reviewers within each PR.
 - [Connect Codex or Claude Code via MCP](#mcp-setup) so your coding agent can add PRs and read ReviewBuddy’s
-  findings and fix them in your checkout.
+  findings, fix them in your checkout, and answer the ones it disagrees with.
 - Agents can inspect a local checkout for a deeper review when one is configured for the repository.
 - The agent can query GitHub on its own (for example with `gh`) only if you opt in to `[agent]
   network_access` (see below).
@@ -143,6 +143,12 @@ to ReviewBuddy.” The `add_pr` tool requires the app to be running and starts t
 for a new PR. Calling it again returns the existing PR. Add `--allow-add-pr` to your existing
 ReviewBuddy MCP command to enable it, then start a new session. Registrations without this flag
 can read saved issues, analysis, and specialist reports for tracked PRs even when the app is closed.
+
+The same flag enables `respond_to_issue`, which lets your coding agent dispute an issue or explain a
+pushed fix. ReviewBuddy treats the message as untrusted content, answers in the PR's main
+conversation, and returns its reply with the updated issue. It can correct or resolve its own
+issues, but only you can close the ones you filed. If a reply takes longer than 45 seconds, the
+agent collects it with `issue_response`. ReviewBuddy answers two responses per issue.
 
 ### Run from the repo
 

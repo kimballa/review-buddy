@@ -4,7 +4,7 @@ import { REPO_PATTERN } from "../shared/prInput";
 import { MEMORY_NAME } from "./memories";
 import { validateProposal } from "../shared/directives";
 import { MAX_POLL_SECONDS, MIN_POLL_SECONDS } from "../shared/settings";
-import type { ConfigProposal, Issue, IssueFields, Reviewer } from "../shared/types";
+import type { ConfigProposal, Issue, Reviewer } from "../shared/types";
 
 const string = { type: "string" };
 const integer = { type: "integer", minimum: 1 };
@@ -164,7 +164,7 @@ export function issueFields(
   value: unknown,
   previous?: Issue,
   reviewedHeadSha?: string,
-): IssueFields & Pick<Issue, "status" | "locationHeadSha"> {
+): Omit<Issue, "id" | "source"> {
   const args = argumentsFor(value, [...Object.keys(fields), ...(previous ? ["status"] : [])]);
   const merged: Record<string, unknown> = { ...previous, ...args };
   function text(key: string, limit: number): string | undefined {
@@ -209,6 +209,7 @@ export function issueFields(
     priority: text("priority", 64),
     code: text("code", 64),
     status,
+    resolution: status === "resolved" ? previous?.resolution : undefined,
     locationHeadSha,
   };
 }

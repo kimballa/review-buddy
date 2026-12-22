@@ -1,5 +1,6 @@
 import { useState, useLayoutEffect, useMemo, useRef } from "react";
 import type { FormEvent, ReactElement } from "react";
+import { ISSUE_RESOLUTION_TITLES } from "../../../shared/types";
 import type { CommentLocation, Issue, IssueFields } from "../../../shared/types";
 import { findFile, resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
 import { issuesMarkdown } from "../issueMarkdown";
@@ -285,7 +286,11 @@ export function Issues({ prKey, repo, headSha, issues, fileIndex, discuss, post 
               ) : (
                 location
               )}
-              {resolved && <span className="chip">Resolved</span>}
+              {resolved && (
+                <span className="chip">
+                  {issue.resolution ? ISSUE_RESOLUTION_TITLES[issue.resolution] : "Resolved"}
+                </span>
+              )}
               {stale && <span>Location needs review</span>}
             </div>
             <Markdown source={body} fileIndex={fileIndex} />

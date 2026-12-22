@@ -292,7 +292,9 @@ function MessageView({
   return (
     <div className={`msg ${message.role}`}>
       <div className="msg-head">
-        <span className="who">{message.role === "agent" ? agentName : "You"}</span>
+        <span className="who">
+          {message.role === "agent" ? agentName : message.role === "implementer" ? "Coding agent" : "You"}
+        </span>
         <span>{timeOf(message.createdAt)}</span>
         {queued && <span className="msg-queued">Queued</span>}
         <div className="msg-copy">
@@ -303,6 +305,7 @@ function MessageView({
       </div>
       <Markdown
         source={discussion?.feedback ?? message.body}
+        renderDirectives={message.role !== "implementer"}
         fileIndex={fileIndex}
         onPostQuestions={message.role === "agent" ? onPostQuestions : undefined}
         reviewerRequest={

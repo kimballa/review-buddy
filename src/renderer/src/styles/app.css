@@ -1075,6 +1075,14 @@ body.resizing {
   color: var(--accent);
 }
 
+.msg.implementer {
+  max-width: 640px;
+  padding: 9px 14px;
+  background: var(--panel);
+  border: 1px dashed var(--border);
+  border-left: 3px solid var(--text-faint);
+}
+
 .msg.user {
   align-self: flex-end;
   max-width: 640px;

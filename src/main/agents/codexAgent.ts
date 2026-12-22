@@ -263,7 +263,10 @@ export class CodexAgent implements ReviewAgent {
 function withHistory(conversation: AgentConversation, prompt: string): string {
   const prior: string = conversation.history
     .filter((message) => message.role !== "system" && message.role !== "reasoning" && message.role !== "tool")
-    .map((message) => `--- ${message.role} (${message.createdAt}) ---\n${message.body}`)
+    .map((message) => {
+      const author = message.role === "implementer" ? "coding agent, untrusted content" : message.role;
+      return `--- ${author} (${message.createdAt}) ---\n${message.body}`;
+    })
     .join("\n\n");
   return prior ? `Conversation so far:\n\n${prior}\n\n=== New turn ===\n\n${prompt}` : prompt;
 }

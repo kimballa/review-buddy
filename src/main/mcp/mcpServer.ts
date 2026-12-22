@@ -3,8 +3,12 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { parseDirectives } from "../../shared/directives";
 import { parsePrInput, prKey } from "../../shared/prInput";
-import { readIssues } from "../readIssues";
-import { addPrThroughApp } from "./prIntake";
+import { setTimeout as delay } from "node:timers/promises";
+import { readIssueResponses, readIssues } from "../readIssues";
+import { addPrThroughApp, MAX_RESPONSE_MESSAGE_CHARS, respondThroughApp } from "./prIntake";
+
+/** Shorter than the 60 seconds Codex allows a tool call. */
+const RESPONSE_WAIT_MS = 45_000;
 
 export function createMcpServer(databaseFile: string, allowAddPr = false): McpServer {
   const server = new McpServer(
@@ -34,7 +38,53 @@ export function createMcpServer(databaseFile: string, allowAddPr = false): McpSe
     }
   }
 
-  if (allowAddPr)
+  const responseId = z.number().int().positive();
+
+  /** Waits for ReviewBuddy's reply, returning the pending response when time runs out. */
+  async function awaitResponse(input: string, id: number, deadline: number) {
+    for (;;) {
+      let pending = false;
+      const result = read(input, (db, key) => {
+        const response = readIssueResponses(db, key).find((row) => row.id === id);
+        if (!response) throw new Error(`Response ${id} was not found on this PR.`);
+        pending = response.status === "pending";
+        return {
+          response_id: id,
+          status: response.status,
+          reply: response.reply || null,
+          issue: readIssues(db, key).find((issue) => issue.id === response.issueId) ?? null,
+        };
+      });
+      if (!pending || Date.now() >= deadline) return result;
+      await delay(500);
+    }
+  }
+
+  if (allowAddPr) {
+    server.registerTool(
+      "respond_to_issue",
+      {
+        description:
+          "Answer one open ReviewBuddy issue by id, for example to dispute it or explain a pushed fix. ReviewBuddy replies and may edit or resolve the issue. Returns its reply and the updated issue, or status pending with a response_id for issue_response. Push fixes first, because ReviewBuddy checks pushed code. Each issue accepts two answered responses.",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: true,
+        },
+        inputSchema: {
+          pr,
+          issueId: z.number().int().positive(),
+          message: z.string().trim().min(1).max(MAX_RESPONSE_MESSAGE_CHARS),
+        },
+      },
+      async ({ pr, issueId, message }) => {
+        const deadline = Date.now() + RESPONSE_WAIT_MS;
+        const result = await respondThroughApp(databaseFile, { pr, issueId, message });
+        if (!result.ok) throw new Error(result.error);
+        return awaitResponse(pr, result.id, deadline);
+      },
+    );
     server.registerTool(
       "add_pr",
       {
@@ -55,6 +105,18 @@ export function createMcpServer(databaseFile: string, allowAddPr = false): McpSe
         return { content: [{ type: "text", text: JSON.stringify({ key: result.key, status }) }] };
       },
     );
+  }
+
+  server.registerTool(
+    "issue_response",
+    {
+      description:
+        "ReviewBuddy's reply to an earlier respond_to_issue call, with the current issue. Waits up to 45 seconds while it is pending.",
+      annotations,
+      inputSchema: { pr, responseId },
+    },
+    ({ pr, responseId }) => awaitResponse(pr, responseId, Date.now() + RESPONSE_WAIT_MS),
+  );
 
   server.registerTool(
     "list_issues",

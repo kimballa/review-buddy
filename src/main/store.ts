@@ -2,7 +2,7 @@
 
 import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
-import { readIssues } from "./readIssues";
+import { readIssueResponses, readIssues } from "./readIssues";
 import type { Chat, Tip } from "../shared/types";
 import { migrate } from "./migrations";
 import type { AgentToolCall, ChatDelivery } from "./agents/agent";
@@ -17,6 +17,7 @@ import { checkUserTag } from "../shared/userTags";
 import type { UserTagCheck } from "../shared/userTags";
 import type {
   Issue,
+  IssueResponse,
   CiStatus,
   ConfigProposal,
   ConversationMessage,
@@ -390,6 +391,24 @@ export class Store {
     return { ...data, id, source };
   }
 
+  issueResponses(key: string): IssueResponse[] {
+    return readIssueResponses(this.db, key);
+  }
+
+  addIssueResponse(key: string, issueId: number, message: string): number {
+    const result = this.db
+      .prepare("INSERT INTO issue_responses(pr_key,issue_id,message) VALUES(?,?,?)")
+      .run(key, issueId, message);
+    return Number(result.lastInsertRowid);
+  }
+
+  /** Records the outcome of a pending response; a finished one keeps its first outcome. */
+  finishIssueResponse(id: number, status: "answered" | "failed", reply: string): void {
+    this.db
+      .prepare("UPDATE issue_responses SET status=?, reply=? WHERE id=? AND status='pending'")
+      .run(status, reply, id);
+  }
+
   private constructor(
     private readonly db: DatabaseSync,
     private readonly now: () => Date,
@@ -479,6 +498,11 @@ export class Store {
         )
         .run(key);
       this.db.prepare("DELETE FROM pending_chat_reviews WHERE pr_key=?").run(key);
+      this.db
+        .prepare(
+          "UPDATE issue_responses SET status='failed', reply='Tracking stopped.' WHERE pr_key=? AND status='pending'",
+        )
+        .run(key);
       this.db.prepare("UPDATE messages SET chat_pending=0 WHERE pr_key=? AND chat_pending IN (1,2)").run(key);
     });
     this.pendingToolCalls.delete(key);

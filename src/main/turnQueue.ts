@@ -13,6 +13,7 @@ export type TurnJob =
   | { kind: "firstLook" }
   | { kind: "chat"; messages: string[] }
   | ({ kind: "followUp" } & FollowUpWork)
+  | { kind: "issueResponse"; responseId: number }
   | { kind: "reviewerSelection"; requestId: number }
   | { kind: "reviewers"; requestId: number };
 
@@ -22,6 +23,7 @@ const JOB_NAMES: Readonly<Record<TurnJob["kind"], string>> = {
   firstLook: "first look",
   chat: "chat",
   followUp: "follow-up",
+  issueResponse: "issue response",
   reviewerSelection: "reviewer selection",
   reviewers: "additional reviewers",
 };
@@ -42,6 +44,7 @@ interface PrQueueState {
   paused: boolean;
   stopping?: boolean;
   reviewerSelectionRequest?: number;
+  issueResponses: Set<number>;
   reviewerRequests: Set<number>;
   idleWaiters: Array<() => void>;
 }
@@ -52,8 +55,8 @@ interface PrQueueState {
  * While a turn runs, new user messages queue and new GitHub activity is recorded as pending. When
  * the turn ends, a new revision takes priority so chat sees its patch. Otherwise queued messages
  * run first as a single chat turn, then any pending activity runs
- * as a single follow-up turn covering everything since the last reviewed commit. Additional
- * reviewers run after the follow-up. A pending first look always runs first.
+ * as a single follow-up turn covering everything since the last reviewed commit. Responses from the
+ * coding agent and additional reviewers run after the follow-up. A pending first look always runs first.
  */
 export class TurnQueue {
   private readonly run: TurnRunner;
@@ -83,6 +86,7 @@ export class TurnQueue {
         activeChat: [],
         chatPaused: false,
         paused: false,
+        issueResponses: new Set(),
         reviewerRequests: new Set(),
         idleWaiters: [],
       };
@@ -236,6 +240,12 @@ export class TurnQueue {
     this.pump(prKey);
   }
 
+  /** Queues a coding agent's response to an issue on the PR's main conversation. */
+  requestIssueResponse(prKey: string, responseId: number): void {
+    this.state(prKey).issueResponses.add(responseId);
+    this.pump(prKey);
+  }
+
   /** Queues a previously approved reviewer request on the PR's main conversation. */
   requestReviewers(prKey: string, requestId: number): void {
     this.state(prKey).reviewerRequests.add(requestId);
@@ -303,6 +313,7 @@ export class TurnQueue {
       state.firstLookPending ||
       (!state.chatPaused && state.messages.length > 0) ||
       state.reviewerSelectionRequest !== undefined ||
+      state.issueResponses.size > 0 ||
       state.reviewerRequests.size > 0 ||
       state.followUpPending
     );
@@ -322,6 +333,11 @@ export class TurnQueue {
       state.followUpPending = false;
       state.newRevision = false;
       return { kind: "followUp", activity: state.activity.splice(0), newRevision };
+    }
+    const responseId = state.issueResponses.values().next().value;
+    if (responseId !== undefined) {
+      state.issueResponses.delete(responseId);
+      return { kind: "issueResponse", responseId };
     }
     if (state.reviewerSelectionRequest !== undefined) {
       const requestId = state.reviewerSelectionRequest;

@@ -4,7 +4,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { isPollInterval } from "./settings";
 import { toSectionId } from "./sections";
 import { RECOMMENDATIONS, RECOMMENDATION_TITLES, SECTION_TITLES } from "./types";
-import type { ProposableConfigKey, Recommendation, SectionId } from "./types";
+import type { IssueResolution, ProposableConfigKey, Recommendation, SectionId } from "./types";
 
 /** Fence language for a classification directive. */
 export const CLASSIFICATION_LANG: string = "reviewbuddy-classification";
@@ -16,6 +16,16 @@ export const QUESTIONS_LANG: string = "reviewbuddy-questions";
 
 /** Fence language for specialists awaiting explicit user approval. */
 export const ADDITIONAL_REVIEWERS_LANG: string = "reviewbuddy-additional-reviewers";
+
+/** Fence language for the verdict on an issue the coding agent responded to. */
+export const ISSUE_DECISION_LANG: string = "reviewbuddy-issue-decision";
+
+/** Verdict on a disputed issue, optionally correcting an issue that stays open. */
+export interface IssueDecision {
+  decision: "open" | IssueResolution;
+  body?: string;
+  priority?: string;
+}
 
 /** Agent decision about which section a PR belongs in. */
 export interface ClassificationDirective {
@@ -57,12 +67,16 @@ export interface ParsedDirectives {
   questions?: QuestionsDirective;
   /** Additional reviewer names in priority order, when present. */
   additionalReviewers?: string[];
+  /** Last valid issue decision, applied only when answering the coding agent. */
+  issueDecision?: IssueDecision;
   /** Number of `reviewbuddy-*` blocks that were malformed or of an unknown kind, and so ignored. */
   rejected: number;
 }
 
 /** Returns complete top-level directive fences and their source positions. */
-export function directiveBlocks(markdown: string): Array<{ lang: string; body: string; offset: number }> {
+export function directiveBlocks(
+  markdown: string,
+): Array<{ lang: string; body: string; offset: number; end: number }> {
   if (!markdown.includes("reviewbuddy-")) return [];
   return fromMarkdown(markdown).children.flatMap((node) => {
     if (node.type !== "code" || !node.lang?.startsWith("reviewbuddy-")) return [];
@@ -74,8 +88,30 @@ export function directiveBlocks(markdown: string): Array<{ lang: string; body: s
     const lastLine = source.slice(Math.max(source.lastIndexOf("\n"), source.lastIndexOf("\r")) + 1);
     const closer = /^ {0,3}(`+|~+)[ \t]*$/.exec(lastLine)?.[1];
     if (!opener || !closer?.startsWith(opener)) return [];
-    return [{ lang: node.lang, body: node.value, offset }];
+    return [{ lang: node.lang, body: node.value, offset, end }];
   });
+}
+
+/** Removes directive blocks, or only those of one kind. */
+export function withoutDirectives(markdown: string, lang?: string): string {
+  let result = markdown;
+  for (const block of directiveBlocks(markdown).reverse()) {
+    if (!lang || block.lang === lang) result = result.slice(0, block.offset) + result.slice(block.end);
+  }
+  return result.trim();
+}
+
+/** Validates an issue decision block body. */
+export function parseIssueDecision(body: string): IssueDecision | undefined {
+  const data: unknown = safeJson(body);
+  if (typeof data !== "object" || data === null) return undefined;
+  const { decision, body: text, priority } = data as Record<string, unknown>;
+  if (decision !== "open" && decision !== "fixed" && decision !== "notWorthFixing") return undefined;
+  return {
+    decision,
+    ...(asString(text).trim() && { body: asString(text).trim() }),
+    ...(asString(priority).trim() && { priority: asString(priority).trim() }),
+  };
 }
 
 function asString(value: unknown): string {
@@ -223,6 +259,10 @@ export function parseDirectives(markdown: string): ParsedDirectives {
     } else if (lang === ADDITIONAL_REVIEWERS_LANG) {
       const reviewers = parseAdditionalReviewers(body);
       if (reviewers) result.additionalReviewers = reviewers;
+      else result.rejected += 1;
+    } else if (lang === ISSUE_DECISION_LANG) {
+      const decision = parseIssueDecision(body);
+      if (decision) result.issueDecision = decision;
       else result.rejected += 1;
     } else if (lang === PROPOSAL_LANG) {
       const proposal: ProposalDirective | undefined = parseProposal(body);

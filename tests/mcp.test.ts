@@ -18,6 +18,7 @@ it("reads PR-scoped saved findings and final responses while the app is writing"
     await server.connect(left);
     await client.connect(right);
     expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual([
+      "issue_response",
       "latest_analysis",
       "list_issues",
       "list_subagents",

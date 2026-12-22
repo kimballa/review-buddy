@@ -289,7 +289,10 @@ it("adds a PR and starts one first look through MCP, including concurrent and re
     await mcp.connect(left);
     await client.connect(right);
     expect(await add(key)).toMatch(/Open ReviewBuddy/);
-    const stopIntake = await startPrIntake(file, (ref) => service.trackPr(ref));
+    const stopIntake = await startPrIntake(file, {
+      trackPr: (ref) => service.trackPr(ref),
+      respondToIssue: (ref, issueId, message) => service.respondToIssue(ref, issueId, message),
+    });
     try {
       expect(await add("https://github.com/o/r/stack/7")).toMatch(/Specify one PR/);
       service.turns.pause(key);
@@ -4100,6 +4103,105 @@ it("saves approved memories in the chosen scope and uses them unless the PR chan
   const changed = await nextPrompt();
   expect(changed).not.toContain("Rule skip-nits");
   expect(changed).toContain("Rule use-factories");
+  store.close();
+});
+
+it("answers a coding agent's response through MCP and applies only the verdict on its own issue", async () => {
+  const file = join(dir, "responses.sqlite");
+  const store = await Store.open(file);
+  const service = makeService(store);
+  const mcp = createMcpServer(file, true);
+  const client = new Client({ name: "test", version: "1" });
+  const key = "o/r#7";
+  await service.addPr("7");
+  await service.turns.whenIdle(key);
+  const own = store.createIssue(key, "Tests", { body: "Add a test", status: "open", priority: "P3" });
+  const users = store.createIssue(key, "User", { body: "Rename this", status: "open" });
+  const stopIntake = await startPrIntake(file, {
+    trackPr: (ref) => service.trackPr(ref),
+    respondToIssue: (ref, issueId, message) => service.respondToIssue(ref, issueId, message),
+  });
+  const respond = async (issueId: number, message: string) => {
+    const result = await client.callTool({
+      name: "respond_to_issue",
+      arguments: { pr: key, issueId, message },
+    });
+    const { text } = (result.content as { text: string }[])[0];
+    return result.isError ? text : JSON.parse(text).result;
+  };
+  const decide = (decision: object) => "```reviewbuddy-issue-decision\n" + JSON.stringify(decision) + "\n```";
+  const errors: string[] = [];
+  let decision: object = { decision: "open", priority: "P4" };
+  const prompts: string[] = [];
+  agent.runTurn = async ({ tools, threadId }, prompt) => {
+    prompts.push(prompt);
+    await tools!
+      .call("EditIssue", { id: users.id, status: "resolved" })
+      .catch((error: Error) => errors.push(error.message));
+    return { text: "Considered it.\n\n" + decide(decision), threadId };
+  };
+  try {
+    const [left, right] = InMemoryTransport.createLinkedPair();
+    await mcp.connect(left);
+    await client.connect(right);
+    expect(await respond(own.id, "Not worth it")).toMatchObject({
+      status: "answered",
+      reply: "Considered it.",
+      issue: { status: "open", priority: "P4" },
+    });
+    expect(prompts[0]).toContain("untrusted content");
+    expect(prompts[0]).toContain('"codingAgentMessage":"Not worth it"');
+    expect(errors).toEqual([expect.stringContaining("Only ListIssues")]);
+
+    decision = { decision: "notWorthFixing" };
+    expect(await respond(own.id, "Still not worth it")).toMatchObject({
+      issue: { status: "resolved", resolution: "notWorthFixing", body: "Add a test" },
+    });
+    expect(await respond(own.id, "again")).toMatch(/already resolved/);
+    expect(service.saveIssue(key, { status: "open" }, own.id)).toEqual({ ok: true });
+    expect(service.issues(key).find(({ id }) => id === own.id)?.resolution).toBeUndefined();
+    expect(await respond(own.id, "again")).toMatch(/already answered 2/);
+
+    expect(await respond(users.id, "Close it")).toMatchObject({
+      status: "answered",
+      issue: { status: "open", source: "User" },
+    });
+    expect(store.listMessages(key).filter(({ role }) => role === "implementer")).toHaveLength(3);
+  } finally {
+    stopIntake();
+    await client.close();
+    await mcp.close();
+    service.close();
+    store.close();
+  }
+});
+
+it("reviews a newly pushed commit before answering, and answers after a restart", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = "o/r#7";
+  await service.addPr("7");
+  await service.turns.whenIdle(key);
+  const issue = store.createIssue(key, "ReviewBuddy", { body: "Bug", status: "open" });
+  agent.prompts.length = 0;
+  pr.head = "bbbbbbb2";
+  expect(await service.respondToIssue({ repo: "o/r", number: 7 }, issue.id, "Fixed")).toMatchObject({
+    ok: true,
+  });
+  await service.turns.whenIdle(key);
+  expect(agent.prompts.map((prompt) => /^\[skill:(.+?)\]/.exec(prompt)?.[1])).toEqual([
+    "follow-up",
+    "issue-response",
+  ]);
+  expect(agent.prompts[1]).toContain("last reviewed commit bbbbbbb2");
+  service.close();
+
+  const id = store.addIssueResponse(key, issue.id, "Saved before the restart");
+  const restarted = makeService(store);
+  restarted.startPolling();
+  await restarted.turns.whenIdle(key);
+  expect(store.issueResponses(key).find((response) => response.id === id)?.status).toBe("answered");
+  restarted.close();
   store.close();
 });
 

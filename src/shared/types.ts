@@ -123,7 +123,7 @@ export interface TrackedPr {
 }
 
 /** Who authored a conversation entry. */
-export type MessageRole = "user" | "agent" | "activity" | "system" | "reasoning" | "tool";
+export type MessageRole = "user" | "agent" | "implementer" | "activity" | "system" | "reasoning" | "tool";
 
 /** State of a trusted additional reviewer request. */
 export type ReviewerRequestStatus = "pending" | "queued" | "running" | "completed" | "retry";
@@ -308,10 +308,31 @@ export interface IssueFields {
   priority?: string;
   code?: string;
 }
+export type IssueResolution = "fixed" | "notWorthFixing";
+export const ISSUE_RESOLUTION_TITLES: Record<IssueResolution, string> = {
+  fixed: "Fixed",
+  notWorthFixing: "Not worth fixing",
+};
+
+/** Whether a coding agent's response was queued. */
+export type IssueResponseResult = { ok: true; id: number } | { ok: false; error: string };
+
+/** A coding agent's answer to one issue, sent through MCP, and ReviewBuddy's reply. */
+export interface IssueResponse {
+  id: number;
+  issueId: number;
+  message: string;
+  status: "pending" | "answered" | "failed";
+  /** ReviewBuddy's reply, or why there is none. */
+  reply: string;
+}
+
 export interface Issue extends IssueFields {
   id: number;
   source: string;
   status: "open" | "resolved";
+  /** Why ReviewBuddy closed it after the coding agent responded; absent otherwise. */
+  resolution?: IssueResolution;
   /** Head revision against which the saved lines were reviewed, when known. */
   locationHeadSha?: string;
 }
