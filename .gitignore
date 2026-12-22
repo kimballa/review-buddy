@@ -8,3 +8,6 @@ dist/
 .claude/worktrees/
 release/
 icon-preview.png
+/.pnpm-store
+*~
+*.swp
