@@ -292,7 +292,18 @@ export class CodexAppServer {
         throw error;
       }
       // Older servers can reject a repeated archive or restore after the first request succeeded.
-      const result = fields(await this.request("thread/read", { threadId }));
+      const result = fields(
+        await this.request("thread/read", { threadId }).catch((readError: unknown) => {
+          if (
+            readError instanceof AppServerError &&
+            readError.code === -32600 &&
+            readError.message === `thread not loaded: ${threadId}`
+          ) {
+            throw new ReviewThreadResumeError("missing", threadId);
+          }
+          throw readError;
+        }),
+      );
       const path = fields(result.thread).path;
       const parts = typeof path === "string" ? path.split(/[\\/]/) : [];
       const archivedOnDisk = parts.at(-2) === "archived_sessions";

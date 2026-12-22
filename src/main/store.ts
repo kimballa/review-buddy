@@ -219,6 +219,12 @@ export class Store {
       .run(key, threadId);
   }
 
+  forgetCodexThread(key: string, threadId: string): void {
+    this.db
+      .prepare("DELETE FROM codex_threads WHERE conversation_key = ? AND thread_id = ?")
+      .run(key, threadId);
+  }
+
   codexThreadsNeedingArchiveChange(key: string, archived: boolean): string[] {
     return this.db
       .prepare(
