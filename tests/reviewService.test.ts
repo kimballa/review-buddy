@@ -4126,12 +4126,14 @@ it("answers a coding agent's response through MCP and applies only the verdict o
   const decide = (decision: object) => "```reviewbuddy-issue-decision\n" + JSON.stringify(decision) + "\n```";
   const errors: string[] = [];
   let decision: object = { decision: "open", priority: "P4" };
+  let beforeReply: (() => void) | undefined;
   const prompts: string[] = [];
   agent.runTurn = async ({ tools, threadId }, prompt) => {
     prompts.push(prompt);
     await tools!
       .call("EditIssue", { id: users.id, status: "resolved" })
       .catch((error: Error) => errors.push(error.message));
+    beforeReply?.();
     return { text: "Considered it.\n\n" + decide(decision), threadId };
   };
   try {
@@ -4145,12 +4147,28 @@ it("answers a coding agent's response through MCP and applies only the verdict o
     });
     expect(prompts[0]).toContain("untrusted content");
     expect(prompts[0]).toContain('"codingAgentMessage":"Not worth it"');
-    expect(errors).toEqual([expect.stringContaining("Only ListIssues")]);
+    expect(errors[0]).toContain("Only ListIssues");
+
+    decision = {};
+    expect(await respond(own.id, "No verdict")).toMatchObject({
+      status: "failed",
+      issue: { status: "open" },
+    });
 
     decision = { decision: "notWorthFixing" };
+    const other = store.createIssue(key, "Tests", { body: "Old", status: "open" });
+    beforeReply = () => service.saveIssue(key, { body: "Reviewer edit" }, other.id);
+    expect(await respond(other.id, "Skip it")).toMatchObject({
+      status: "answered",
+      issue: { status: "open", body: "Reviewer edit" },
+    });
+    beforeReply = undefined;
+
     expect(await respond(own.id, "Still not worth it")).toMatchObject({
       issue: { status: "resolved", resolution: "notWorthFixing", body: "Add a test" },
     });
+    const again = await respond(own.id, "Still not worth it");
+    expect(again).toMatchObject({ status: "answered", issue: { resolution: "notWorthFixing" } });
     expect(await respond(own.id, "again")).toMatch(/already resolved/);
     expect(service.saveIssue(key, { status: "open" }, own.id)).toEqual({ ok: true });
     expect(service.issues(key).find(({ id }) => id === own.id)?.resolution).toBeUndefined();
@@ -4160,7 +4178,7 @@ it("answers a coding agent's response through MCP and applies only the verdict o
       status: "answered",
       issue: { status: "open", source: "User" },
     });
-    expect(store.listMessages(key).filter(({ role }) => role === "implementer")).toHaveLength(3);
+    expect(store.listMessages(key).filter(({ role }) => role === "implementer")).toHaveLength(5);
   } finally {
     stopIntake();
     await client.close();
@@ -4176,7 +4194,7 @@ it("reviews a newly pushed commit before answering, and answers after a restart"
   const key = "o/r#7";
   await service.addPr("7");
   await service.turns.whenIdle(key);
-  const issue = store.createIssue(key, "ReviewBuddy", { body: "Bug", status: "open" });
+  const issue = store.createIssue(key, "User", { body: "Bug", status: "open" });
   agent.prompts.length = 0;
   pr.head = "bbbbbbb2";
   expect(await service.respondToIssue({ repo: "o/r", number: 7 }, issue.id, "Fixed")).toMatchObject({

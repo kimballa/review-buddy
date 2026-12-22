@@ -133,7 +133,7 @@ export async function respondThroughApp(
 ): Promise<IssueResponseResult> {
   return callApp(databaseFile, RESPOND, JSON.stringify(request), responseResultSchema, {
     action: "respond to an issue",
-    retry: "Retry to see whether the response was saved.",
+    retry: "Send the same message again to get its result.",
     timeoutMs: 40_000,
   });
 }

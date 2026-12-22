@@ -21,15 +21,17 @@ export function createMcpServer(databaseFile: string, allowAddPr = false): McpSe
   const pr = z.string().describe("owner/repo#123 or GitHub pull request URL");
   const annotations = { readOnlyHint: true, openWorldHint: false };
 
-  function read(input: string, query: (db: DatabaseSync, key: string) => unknown) {
+  function read(input: string, query: (db: DatabaseSync, key: string) => unknown, includeUntracked = false) {
     const parsed = parsePrInput(input, "");
     if (!parsed.ok || parsed.stack) throw new Error("Specify one PR as owner/repo#123.");
     const db = new DatabaseSync(databaseFile, { readOnly: true });
     try {
       db.exec("PRAGMA busy_timeout=3000; BEGIN");
       const row = db
-        .prepare("SELECT key,head_sha,last_reviewed_sha FROM prs WHERE key=? COLLATE NOCASE AND tracked=1")
-        .get(prKey(parsed.ref));
+        .prepare(
+          "SELECT key,head_sha,last_reviewed_sha FROM prs WHERE key=? COLLATE NOCASE AND (tracked=1 OR ?)",
+        )
+        .get(prKey(parsed.ref), Number(includeUntracked));
       if (!row) throw new Error("PR is not tracked in ReviewBuddy.");
       const result = query(db, String(row.key));
       return { content: [{ type: "text" as const, text: JSON.stringify({ ...row, result }) }] };
@@ -44,17 +46,21 @@ export function createMcpServer(databaseFile: string, allowAddPr = false): McpSe
   async function awaitResponse(input: string, id: number, deadline: number) {
     for (;;) {
       let pending = false;
-      const result = read(input, (db, key) => {
-        const response = readIssueResponses(db, key).find((row) => row.id === id);
-        if (!response) throw new Error(`Response ${id} was not found on this PR.`);
-        pending = response.status === "pending";
-        return {
-          response_id: id,
-          status: response.status,
-          reply: response.reply || null,
-          issue: readIssues(db, key).find((issue) => issue.id === response.issueId) ?? null,
-        };
-      });
+      const result = read(
+        input,
+        (db, key) => {
+          const response = readIssueResponses(db, key).find((row) => row.id === id);
+          if (!response) throw new Error(`Response ${id} was not found on this PR.`);
+          pending = response.status === "pending";
+          return {
+            response_id: id,
+            status: response.status,
+            reply: response.reply || null,
+            issue: readIssues(db, key).find((issue) => issue.id === response.issueId) ?? null,
+          };
+        },
+        true,
+      );
       if (!pending || Date.now() >= deadline) return result;
       await delay(500);
     }

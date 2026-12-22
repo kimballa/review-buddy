@@ -1259,8 +1259,11 @@ export class ReviewService {
     if (pr.section === "done") return { ok: false, error: "This PR is in Done." };
     const issue = this.issues(key).find(({ id }) => id === issueId);
     if (!issue) return { ok: false, error: `Issue ${issueId} was not found on ${key}.` };
-    if (issue.status !== "open") return { ok: false, error: `Issue ${issueId} is already resolved.` };
     const earlier = store.issueResponses(key).filter((response) => response.issueId === issueId);
+    // The caller may resend a message whose acknowledgement it never received.
+    const last = earlier.at(-1);
+    if (last?.message === message && last.status !== "failed") return { ok: true, id: last.id };
+    if (issue.status !== "open") return { ok: false, error: `Issue ${issueId} is already resolved.` };
     const pending = earlier.find(({ status }) => status === "pending");
     if (pending) return { ok: false, error: `Response ${pending.id} to this issue is still pending.` };
     if (earlier.filter(({ status }) => status === "answered").length >= MAX_ISSUE_RESPONSES)
@@ -1278,8 +1281,11 @@ export class ReviewService {
     return { ok: true, id };
   }
 
-  /** Saves the reply and applies the verdict, unless the reviewer owns or already closed the issue. */
-  private answerIssueResponse(key: string, response: IssueResponse, text: string): void {
+  /**
+   * Saves the reply and applies the verdict, unless the reviewer owns the issue or changed it
+   * during the turn.
+   */
+  private answerIssueResponse(key: string, response: IssueResponse, disputed: Issue, text: string): void {
     const { store } = this.deps;
     const reply = withoutDirectives(text);
     if (!reply) throw new Error("ReviewBuddy did not reply.");
@@ -1288,7 +1294,15 @@ export class ReviewService {
     const issue = this.issues(key).find(({ id }) => id === response.issueId);
     store.transaction(() => {
       store.addMessage(key, "agent", withoutDirectives(text, ISSUE_DECISION_LANG));
-      if (issue && issue.status === "open" && issue.source !== "User" && verdict) {
+      const editable =
+        issue?.status === "open" &&
+        issue.source !== "User" &&
+        JSON.stringify(issue) === JSON.stringify(disputed);
+      if (issue && editable && !verdict) {
+        store.finishIssueResponse(response.id, "failed", "ReviewBuddy gave no verdict. It said:\n\n" + reply);
+        return;
+      }
+      if (issue && editable && verdict) {
         const label = issue.code || "#" + issue.id;
         if (verdict.decision !== "open") {
           store.editIssue(key, issue, {
@@ -2087,6 +2101,15 @@ export class ReviewService {
           : undefined;
       const disputed = response && this.issues(key).find(({ id }) => id === response.issueId);
       if (job.kind === "issueResponse" && (response?.status !== "pending" || !disputed)) return;
+      if (response && pr.lastReviewedSha !== pr.headSha) {
+        store.finishIssueResponse(
+          response.id,
+          "failed",
+          "ReviewBuddy has not reviewed the latest commit yet. Respond again after it does.",
+        );
+        this.deps.onChange(key);
+        return;
+      }
       let deferredFollowUp = job.kind === "followUp" ? store.deferredFollowUp(key) : undefined;
       const threadId: string = this.reviewThreadId(key);
       const lostPatch = this.patchFiles.lostFiles(key);
@@ -2232,7 +2255,7 @@ export class ReviewService {
       );
       if (response) {
         if (reply.threadId && reply.threadId !== threadId) store.setAgentThreadId(key, reply.threadId);
-        this.answerIssueResponse(key, response, reply.text);
+        this.answerIssueResponse(key, response, disputed!, reply.text);
         if (lostPatch) this.patchFiles.forgetMissing(key);
         this.deps.onChange(key);
         return;
@@ -2288,7 +2311,9 @@ export class ReviewService {
         if (wave.parent.signal.reason === USER_STOPPED_TURN)
           store.finishIssueResponse(job.responseId, "failed", "The reviewer stopped this turn.");
         else if (threadBusy) this.queue.requestIssueResponse(key, job.responseId);
-        else store.finishIssueResponse(job.responseId, "failed", `ReviewBuddy failed: ${errorText(error)}`);
+        // On shutdown it stays pending, and the next launch answers it.
+        else if (!this.closed)
+          store.finishIssueResponse(job.responseId, "failed", `ReviewBuddy failed: ${errorText(error)}`);
       }
       if (wave.parent.signal.reason === USER_STOPPED_TURN) {
         if (wave.chatDelivery === "pending") this.queue.restoreChat(key);
