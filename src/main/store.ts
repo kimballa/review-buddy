@@ -268,6 +268,22 @@ export class Store {
       .map(({ conversation_key }) => String(conversation_key));
   }
 
+  codexArchivesToReconcile(): string[] {
+    return this.db
+      .prepare(
+        `SELECT conversation_key FROM codex_archive_pending
+         UNION
+         SELECT conversation_key FROM codex_threads AS thread
+         WHERE (archived = 0 OR archive_uncertain = 1)
+           AND (
+             EXISTS (SELECT 1 FROM prs WHERE key = thread.conversation_key AND tracked = 1 AND section = 'done')
+             OR EXISTS (SELECT 1 FROM chats WHERE key = thread.conversation_key AND done = 1)
+           )`,
+      )
+      .all()
+      .map(({ conversation_key }) => String(conversation_key));
+  }
+
   finishCodexArchive(key: string): void {
     this.db.prepare("DELETE FROM codex_archive_pending WHERE conversation_key = ?").run(key);
   }

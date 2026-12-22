@@ -1463,7 +1463,9 @@ export class ReviewService {
         this.queue.requestReviewerSelection(key, id);
       }
       this.queue.startPending();
-      for (const key of store.pendingCodexArchives()) void this.syncCodexArchive(key);
+      if (this.deps.agent.setThreadArchived) {
+        for (const key of store.codexArchivesToReconcile()) void this.syncCodexArchive(key);
+      }
     }
     void this.reviewerLogin().then(() => this.deps.onChange());
     this.pollTimer = setInterval(() => void this.pollAll(), this.config.pollIntervalSeconds * 1000);
