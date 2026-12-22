@@ -80,14 +80,18 @@ let compareResult: { status: string; merges: number };
 let agent: RecordingAgent;
 /** Checks GitHub reports for the previous head when the poll asks for it; null means unknown commit. */
 let previousHeadChecks: FakePrState["checks"] | null;
+let actionsResponses: Array<Error | object>;
 /** When true, gh behaves as if signed out. */
 let signedOut: boolean;
 let rejectInlineComment: boolean;
 
 function graphql(args: string[]): string {
-  const previous: object | null | undefined = args.includes("hasPrevious=true")
-    ? previousHeadChecks && { statusCheckRollup: { contexts: { nodes: previousHeadChecks } } }
-    : undefined;
+  const previousOid = args.find((arg) => arg.startsWith("previousOid="))?.slice("previousOid=".length);
+  const previousChecks = previousOid === pr.head ? pr.checks : previousHeadChecks;
+  const previous =
+    previousOid && previousChecks
+      ? { oid: previousOid, statusCheckRollup: { contexts: { nodes: previousChecks } } }
+      : undefined;
   return JSON.stringify({
     data: {
       repository: {
@@ -162,6 +166,11 @@ async function stubGh(args: string[], input?: string): Promise<string> {
   if (args[0] === "api" && args.includes("repos/o/r/stacks/42")) {
     return JSON.stringify({ pull_requests: [{ number: 7 }, { number: 8 }, { number: 9 }] });
   }
+  if (args[1]?.startsWith("repos/o/r/actions/runs?")) {
+    const response = actionsResponses.shift();
+    if (response instanceof Error) throw response;
+    return JSON.stringify(response ?? { workflow_runs: [] });
+  }
   if (args[0] === "api" && args[1] === "user") return "reviewer\n";
   if (args.includes(".head.sha")) return pr.head + "\n";
   if (args.includes(".merge_base_commit.sha")) return "1".repeat(40);
@@ -224,6 +233,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "rb-service-"));
   new ConfigFile(join(dir, "config.toml")).save({ ...defaultConfig(), defaultRepo: "o/r" });
   previousHeadChecks = null;
+  actionsResponses = [];
   signedOut = false;
   rejectInlineComment = false;
   pr = {
@@ -2182,6 +2192,65 @@ describe("ReviewService", () => {
     expect(calls[0]).toContain("previousOid=eeeeeee5");
     expect(store.getPr("o/r#7")).toMatchObject({ ciStatus: "pending", lastCiResult: "passing" });
   });
+
+  it.each([false, true])(
+    "recovers previous-head CI after an Actions lookup failure (another push: %s)",
+    async (pushAgain) => {
+      const store: Store = await Store.open(":memory:");
+      const service: ReviewService = makeService(store);
+      await service.addPr("7");
+      await service.turns.whenIdle("o/r#7");
+      const previousHead = pr.head;
+      const runs = ["cancelled", "success"].map((conclusion, index) => ({
+        html_url: `https://github.com/o/r/actions/runs/${index + 1}`,
+        event: "pull_request",
+        conclusion,
+        pull_requests: [{ id: 7 }],
+      }));
+      previousHeadChecks = runs.map((run, index) => ({
+        __typename: "CheckRun",
+        name: "verify",
+        status: "COMPLETED",
+        conclusion: index === 0 ? "FAILURE" : "SUCCESS",
+        checkSuite: {
+          workflowRun: {
+            url: run.html_url,
+            event: run.event,
+            runNumber: index + 1,
+            workflow: { id: "verify" },
+          },
+        },
+      }));
+      actionsResponses = [new Error("Actions temporarily unavailable"), { workflow_runs: runs }];
+      pr.head = "bbbbbbb2";
+
+      await service.pollPr("o/r#7");
+      await service.turns.whenIdle("o/r#7");
+      expect(store.getPr("o/r#7")).toMatchObject({
+        headSha: pr.head,
+        ciStatus: "pending",
+        lastCiResult: null,
+      });
+
+      const pendingHead = pr.head;
+      if (pushAgain) {
+        // The newer head failed before the second push. The older retry would have passed.
+        previousHeadChecks = [
+          { __typename: "CheckRun", name: "verify", status: "COMPLETED", conclusion: "FAILURE" },
+        ];
+        pr.head = "ccccccc3";
+      }
+      calls = [];
+      await service.pollPr("o/r#7");
+      expect(calls[0]).toContain(`previousOid=${pendingHead}`);
+      expect(calls.some((args) => args.includes(`previousOid=${previousHead}`))).toBe(!pushAgain);
+      expect(store.getPr("o/r#7")).toMatchObject({
+        headSha: pr.head,
+        ciStatus: "pending",
+        lastCiResult: pushAgain ? "failing" : "passing",
+      });
+    },
+  );
 
   it("shows the gh auth banner per failure episode and clears it after a successful call", async () => {
     const store: Store = await Store.open(":memory:");

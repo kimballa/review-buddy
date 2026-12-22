@@ -17,10 +17,16 @@ function payload(checks: unknown[]): unknown {
   };
 }
 
-function check(conclusion: string, runNumber: number, event: string, branch?: string): unknown {
+function check(
+  conclusion: string,
+  runNumber: number,
+  event: string,
+  branch?: string,
+  name = "test",
+): unknown {
   return {
     __typename: "CheckRun",
-    name: "test",
+    name,
     conclusion,
     status: "COMPLETED",
     checkSuite: {
@@ -76,7 +82,74 @@ it.each([
       });
     });
     expect((await new GhCliClient(run).fetchPr(pr, "reviewer")).ci.status).toBe(status);
-    expect(run).toHaveBeenCalledTimes(conclusion === "CANCELLED" ? 2 : 1);
+    expect(run).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each([
+  { oldConclusion: "cancelled", newPr: 7, expected: { status: "passing", detail: "All 2 checks passed" } },
+  {
+    oldConclusion: "failure",
+    newPr: 7,
+    expected: { status: "failing", detail: "2 failing: Backend (${{ matrix.suite }}), verify" },
+  },
+  {
+    oldConclusion: "cancelled",
+    newPr: 8,
+    expected: { status: "failing", detail: "2 failing: Backend (${{ matrix.suite }}), verify" },
+  },
+])(
+  "only supersedes a cancelled workflow with a newer run for the same PR ($oldConclusion, PR $newPr)",
+  async ({ oldConclusion, newPr, expected }) => {
+    const response = payload([
+      check("CANCELLED", 1, "pull_request", "feature", "Backend (${{ matrix.suite }})"),
+      check("FAILURE", 1, "pull_request", "feature", "verify"),
+      check("SUCCESS", 2, "pull_request", "feature", "Backend (tests)"),
+      check("SUCCESS", 2, "pull_request", "feature", "verify"),
+    ]);
+    const run = vi.fn(async (args: string[]) => {
+      if (args[1] === "graphql") return JSON.stringify(response);
+      return JSON.stringify({
+        workflow_runs: [
+          { number: 1, pr: 7, conclusion: oldConclusion },
+          { number: 2, pr: newPr, conclusion: "success" },
+        ].map(({ number, pr, conclusion }) => ({
+          html_url: `https://github.com/owner/repo/actions/runs/${number}`,
+          event: "pull_request",
+          conclusion,
+          pull_requests: [{ id: pr }],
+        })),
+      });
+    });
+    expect((await new GhCliClient(run).fetchPr(pr, "reviewer")).ci).toEqual(expected);
+  },
+);
+
+it.each([false, true])(
+  "resolves repeated workflows with different job names (lookup fails: %s)",
+  async (fails) => {
+    const response = payload([
+      check("FAILURE", 1, "pull_request", "feature", "old gate"),
+      check("SUCCESS", 2, "pull_request", "feature", "replacement gate"),
+    ]);
+    const run = vi.fn(async (args: string[]) => {
+      if (args[1] === "graphql") return JSON.stringify(response);
+      if (fails) throw new Error("Actions temporarily unavailable");
+      return JSON.stringify({
+        workflow_runs: ["cancelled", "success"].map((conclusion, index) => ({
+          html_url: `https://github.com/owner/repo/actions/runs/${index + 1}`,
+          event: "pull_request",
+          conclusion,
+          pull_requests: [{ id: 7 }],
+        })),
+      });
+    });
+    expect((await new GhCliClient(run).fetchPr(pr, "reviewer")).ci).toEqual(
+      fails
+        ? { status: "failing", detail: "1 failing: old gate" }
+        : { status: "passing", detail: "All 1 checks passed" },
+    );
+    expect(run).toHaveBeenCalledTimes(2);
   },
 );
 

@@ -175,6 +175,7 @@ export class ReviewService {
   private readonly adding = new Map<string, Promise<AddPrResult>>();
   /** In-flight poll per PR key, shared by overlapping callers (timer and manual Sync). */
   private readonly polls: Map<string, Promise<void>> = new Map();
+  private readonly previousCiRetries = new Map<string, string>();
   /** Head SHA for which a catch-up turn was already requested in this process, keyed by PR. */
   private readonly catchUpRequested: Map<string, string> = new Map();
   /** Changed-file lists per PR key, refetched when the stored head moves. */
@@ -787,6 +788,7 @@ export class ReviewService {
   stopTracking(key: string): void {
     if (!this.deps.store.getPr(key)) return;
     this.polls.delete(key);
+    this.previousCiRetries.delete(key);
     for (const id of this.queue.cancelPending(key)) this.reviewerCatchUps.delete(id);
     const wave = this.waves.get(key);
     if (wave) {
@@ -823,6 +825,7 @@ export class ReviewService {
   private movePrWithArchive(pr: TrackedPr, toSection: SectionId, toIndex: number): void {
     const { store, agent } = this.deps;
     const sync = !!agent.setThreadArchived && (pr.section === "done") !== (toSection === "done");
+    if (!isPolledSection(toSection)) this.previousCiRetries.delete(pr.key);
     store.transaction(() => {
       store.movePr(pr.key, toSection, toIndex);
       if (sync) store.queueCodexArchive(pr.key);
@@ -1555,13 +1558,11 @@ export class ReviewService {
   private async pollPrOnce(key: string, current: () => boolean): Promise<void> {
     const pr: TrackedPr | undefined = this.deps.store.getPr(key);
     if (!pr || !isPolledSection(pr.section)) return;
+    // Also read the last running head in case its CI finished before a new push.
+    const previousHead = pr.ciStatus === "pending" ? pr.headSha : "";
     let snap: PrSnapshot;
     try {
-      // While CI was last seen running, also read that head's rollup: if a push lands before the
-      // next poll, the finished run would otherwise never be recorded.
-      const runningHead: string | undefined =
-        pr.ciStatus === "pending" && pr.headSha ? pr.headSha : undefined;
-      snap = await this.deps.github.fetchPr(refOf(pr), await this.reviewerLogin(), runningHead);
+      snap = await this.deps.github.fetchPr(refOf(pr), await this.reviewerLogin(), previousHead || undefined);
     } catch (error: unknown) {
       if (!current()) return;
       log.warn("poll", `${key} poll failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -1569,6 +1570,26 @@ export class ReviewService {
       return;
     }
     if (!current() || !this.deps.store.getPr(key)) return;
+
+    let retryHead: string | undefined;
+    if (snap.ci.status === "pending") {
+      if (previousHead && previousHead !== snap.headSha && snap.previousHeadCiUnavailable) {
+        retryHead = previousHead;
+      }
+      const olderHead = this.previousCiRetries.get(key);
+      const latestResult = nextLastCiResult(null, snap.previousHeadCi?.status ?? "none");
+      if (olderHead && latestResult === null) {
+        // An older retry can fill in the last result while the immediately previous head is unresolved.
+        const older = await this.deps.github
+          .fetchPr(refOf(pr), await this.reviewerLogin(), olderHead)
+          .catch(() => null);
+        if (!current() || !this.deps.store.getPr(key)) return;
+        if (!older || older.previousHeadCiUnavailable) retryHead ??= olderHead;
+        else snap.previousHeadCi = older.previousHeadCi;
+      }
+    }
+    if (retryHead) this.previousCiRetries.set(key, retryHead);
+    else this.previousCiRetries.delete(key);
     this.noteGhSuccess();
     this.processSnapshot(pr, snap, "poll");
   }
