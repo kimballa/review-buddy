@@ -238,6 +238,8 @@ export interface ConfigView {
   reviewAgents: Reviewer[];
   /** Repository used for bare PR numbers, or empty when unset. */
   defaultRepo: string;
+  /** Lowercase names of repositories with a configured checkout. */
+  checkoutRepos: string[];
   /** Theme preference. */
   theme: ThemePreference;
   /** Saved composer cursor shape. */

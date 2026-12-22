@@ -616,6 +616,9 @@ export class ReviewService {
       config: {
         reviewAgents: this.config.reviewAgents,
         defaultRepo: this.config.defaultRepo,
+        checkoutRepos: Object.keys(this.config.repositories).filter(
+          (repo) => this.config.repositories[repo].workingDirectory,
+        ),
         theme: this.config.theme,
         cursor: this.config.cursor,
         showDone: this.config.showDone,
