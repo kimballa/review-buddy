@@ -4056,7 +4056,7 @@ it("guides existing symlink checkouts through explicit canonical confirmation in
   }
 });
 
-it("saves approved memories in the chosen scope and uses them unless the PR changes them", async () => {
+it("saves approved memories in the chosen scope and uses them in later turns", async () => {
   const store = await Store.open(":memory:");
   const checkout = join(realpathSync(dir), "checkout");
   mkdirSync(checkout);
@@ -4094,12 +4094,6 @@ it("saves approved memories in the chosen scope and uses them unless the PR chan
   const prompt = await nextPrompt();
   expect(prompt).toContain("Rule skip-nits");
   expect(prompt).toContain("Rule use-factories");
-
-  const file = { path: ".ReviewBuddy/memories/skip-nits.md", anchor: "", removed: false, hunks: [] };
-  vi.spyOn(service, "prFiles").mockResolvedValue({ repo: "o/r", number: 7, headSha: pr.head, files: [file] });
-  const changed = await nextPrompt();
-  expect(changed).not.toContain("Rule skip-nits");
-  expect(changed).toContain("Rule use-factories");
   store.close();
 });
 

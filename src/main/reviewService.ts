@@ -78,8 +78,7 @@ import {
   issueFields,
   requestedReviewer,
 } from "./reviewTools";
-import { formatMemories, globalMemoriesDir, loadMemories, REPO_MEMORIES, saveMemory } from "./memories";
-import type { Memories } from "./memories";
+import { formatMemories, globalMemoriesDir, loadMemories, saveMemory } from "./memories";
 import { hasCodexMcp, registerMcp } from "./mcp/mcpSetup";
 import { ReviewWave, type ReviewSnapshot } from "./reviewWave";
 import { TurnQueue } from "./turnQueue";
@@ -1480,18 +1479,6 @@ export class ReviewService {
     }
   }
 
-  /** A checkout may have the PR's branch checked out, so a PR never supplies its own review guidance. */
-  private async memoriesFor(pr: TrackedPr, checkout?: string): Promise<Memories> {
-    const memories = loadMemories(this.memoriesDir, checkout);
-    if (!memories.repository.length) return memories;
-    const changed = await this.prFiles(pr.key);
-    if (!changed || changed.files.some(({ path }) => path.startsWith(REPO_MEMORIES + "/"))) {
-      log.info("agent", `${pr.key} changes ${REPO_MEMORIES} or its files are unknown; ignoring them`);
-      return { ...memories, repository: [] };
-    }
-    return memories;
-  }
-
   /** Starts (or restarts) the periodic poll of active PRs. */
   startPolling(): void {
     this.stopPolling();
@@ -1827,7 +1814,7 @@ export class ReviewService {
       personalCodePaths: repo?.personalCodePaths ?? [],
       workingDirectory: repo?.workingDirectory ?? "",
       networkAccess: this.config.agent.networkAccess,
-      memories: await this.memoriesFor(pr, repo?.workingDirectory),
+      memories: loadMemories(this.memoriesDir, repo?.workingDirectory),
     };
   }
 
@@ -2314,7 +2301,7 @@ export class ReviewService {
       }
       if (automatic.length) {
         const { snapshot } = plan;
-        const memories = await this.memoriesFor(pr, plan.context.workingDirectory);
+        const memories = loadMemories(this.memoriesDir, plan.context.workingDirectory);
         const context: PromptContext = { ...plan.context, memories };
         const wave = this.waves.get(key)!;
         wave.head = pending.head;
