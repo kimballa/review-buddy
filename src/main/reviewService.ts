@@ -62,7 +62,15 @@ import { diffAnchor, GhCommentError, isDiffTooLarge, MAX_PR_DIFF_FILES } from ".
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot, ReviewPatch } from "./github";
 import { elapsed, errorText, log } from "./log";
 import { resolveChatSkills, findSkills, UnavailableSkillError, type SkillIndex } from "./skillFiles";
-import { wholePrContext, templateFor, expand, chatPrompt, firstLookPrompt, followUpPrompt } from "./skills";
+import {
+  preamble,
+  wholePrContext,
+  templateFor,
+  expand,
+  chatPrompt,
+  firstLookPrompt,
+  followUpPrompt,
+} from "./skills";
 import type { PrDetails, PromptContext } from "./skills";
 import { PatchFiles, patchPreview } from "./patchFiles";
 import type { PendingChatReview, Store } from "./store";
@@ -2339,7 +2347,9 @@ export class ReviewService {
         { prKey: key, threadId: this.reviewThreadId(key), history: this.mainHistory(key) },
         "Recover interrupted triage for revision " +
           pending.head +
-          ". Use only these reports and this patch. Check existing issues before filing findings.\n" +
+          ". Use only these reports and this patch. Check existing issues before filing findings.\n\n" +
+          preamble(await this.promptContext(pr)) +
+          "\n\n" +
           patchContext +
           "\n" +
           expand(template, { FEEDBACK: JSON.stringify(feedback) }),
@@ -3084,7 +3094,10 @@ export class ReviewService {
       const instructions = expand(combine, { FEEDBACK: JSON.stringify(feedback, null, 2) });
       const patchContext =
         !threadId || request.mode === "approval"
-          ? "\n\n" + wholePrContext(this.withPatchPreview(context, patch), details, patch)
+          ? "\n\n" +
+            preamble(context) +
+            "\n\n" +
+            wholePrContext(this.withPatchPreview(context, patch), details, patch)
           : "";
       reply = await this.runAgent(
         { prKey: key, threadId, history: this.mainHistory(key) },

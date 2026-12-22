@@ -107,7 +107,8 @@ export function expand(template: string, values: Record<string, string>): string
   return template.replace(/\[([A-Z][A-Z0-9_]*)\]/g, (token: string, key: string) => values[key] ?? token);
 }
 
-function preamble(context: PromptContext): string {
+/** Review rules, checkout, and memories; every new or replacement thread needs them. */
+export function preamble(context: PromptContext): string {
   const paths = context.personalCodePaths.map((path) => "- " + path).join("\n") || "- (none configured)";
   const checkout = context.workingDirectory
     ? "A local checkout is available at " +
