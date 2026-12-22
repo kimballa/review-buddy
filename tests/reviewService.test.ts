@@ -4079,6 +4079,7 @@ it("saves approved memories in the chosen scope and uses them in later turns", a
   };
   service.sendMessage(key, "remember this");
   await service.turns.whenIdle(key);
+  expect(service.snapshot().config.checkoutRepos).toEqual(["o/r"]);
   const [first, second] = service.snapshot().proposals.filter((proposal) => proposal.key === "memory");
   expect(service.decideProposal(first.id, true)).toEqual({ ok: true });
   expect(service.decideProposal(second.id, true, "global")).toEqual({ ok: true });
@@ -4095,6 +4096,20 @@ it("saves approved memories in the chosen scope and uses them in later turns", a
   expect(prompt).toContain("Rule skip-nits");
   expect(prompt).toContain("Rule use-factories");
   store.close();
+});
+
+it("cuts memories off at the byte and line limits", () => {
+  const load = (files: Record<string, string>): string[] => {
+    const memories = mkdtempSync(join(dir, "memories-"));
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(memories, name), text);
+    return loadMemories(memories).global.map(({ text }) => text);
+  };
+  expect(load({ "a.md": "rule\n".repeat(499), "b.md": "kept\ncut", "c.md": "skipped" })).toEqual([
+    "rule\n".repeat(499).trim(),
+    "kept",
+  ]);
+  const wide = "x".repeat(60_000);
+  expect(load({ "a.md": wide, "b.md": `kept\n${wide}` })).toEqual([wide, "kept"]);
 });
 
 it("refuses a linked repository memories folder", () => {

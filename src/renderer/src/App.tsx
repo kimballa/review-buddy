@@ -623,6 +623,7 @@ export function App(): ReactElement {
       {showProposals && (
         <ProposalsDialog
           proposals={snapshot.proposals}
+          checkoutRepos={snapshot.config.checkoutRepos}
           onClose={() => setShowProposals(false)}
           onResult={showSaveResult}
         />

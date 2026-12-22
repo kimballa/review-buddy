@@ -2,10 +2,12 @@
 
 import { randomUUID } from "node:crypto";
 import {
+  closeSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
-  readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -18,7 +20,8 @@ import { errorText, log } from "./log";
 export const REPO_MEMORIES = ".ReviewBuddy/memories";
 export const MEMORY_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** Memories go into every prompt, so each scope is bounded. */
-const MAX_SCOPE_CHARS = 20_000;
+const MAX_SCOPE_BYTES = 100_000;
+const MAX_SCOPE_LINES = 500;
 
 export interface Memory {
   name: string;
@@ -41,20 +44,45 @@ function repoMemoriesDir(checkout: string): string {
   return expected;
 }
 
+/** Reads at most `limit` bytes from the start of a file. */
+function readStart(path: string, limit: number): Buffer {
+  const buffer = Buffer.alloc(limit);
+  const file = openSync(path, "r");
+  try {
+    let length = 0;
+    let read: number;
+    while ((read = readSync(file, buffer, length, limit - length, null)) > 0) length += read;
+    return buffer.subarray(0, length);
+  } finally {
+    closeSync(file);
+  }
+}
+
 function readMemories(directory: string): Memory[] {
   const memories: Memory[] = [];
-  let size = 0;
+  let bytesLeft = MAX_SCOPE_BYTES;
+  let linesLeft = MAX_SCOPE_LINES;
   for (const file of readdirSync(directory).sort()) {
     const path = join(directory, file);
     if (!file.endsWith(".md") || !lstatSync(path).isFile()) continue;
-    const text = readFileSync(path, "utf8").trim();
-    if (!text) continue;
-    size += text.length;
-    if (size > MAX_SCOPE_CHARS) {
-      log.warn("config", `memories in ${directory} exceed ${MAX_SCOPE_CHARS} characters; skipping the rest`);
+    // One extra byte shows whether the file goes past the limit.
+    const content = readStart(path, bytesLeft + 1);
+    const tooLong = content.length > bytesLeft;
+    let lines = content.toString("utf8").trimEnd().split("\n");
+    if (tooLong) lines.pop(); // The last line may be incomplete.
+    const cut = tooLong || lines.length > linesLeft;
+    lines = lines.slice(0, linesLeft);
+    const text = lines.join("\n").trim();
+    if (text) memories.push({ name: file.slice(0, -3), text });
+    if (cut) {
+      log.warn(
+        "config",
+        `memories in ${directory} exceed ${MAX_SCOPE_BYTES} bytes or ${MAX_SCOPE_LINES} lines; cut off in ${file}`,
+      );
       break;
     }
-    memories.push({ name: file.slice(0, -3), text });
+    bytesLeft -= content.length;
+    if (text) linesLeft -= lines.length;
   }
   return memories;
 }
