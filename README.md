@@ -140,12 +140,11 @@ Set `kind = "fake"` to use canned replies.
 Open ReviewBuddy once, then run the command for your client and start a new session.
 Or ask ReviewBuddy to `/setup-mcp` for Codex or Claude Code. Try “Add my-gh-username/my-repo#123
 to ReviewBuddy.” The `add_pr` tool requires the app to be running and starts the usual first look
-for a new PR. Calling it again returns the existing PR. Add `--allow-add-pr` to your existing
-ReviewBuddy MCP command to enable it, then start a new session. Registrations without this flag
-can read saved issues, analysis, and specialist reports for tracked PRs even when the app is closed.
+for a new PR. Calling it again returns the existing PR. Agents can read saved issues, analysis, and
+specialist reports for tracked PRs even when the app is closed.
 
-The same flag enables `respond_to_issue`, which lets your coding agent dispute an issue or explain a
-pushed fix. ReviewBuddy treats the message as untrusted content, answers in the PR's main
+With `respond_to_issue`, your coding agent can dispute an issue or explain a pushed fix while the
+app is running. ReviewBuddy treats the message as untrusted content, answers in the PR's main
 conversation, and returns its reply with the updated issue. It can correct or resolve its own
 issues, but only you can close the ones you filed. If a reply takes longer than 45 seconds, the
 agent collects it with `issue_response`. ReviewBuddy answers two responses per issue.
@@ -155,8 +154,8 @@ agent collects it with `issue_response`. ReviewBuddy answers two responses per i
 ```sh
 pnpm install && pnpm build
 db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
-codex mcp add reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db" --allow-add-pr
-claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db" --allow-add-pr
+codex mcp add reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
+claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
 ```
 
 ### Setup for installed app users
@@ -164,8 +163,8 @@ claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --dat
 ```sh
 app=/Applications/ReviewBuddy.app/Contents
 db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
-codex mcp add reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db" --allow-add-pr
-claude mcp add --scope user reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db" --allow-add-pr
+codex mcp add reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
+claude mcp add --scope user reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
 ```
 
 ## Customizing reviews

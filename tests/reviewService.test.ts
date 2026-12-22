@@ -264,7 +264,7 @@ it("adds a PR and starts one first look through MCP, including concurrent and re
   const file = join(dir, "review.sqlite");
   const store = await Store.open(file);
   const service = makeService(store);
-  const mcp = createMcpServer(file, true);
+  const mcp = createMcpServer(file);
   const client = new Client({ name: "test", version: "1" });
   const key = "o/r#7";
   const track = vi.spyOn(service, "trackPr");
@@ -4104,7 +4104,7 @@ it("answers a coding agent's response through MCP and applies only the verdict o
   const file = join(dir, "responses.sqlite");
   const store = await Store.open(file);
   const service = makeService(store);
-  const mcp = createMcpServer(file, true);
+  const mcp = createMcpServer(file);
   const client = new Client({ name: "test", version: "1" });
   const key = "o/r#7";
   await service.addPr("7");

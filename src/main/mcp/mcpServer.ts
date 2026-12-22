@@ -10,7 +10,7 @@ import { addPrThroughApp, MAX_RESPONSE_MESSAGE_CHARS, respondThroughApp } from "
 /** Shorter than the 60 seconds Codex allows a tool call. */
 const RESPONSE_WAIT_MS = 45_000;
 
-export function createMcpServer(databaseFile: string, allowAddPr = false): McpServer {
+export function createMcpServer(databaseFile: string): McpServer {
   const server = new McpServer(
     { name: "reviewbuddy", version: "0.1.0" },
     {
@@ -66,52 +66,50 @@ export function createMcpServer(databaseFile: string, allowAddPr = false): McpSe
     }
   }
 
-  if (allowAddPr) {
-    server.registerTool(
-      "respond_to_issue",
-      {
-        description:
-          "Answer one open ReviewBuddy issue by id, for example to dispute it or explain a pushed fix. ReviewBuddy replies and may edit or resolve the issue. Returns its reply and the updated issue, or status pending with a response_id for issue_response. Push fixes first, because ReviewBuddy checks pushed code. Each issue accepts two answered responses.",
-        annotations: {
-          readOnlyHint: false,
-          destructiveHint: false,
-          idempotentHint: false,
-          openWorldHint: true,
-        },
-        inputSchema: {
-          pr,
-          issueId: z.number().int().positive(),
-          message: z.string().trim().min(1).max(MAX_RESPONSE_MESSAGE_CHARS),
-        },
+  server.registerTool(
+    "respond_to_issue",
+    {
+      description:
+        "Answer one open ReviewBuddy issue by id, for example to dispute it or explain a pushed fix. ReviewBuddy replies and may edit or resolve the issue. Returns its reply and the updated issue, or status pending with a response_id for issue_response. Push fixes first, because ReviewBuddy checks pushed code. Each issue accepts two answered responses.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
       },
-      async ({ pr, issueId, message }) => {
-        const deadline = Date.now() + RESPONSE_WAIT_MS;
-        const result = await respondThroughApp(databaseFile, { pr, issueId, message });
-        if (!result.ok) throw new Error(result.error);
-        return awaitResponse(pr, result.id, deadline);
+      inputSchema: {
+        pr,
+        issueId: z.number().int().positive(),
+        message: z.string().trim().min(1).max(MAX_RESPONSE_MESSAGE_CHARS),
       },
-    );
-    server.registerTool(
-      "add_pr",
-      {
-        description:
-          "Track one GitHub pull request in the running ReviewBuddy app. A new PR starts the normal first look. If ReviewBuddy already tracks the PR, return its existing key.",
-        annotations: {
-          readOnlyHint: false,
-          destructiveHint: false,
-          idempotentHint: true,
-          openWorldHint: true,
-        },
-        inputSchema: { pr },
+    },
+    async ({ pr, issueId, message }) => {
+      const deadline = Date.now() + RESPONSE_WAIT_MS;
+      const result = await respondThroughApp(databaseFile, { pr, issueId, message });
+      if (!result.ok) throw new Error(result.error);
+      return awaitResponse(pr, result.id, deadline);
+    },
+  );
+  server.registerTool(
+    "add_pr",
+    {
+      description:
+        "Track one GitHub pull request in the running ReviewBuddy app. A new PR starts the normal first look. If ReviewBuddy already tracks the PR, return its existing key.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
       },
-      async ({ pr }) => {
-        const result = await addPrThroughApp(databaseFile, pr);
-        if (!result.ok) throw new Error(result.error);
-        const status = result.alreadyTracked ? "already_tracking" : "added";
-        return { content: [{ type: "text", text: JSON.stringify({ key: result.key, status }) }] };
-      },
-    );
-  }
+      inputSchema: { pr },
+    },
+    async ({ pr }) => {
+      const result = await addPrThroughApp(databaseFile, pr);
+      if (!result.ok) throw new Error(result.error);
+      const status = result.alreadyTracked ? "already_tracking" : "added";
+      return { content: [{ type: "text", text: JSON.stringify({ key: result.key, status }) }] };
+    },
+  );
 
   server.registerTool(
     "issue_response",
