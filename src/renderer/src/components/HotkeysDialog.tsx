@@ -8,6 +8,7 @@ const HOTKEYS: [keys: string, action: string][] = [
   [`${MOD}J`, "Next PR"],
   [`${MOD}K`, "Previous PR"],
   [`${MOD}N`, "New window"],
+  [`${MOD}W`, "Close window"],
   ["Enter", "Send message"],
   [`${MOD}Enter`, "New line in a message"],
 ];
