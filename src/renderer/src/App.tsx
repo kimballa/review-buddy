@@ -21,6 +21,7 @@ import { AddPrDialog } from "./components/AddPrDialog";
 import { ConfigDialog } from "./components/ConfigDialog";
 import { ConversationPane, type ApprovalChat } from "./components/ConversationPane";
 import { GhAuthBanner } from "./components/GhAuthBanner";
+import { HotkeysDialog } from "./components/HotkeysDialog";
 import { PaneDivider } from "./components/PaneDivider";
 import { PostCommentDialog } from "./components/PostCommentDialog";
 import { PrList } from "./components/PrList";
@@ -111,7 +112,9 @@ export function App(): ReactElement {
   const [repoFilter, setRepoFilter] = useState<string>("all");
   const [showDoneFilter, setShowDoneFilter] = useState<boolean | undefined>(undefined);
   const [showConfig, setShowConfig] = useState(false);
+  const [addingRepo, setAddingRepo] = useState(false);
   const [showAgents, setShowAgents] = useState(false);
+  const [showHotkeys, setShowHotkeys] = useState(false);
   const [mine, setMine] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [attachments, setAttachments] = useState<Record<string, Issue | undefined>>({});
@@ -209,6 +212,38 @@ export function App(): ReactElement {
       offTheme();
     };
   }, [loadMessages]);
+
+  useEffect(() => {
+    // Cmd (Ctrl on Windows and Linux) with A adds a repo, and with J or K goes to the next or
+    // previous PR. Text fields keep Cmd+A to select all.
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const mod = navigator.userAgent.includes("Mac") ? event.metaKey : event.ctrlKey;
+      if (!mod || event.shiftKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      const addRepo = key === "a";
+      const step = key === "j" ? 1 : key === "k" ? -1 : 0;
+      if (!addRepo && !step) return;
+      const target = event.target as HTMLElement;
+      if (addRepo && target.closest("input, textarea, select, [contenteditable]")) return;
+      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      event.preventDefault();
+      if (addRepo) {
+        setAddingRepo(true);
+        setShowConfig(true);
+        return;
+      }
+      // The rendered rows give the on-screen order; collapsed sections are inert.
+      const rows = [...document.querySelectorAll<HTMLElement>('.queue [role="option"]')].filter(
+        (row) => !row.closest("[inert]"),
+      );
+      const current = rows.findIndex((row) => row.getAttribute("aria-selected") === "true");
+      const row = current < 0 ? rows.at(step > 0 ? 0 : -1) : rows[current + step];
+      row?.click();
+      row?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     const onResize = (): void => setWindowWidth(window.innerWidth);
@@ -461,6 +496,7 @@ export function App(): ReactElement {
           <button onClick={() => setShowConfig(true)}>Edit config</button>
           <button onClick={() => setShowProposals(true)}>Proposals{proposalBadge}</button>
           <button onClick={() => setShowAgents(true)}>Review agents</button>
+          <button onClick={() => setShowHotkeys(true)}>Hotkeys</button>
           <button onClick={() => void window.reviewBuddy.openPrompts().then(setSaveError)}>
             Prompts directory
           </button>
@@ -596,14 +632,20 @@ export function App(): ReactElement {
       {showConfig && (
         <ConfigDialog
           autoApprove={snapshot.autoApprove}
-          onClose={() => setShowConfig(false)}
+          addingRepo={addingRepo}
+          onClose={() => {
+            setShowConfig(false);
+            setAddingRepo(false);
+          }}
           onSaved={(changes) => {
             if (changes.autoApprove !== undefined) setAutoSaveError("");
             setThemeOverride(undefined);
             setShowConfig(false);
+            setAddingRepo(false);
           }}
         />
       )}
+      {showHotkeys && <HotkeysDialog onClose={() => setShowHotkeys(false)} />}
       {showAgents && (
         <ReviewersDialog
           agents={snapshot.config.reviewAgents}
