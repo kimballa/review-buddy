@@ -1618,6 +1618,18 @@ body.resizing {
   margin-top: 16px;
 }
 
+.hotkeys {
+  margin: 12px 0 0;
+}
+
+.hotkeys > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--border);
+}
+
 .proposal-item {
   padding: 10px 0;
   border-bottom: 1px dashed var(--border);

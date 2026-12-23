@@ -175,6 +175,9 @@ Tell ReviewBuddy in chat how you want it to review, such as “stop suggesting t
 timing.” It proposes a **memory**, and you choose in **Proposals** whether to save it globally or
 for that repository. See [Memories](docs/config.md#memories).
 
+Press **⌘O** to track a pull request, **⌘T** to start a conversation, and **⌘J** / **⌘K** to go to the next or previous PR (**Ctrl** on
+Windows and Linux). **Settings → Hotkeys** lists the shortcuts.
+
 Filter by **mine** to see PRs you authored. Open **Settings → Prompts directory** to edit prompts.
 ReviewBuddy restores missing files on startup and keeps your changes. Codex automatically detects
 your personal skills.
