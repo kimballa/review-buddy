@@ -214,17 +214,15 @@ export function App(): ReactElement {
   }, [loadMessages]);
 
   useEffect(() => {
-    // Cmd (Ctrl on Windows and Linux) with A adds a repo, and with J or K goes to the next or
-    // previous PR. Text fields keep Cmd+A to select all.
+    // Cmd (Ctrl on Windows and Linux) with O adds a repo, and with J or K goes to the next or
+    // previous PR.
     const onKeyDown = (event: KeyboardEvent): void => {
       const mod = navigator.userAgent.includes("Mac") ? event.metaKey : event.ctrlKey;
       if (!mod || event.shiftKey || event.altKey) return;
       const key = event.key.toLowerCase();
-      const addRepo = key === "a";
+      const addRepo = key === "o";
       const step = key === "j" ? 1 : key === "k" ? -1 : 0;
       if (!addRepo && !step) return;
-      const target = event.target as HTMLElement;
-      if (addRepo && target.closest("input, textarea, select, [contenteditable]")) return;
       if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
       event.preventDefault();
       if (addRepo) {

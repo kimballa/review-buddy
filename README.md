@@ -175,7 +175,7 @@ Tell ReviewBuddy in chat how you want it to review, such as “stop suggesting t
 timing.” It proposes a **memory**, and you choose in **Proposals** whether to save it globally or
 for that repository. See [Memories](docs/config.md#memories).
 
-Press **⌘A** to add a repository, and **⌘J** / **⌘K** to go to the next or previous PR (**Ctrl** on
+Press **⌘O** to add a repository, and **⌘J** / **⌘K** to go to the next or previous PR (**Ctrl** on
 Windows and Linux). **Settings → Hotkeys** lists the shortcuts.
 
 Filter by **mine** to see PRs you authored. Open **Settings → Prompts directory** to edit prompts.
