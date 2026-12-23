@@ -214,20 +214,25 @@ export function App(): ReactElement {
   }, [loadMessages]);
 
   useEffect(() => {
-    // Cmd (Ctrl on Windows and Linux) with O adds a repo, and with J or K goes to the next or
-    // previous PR.
+    // Cmd (Ctrl on Windows and Linux) with O adds a repo, with T starts a conversation, and with
+    // J or K goes to the next or previous PR.
     const onKeyDown = (event: KeyboardEvent): void => {
       const mod = navigator.userAgent.includes("Mac") ? event.metaKey : event.ctrlKey;
       if (!mod || event.shiftKey || event.altKey) return;
       const key = event.key.toLowerCase();
       const addRepo = key === "o";
+      const newChat = key === "t";
       const step = key === "j" ? 1 : key === "k" ? -1 : 0;
-      if (!addRepo && !step) return;
+      if (!addRepo && !newChat && !step) return;
       if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
       event.preventDefault();
       if (addRepo) {
         setAddingRepo(true);
         setShowConfig(true);
+        return;
+      }
+      if (newChat) {
+        void window.reviewBuddy.newChat().then(setSelectedKey);
         return;
       }
       // The rendered rows give the on-screen order; collapsed sections are inert.

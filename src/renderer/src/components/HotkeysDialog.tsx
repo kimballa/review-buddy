@@ -4,6 +4,7 @@ const MOD: string = navigator.userAgent.includes("Mac") ? "⌘" : "Ctrl+";
 
 const HOTKEYS: [keys: string, action: string][] = [
   [`${MOD}O`, "Add a repository"],
+  [`${MOD}T`, "New conversation"],
   [`${MOD}J`, "Next PR"],
   [`${MOD}K`, "Previous PR"],
   [`${MOD}N`, "New window"],
