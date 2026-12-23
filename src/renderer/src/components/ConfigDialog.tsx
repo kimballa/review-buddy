@@ -45,12 +45,10 @@ function Section({
 function ConfigFields({
   settings,
   autoApprove,
-  addingRepo,
   changes,
   setChanges,
 }: {
   settings: SettingsView;
-  addingRepo: boolean;
   autoApprove: boolean;
   changes: SettingsChanges;
   setChanges: (changes: SettingsChanges) => void;
@@ -62,10 +60,6 @@ function ConfigFields({
   const repositories = { ...settings.repositories, ...changes.repositories };
   const knownRepos = [...new Set([...settings.knownRepos, ...Object.keys(settings.repositories)])];
   const repoInput = newRepo.trim().toLowerCase();
-
-  useEffect(() => {
-    if (addingRepo) repoInputRef.current?.focus();
-  }, [addingRepo]);
 
   function change<Key extends keyof SettingsFields>(key: Key, value: SettingsFields[Key]): void {
     const next = { ...changes };
@@ -132,7 +126,7 @@ function ConfigFields({
           <option key={repo} value={repo} />
         ))}
       </datalist>
-      <Section name="UI" open={!addingRepo}>
+      <Section name="UI" open>
         <label>
           Cursor
           <select
@@ -332,7 +326,7 @@ function ConfigFields({
         {textInput("codexPath", "Codex path", "Find codex on PATH", { wide: true })}
         <small className="config-wide">Tool paths apply after restart.</small>
       </Section>
-      <Section name="Repositories" open={addingRepo}>
+      <Section name="Repositories">
         <div className="config-wide config-repos">
           {Object.entries(repositories).map(
             ([repo, repoSettings]) =>
@@ -413,13 +407,10 @@ function ConfigFields({
 
 export function ConfigDialog({
   autoApprove,
-  addingRepo,
   onClose,
   onSaved,
 }: {
   autoApprove: boolean;
-  /** Open on the Repositories section with the new repo field focused. */
-  addingRepo: boolean;
   onClose: () => void;
   onSaved: (changes: SettingsChanges) => void;
 }): ReactElement {
@@ -481,7 +472,6 @@ export function ConfigDialog({
             <ConfigFields
               settings={result.settings}
               autoApprove={autoApprove}
-              addingRepo={addingRepo}
               changes={changes}
               setChanges={setChanges}
             />

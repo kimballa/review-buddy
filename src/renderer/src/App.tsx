@@ -112,7 +112,6 @@ export function App(): ReactElement {
   const [repoFilter, setRepoFilter] = useState<string>("all");
   const [showDoneFilter, setShowDoneFilter] = useState<boolean | undefined>(undefined);
   const [showConfig, setShowConfig] = useState(false);
-  const [addingRepo, setAddingRepo] = useState(false);
   const [showAgents, setShowAgents] = useState(false);
   const [showHotkeys, setShowHotkeys] = useState(false);
   const [mine, setMine] = useState(false);
@@ -214,21 +213,20 @@ export function App(): ReactElement {
   }, [loadMessages]);
 
   useEffect(() => {
-    // Cmd (Ctrl on Windows and Linux) with O adds a repo, with T starts a conversation, and with
+    // Cmd (Ctrl on Windows and Linux) with O tracks a pull request, with T starts a conversation, and with
     // J or K goes to the next or previous PR.
     const onKeyDown = (event: KeyboardEvent): void => {
       const mod = navigator.userAgent.includes("Mac") ? event.metaKey : event.ctrlKey;
       if (!mod || event.shiftKey || event.altKey) return;
       const key = event.key.toLowerCase();
-      const addRepo = key === "o";
+      const addPr = key === "o";
       const newChat = key === "t";
       const step = key === "j" ? 1 : key === "k" ? -1 : 0;
-      if (!addRepo && !newChat && !step) return;
+      if (!addPr && !newChat && !step) return;
       if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
       event.preventDefault();
-      if (addRepo) {
-        setAddingRepo(true);
-        setShowConfig(true);
+      if (addPr) {
+        setAdding(true);
         return;
       }
       if (newChat) {
@@ -635,16 +633,11 @@ export function App(): ReactElement {
       {showConfig && (
         <ConfigDialog
           autoApprove={snapshot.autoApprove}
-          addingRepo={addingRepo}
-          onClose={() => {
-            setShowConfig(false);
-            setAddingRepo(false);
-          }}
+          onClose={() => setShowConfig(false)}
           onSaved={(changes) => {
             if (changes.autoApprove !== undefined) setAutoSaveError("");
             setThemeOverride(undefined);
             setShowConfig(false);
-            setAddingRepo(false);
           }}
         />
       )}
