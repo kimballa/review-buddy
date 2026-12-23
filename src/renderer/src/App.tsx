@@ -21,6 +21,7 @@ import { AddPrDialog } from "./components/AddPrDialog";
 import { ConfigDialog } from "./components/ConfigDialog";
 import { ConversationPane, type ApprovalChat } from "./components/ConversationPane";
 import { GhAuthBanner } from "./components/GhAuthBanner";
+import { HotkeysDialog } from "./components/HotkeysDialog";
 import { PaneDivider } from "./components/PaneDivider";
 import { PostCommentDialog } from "./components/PostCommentDialog";
 import { PrList } from "./components/PrList";
@@ -112,6 +113,7 @@ export function App(): ReactElement {
   const [showDoneFilter, setShowDoneFilter] = useState<boolean | undefined>(undefined);
   const [showConfig, setShowConfig] = useState(false);
   const [showAgents, setShowAgents] = useState(false);
+  const [showHotkeys, setShowHotkeys] = useState(false);
   const [mine, setMine] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [attachments, setAttachments] = useState<Record<string, Issue | undefined>>({});
@@ -209,6 +211,42 @@ export function App(): ReactElement {
       offTheme();
     };
   }, [loadMessages]);
+
+  useEffect(() => {
+    // Cmd (Ctrl on Windows and Linux) with O tracks a pull request, with T starts a conversation, and with
+    // J or K goes to the next or previous PR.
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const mod = navigator.userAgent.includes("Mac") ? event.metaKey : event.ctrlKey;
+      if (!mod || event.shiftKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      const addPr = key === "o";
+      const newChat = key === "t";
+      const step = key === "j" ? 1 : key === "k" ? -1 : 0;
+      if (!addPr && !newChat && !step) return;
+      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      event.preventDefault();
+      if (addPr) {
+        setAdding(true);
+        return;
+      }
+      if (newChat) {
+        // A held key would save an empty conversation on every repeat.
+        if (event.repeat) return;
+        void window.reviewBuddy.newChat().then(setSelectedKey);
+        return;
+      }
+      // The rendered rows give the on-screen order; collapsed sections are inert.
+      const rows = [...document.querySelectorAll<HTMLElement>('.queue [role="option"]')].filter(
+        (row) => !row.closest("[inert]"),
+      );
+      const current = rows.findIndex((row) => row.getAttribute("aria-selected") === "true");
+      const row = current < 0 ? rows.at(step > 0 ? 0 : -1) : rows[current + step];
+      row?.click();
+      row?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     const onResize = (): void => setWindowWidth(window.innerWidth);
@@ -461,6 +499,7 @@ export function App(): ReactElement {
           <button onClick={() => setShowConfig(true)}>Edit config</button>
           <button onClick={() => setShowProposals(true)}>Proposals{proposalBadge}</button>
           <button onClick={() => setShowAgents(true)}>Review agents</button>
+          <button onClick={() => setShowHotkeys(true)}>Hotkeys</button>
           <button onClick={() => void window.reviewBuddy.openPrompts().then(setSaveError)}>
             Prompts directory
           </button>
@@ -604,6 +643,7 @@ export function App(): ReactElement {
           }}
         />
       )}
+      {showHotkeys && <HotkeysDialog onClose={() => setShowHotkeys(false)} />}
       {showAgents && (
         <ReviewersDialog
           agents={snapshot.config.reviewAgents}

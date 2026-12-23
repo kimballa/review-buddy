@@ -155,6 +155,7 @@ agent collects it with `issue_response`. ReviewBuddy answers two responses per i
 pnpm install && pnpm build
 db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
 codex mcp add reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
+claude mcp remove --scope user reviewbuddy || true
 claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
 ```
 
@@ -164,6 +165,7 @@ claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --dat
 app=/Applications/ReviewBuddy.app/Contents
 db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
 codex mcp add reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
+claude mcp remove --scope user reviewbuddy || true
 claude mcp add --scope user reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
 ```
 
@@ -172,6 +174,9 @@ claude mcp add --scope user reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "
 Tell ReviewBuddy in chat how you want it to review, such as “stop suggesting tests for retry
 timing.” It proposes a **memory**, and you choose in **Proposals** whether to save it globally or
 for that repository. See [Memories](docs/config.md#memories).
+
+Press **⌘O** to track a pull request, **⌘T** to start a conversation, and **⌘J** / **⌘K** to go to the next or previous PR (**Ctrl** on
+Windows and Linux). **Settings → Hotkeys** lists the shortcuts.
 
 Filter by **mine** to see PRs you authored. Open **Settings → Prompts directory** to edit prompts.
 ReviewBuddy restores missing files on startup and keeps your changes. Codex automatically detects
