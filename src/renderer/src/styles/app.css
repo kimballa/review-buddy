@@ -1875,6 +1875,9 @@ body.resizing {
   align-items: center;
   gap: 8px;
 }
+#conversations .popup-action {
+  border-top: 1px solid var(--border);
+}
 .conversation-dot {
   flex: none;
   width: 6px;

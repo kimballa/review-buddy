@@ -921,6 +921,12 @@ export function ConversationPane({
                   )}
                 </button>
               ))}
+              <button
+                className="popup-action"
+                onClick={() => setTabs((current) => [...new Set([...current, ...reviewers.keys()])])}
+              >
+                Open all reviewers
+              </button>
             </div>
           </span>
         </div>
