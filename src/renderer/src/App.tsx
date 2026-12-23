@@ -230,6 +230,8 @@ export function App(): ReactElement {
         return;
       }
       if (newChat) {
+        // A held key would save an empty conversation on every repeat.
+        if (event.repeat) return;
         void window.reviewBuddy.newChat().then(setSelectedKey);
         return;
       }

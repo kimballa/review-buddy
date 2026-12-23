@@ -10,7 +10,8 @@ const HOTKEYS: [keys: string, action: string][] = [
   [`${MOD}N`, "New window"],
   [`${MOD}W`, "Close window"],
   ["Enter", "Send message"],
-  [`${MOD}Enter`, "New line in a message"],
+  ["Shift+Enter", "New line in a message"],
+  [`${MOD}Enter`, "New line, or send with an issue attached"],
 ];
 
 /** Lists the keyboard shortcuts. */
