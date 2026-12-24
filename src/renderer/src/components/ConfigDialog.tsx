@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactElement, ReactNode } from "react";
 import { MAX_POLL_SECONDS, MIN_POLL_SECONDS, SANDBOX_LABELS } from "../../../shared/settings";
 import { REPO_PATTERN } from "../../../shared/prInput";
@@ -13,6 +13,7 @@ import type {
 import { ChevronRightIcon } from "./icons/ChevronRightIcon";
 import { EditFileIcon } from "./icons/EditFileIcon";
 import { TrashIcon } from "./icons/TrashIcon";
+import { Toast } from "./Toast";
 
 const SANDBOX_HELP: Record<AgentSandboxMode, string> = {
   "read-only": "Read-only filesystem access, no network access.",
@@ -54,6 +55,7 @@ function RetentionField({
   const [checking, setChecking] = useState(false);
   const [status, setStatus] = useState("");
   const unsaved = value !== saved;
+  const dismiss = useCallback(() => setStatus(""), []);
 
   async function check(): Promise<void> {
     setChecking(true);
@@ -82,7 +84,6 @@ function RetentionField({
           aria-describedby="config-delete-help"
           value={value ?? ""}
           onChange={(event) => {
-            setStatus("");
             onChange(event.target.value === "" ? null : event.target.valueAsNumber);
           }}
         />
@@ -96,9 +97,11 @@ function RetentionField({
         Check now
       </button>
       <small id="config-delete-help">
-        Permanently deletes the conversation and issues of Done and untracked PRs. 0 or empty keeps them.
+        Permanently deletes the conversation and issues of Done and untracked PRs.
+        <br />0 or empty for unlimited.
       </small>
-      <small role="status">{unsaved ? "Save to use the new value." : status}</small>
+      {unsaved && <small>Save to use the new value.</small>}
+      {status && <Toast message={status} onDone={dismiss} />}
     </div>
   );
 }

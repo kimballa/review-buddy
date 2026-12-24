@@ -2229,8 +2229,15 @@ body.resizing {
   grid-column: 1 / -1;
 }
 
-.config-retention small:empty {
-  display: none;
+.toast {
+  inset: auto 0 24px;
+  margin: 0 auto;
+  width: fit-content;
+  padding: 10px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
 }
 
 .config-wide {
