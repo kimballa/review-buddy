@@ -7,6 +7,7 @@ import { codexArchiveUncertainty } from "./codexArchiveUncertainty";
 import { codexThreads } from "./codexThreads";
 import { configProposalTool } from "./configProposalTool";
 import { conversations } from "./conversations";
+import { doneAt } from "./doneAt";
 import { firstLookPending } from "./firstLookPending";
 import { initial } from "./initial";
 import { issueEvents } from "./issueEvents";
@@ -57,6 +58,7 @@ const migrations = [
   memoryTool,
   issueResponses,
   issueEvents,
+  doneAt,
 ];
 
 function appliedMigrationNames(db: DatabaseSync): string[] {

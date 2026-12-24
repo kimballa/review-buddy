@@ -401,6 +401,74 @@ it("allows a single review service per database and releases ownership on close"
 });
 
 describe("ReviewService", () => {
+  it("deletes long-finished PRs at startup, on adding a PR, and when a PR finishes", async () => {
+    let age = 40 * 24 * 60 * 60 * 1000;
+    const store = await Store.open(":memory:", () => new Date(Date.now() - age));
+    const service = makeService(store);
+    const old = (number: number): string => {
+      const key = store.insertPr({
+        repo: "o/r",
+        number,
+        title: "Old",
+        url: "https://github.com/o/r/pull/" + number,
+        author: "mira",
+        state: "merged",
+      }).key;
+      store.movePr(key, "done", 0);
+      return key;
+    };
+    const keys = (): string[] => store.listPrs().map((pr) => pr.key);
+    const configFile = new ConfigFile(join(dir, "config.toml"));
+
+    old(1);
+    writeFileSync(configFile.path, "not = [toml");
+    service.startPolling();
+    service.stopPolling();
+    expect(keys()).toEqual(["o/r#1"]);
+
+    configFile.save({ ...defaultConfig(), deleteAfterDays: 0 });
+    await service.addPr("o/r#7");
+    await service.turns.whenIdle("o/r#7");
+    expect(keys()).toContain("o/r#1");
+
+    configFile.save(defaultConfig());
+    await service.addPr("o/r#8");
+    await service.turns.whenIdle("o/r#8");
+    expect(keys()).not.toContain("o/r#1");
+
+    old(2);
+    age = 0;
+    service.movePr("o/r#7", "done", 0);
+    expect(keys()).toEqual(expect.arrayContaining(["o/r#7", "o/r#8"]));
+    expect(keys()).not.toContain("o/r#2");
+
+    age = 40 * 24 * 60 * 60 * 1000;
+    old(3);
+    service.stopTracking("o/r#8");
+    expect(keys()).not.toContain("o/r#3");
+    service.close();
+    store.close();
+  });
+
+  it("deletes long-finished PRs when the app starts", async () => {
+    const store = await Store.open(":memory:", () => new Date(Date.now() - 40 * 24 * 60 * 60 * 1000));
+    const { key } = store.insertPr({
+      repo: "o/r",
+      number: 1,
+      title: "Old",
+      url: "https://github.com/o/r/pull/1",
+      author: "mira",
+      state: "closed",
+    });
+    store.stopTracking(key);
+    const service = makeService(store);
+    service.startPolling();
+    service.stopPolling();
+    expect(store.restorePr(key)).toBeUndefined();
+    service.close();
+    store.close();
+  });
+
   it("keeps same-section tags in the app while logging only the PR key and section", async () => {
     const store = await Store.open(":memory:");
     const service = makeService(store);

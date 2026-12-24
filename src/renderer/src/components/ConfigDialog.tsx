@@ -165,6 +165,23 @@ function ConfigFields({
             <option value="false">Allow motion</option>
           </select>
         </label>
+        <label>
+          Delete Done PRs after (days)
+          <input
+            type="number"
+            min={0}
+            step={1}
+            placeholder="Never"
+            aria-describedby="config-delete-help"
+            value={current.deleteAfterDays ?? ""}
+            onChange={(event) =>
+              change("deleteAfterDays", event.target.value === "" ? null : event.target.valueAsNumber)
+            }
+          />
+        </label>
+        <small id="config-delete-help" className="config-wide">
+          Permanently deletes the conversation and issues of Done and untracked PRs. 0 or empty keeps them.
+        </small>
       </Section>
       <Section name="GitHub">
         {textInput("defaultRepo", "Default repository", "owner/repo", { list: "config-known-repos" })}

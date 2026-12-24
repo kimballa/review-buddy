@@ -5,6 +5,12 @@ export const MAX_POLL_SECONDS = 24 * 60 * 60;
 export const DEFAULT_PATCH_PREVIEW_BYTES = 120_000;
 export const DEFAULT_PATCH_PREVIEW_LINES = 3_000;
 export const DEFAULT_MAX_PATCH_API_CALLS = 100;
+export const DEFAULT_DELETE_AFTER_DAYS = 30;
+
+/** Zero means PRs are never deleted. */
+export function isDeleteAfterDays(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
 
 export function isPatchLimit(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -33,6 +39,8 @@ export interface SettingsFields {
   prefersReducedMotion: boolean | null;
   defaultRepo: string;
   pollIntervalSeconds: number;
+  /** Null or zero keeps Done and untracked PRs forever. */
+  deleteAfterDays: number | null;
   patchPreviewBytes: number;
   patchPreviewLines: number;
   maxPatchApiCalls: number;

@@ -163,6 +163,7 @@ type SaveFollowUpIssue = (save: () => Issue, previous?: Issue) => Issue;
 type ReviewRevision = PrDetails & Pick<PrSnapshot, "headSha" | "baseSha" | "changedFiles">;
 
 const CODEX_ARCHIVE_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000, 60_000];
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 function settingsSaveError(error: unknown, autoDisabled: boolean): SaveResult {
   const detail = error instanceof Error ? error.message : String(error);
@@ -788,6 +789,7 @@ export class ReviewService {
       if (restored) {
         store.movePr(restored.key, restored.section, restored.position);
         this.processSnapshot(restored, snap, "restore");
+        this.collectGarbage();
         return { ok: true, key: restored.key };
       }
       store.transaction(() => {
@@ -812,6 +814,7 @@ export class ReviewService {
     );
     this.deps.onChange(key);
     this.queue.requestFirstLook(key);
+    this.collectGarbage();
     return { ok: true, key };
   }
 
@@ -822,6 +825,14 @@ export class ReviewService {
 
   stopTracking(key: string): void {
     if (!this.deps.store.getPr(key)) return;
+    this.releasePr(key);
+    this.deps.store.stopTracking(key);
+    this.deps.onChange(key);
+    this.collectGarbage();
+  }
+
+  /** Cancels a PR's queued and running work and drops what is held for it outside the database. */
+  private releasePr(key: string): void {
     this.polls.delete(key);
     this.previousCiRetries.delete(key);
     for (const id of this.queue.cancelPending(key)) this.reviewerCatchUps.delete(id);
@@ -832,14 +843,53 @@ export class ReviewService {
     }
     this.trackingLifetimes.get(key)?.abort();
     this.trackingLifetimes.delete(key);
-    this.deps.store.stopTracking(key);
     this.patchFiles.remove(key);
     this.catchUpRequested.delete(key);
     this.fileIndexes.delete(key);
     for (const { request, decide } of this.permissions.values()) {
       if (request.key === key) decide(false);
     }
-    this.deps.onChange(key);
+  }
+
+  /**
+   * Deletes the local data of PRs that have been in Done, or untracked, for longer than
+   * `delete_after_days`. PRs with work in flight are left for a later run.
+   */
+  private collectGarbage(): void {
+    const { store, configFile, onChange } = this.deps;
+    try {
+      // Read the file so hand edits count, and an unreadable config deletes nothing.
+      const days: number = configFile.read().deleteAfterDays;
+      const cutoff: number = this.now().getTime() - days * DAY_MS;
+      if (!days || cutoff <= 0) return;
+      let deleted: number = 0;
+      for (const key of store.expiredPrs(new Date(cutoff).toISOString())) {
+        if (this.isBusy(key)) continue;
+        this.releasePr(key);
+        this.queue.forget(key);
+        clearTimeout(this.codexArchiveRetries.get(key));
+        this.codexArchiveRetries.delete(key);
+        store.deletePr(key);
+        deleted += 1;
+      }
+      if (!deleted) return;
+      log.info("app", `deleted ${deleted} PR${deleted === 1 ? "" : "s"} done for more than ${days} days`);
+      onChange();
+    } catch (error: unknown) {
+      log.error("app", "could not delete old PRs", error);
+    }
+  }
+
+  /** Whether something could still write to a PR's records. */
+  private isBusy(key: string): boolean {
+    return (
+      this.queue.activity(key).running ||
+      this.waves.has(key) ||
+      this.runningReviewers.has(key) ||
+      this.polls.has(key) ||
+      this.codexArchiveSyncs.has(key) ||
+      [...this.pendingTimeoutNotices.values()].some(({ message }) => message.prKey === key)
+    );
   }
 
   /**
@@ -866,6 +916,7 @@ export class ReviewService {
       if (sync) store.queueCodexArchive(pr.key);
     });
     if (sync) void this.syncCodexArchive(pr.key);
+    if (toSection === "done" && pr.section !== "done") this.collectGarbage();
   }
 
   /**
@@ -1595,6 +1646,8 @@ export class ReviewService {
     this.stopPolling();
     if (!this.resumedReviewerRequests) {
       this.resumedReviewerRequests = true;
+      // Before recovery, so no work is resumed for a PR that is about to be deleted.
+      this.collectGarbage();
       const { store } = this.deps;
       for (const { key } of store.listPrs()) {
         const deferred = store.deferredFollowUp(key);

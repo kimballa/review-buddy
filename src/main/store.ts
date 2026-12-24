@@ -488,11 +488,11 @@ export class Store {
     this.transaction(() => {
       const row = this.db
         .prepare(
-          `UPDATE prs SET tracked=0, turns_paused=0, first_look_pending=0, deferred_follow_up=NULL, reviewer_selection_retry_sha='',
+          `UPDATE prs SET tracked=0, done_at=?, turns_paused=0, first_look_pending=0, deferred_follow_up=NULL, reviewer_selection_retry_sha='',
              reviewer_selection_retry_patch='', reviewer_selection_retry_request_id=NULL
            WHERE key=? AND tracked=1 RETURNING section,position`,
         )
-        .get(key);
+        .get(this.timestamp(), key);
       if (!row) return;
       this.db
         .prepare("UPDATE prs SET position = position - 1 WHERE tracked = 1 AND section = ? AND position > ?")
@@ -542,8 +542,11 @@ export class Store {
   /** Reuse the original key, including legacy repository casing, and its local history. */
   restorePr(key: string): TrackedPr | undefined {
     const restored = this.db
-      .prepare("UPDATE prs SET tracked = 1 WHERE key = ? COLLATE NOCASE AND tracked = 0 RETURNING key")
-      .get(key);
+      .prepare(
+        `UPDATE prs SET tracked = 1, done_at = CASE WHEN section = 'done' THEN ? END
+         WHERE key = ? COLLATE NOCASE AND tracked = 0 RETURNING key`,
+      )
+      .get(this.timestamp(), key);
     return restored ? this.getPr(String(restored.key)) : undefined;
   }
 
@@ -709,7 +712,8 @@ export class Store {
    * @param toIndex Destination index within the section (clamped).
    */
   movePr(key: string, toSection: SectionId, toIndex: number): void {
-    if (!this.getPr(key)) return;
+    const from: SectionId | undefined = this.getPr(key)?.section;
+    if (!from) return;
     const order: SectionOrder = moveInOrder(this.readOrder(), key, toSection, toIndex);
     const update = this.db.prepare("UPDATE prs SET section = ?, position = ? WHERE key = ?");
     const now: string = this.timestamp();
@@ -718,7 +722,55 @@ export class Store {
         order[section].forEach((itemKey: string, index: number) => update.run(section, index, itemKey));
       }
       this.db.prepare("UPDATE prs SET updated_at = ? WHERE key = ?").run(now, key);
+      // Reordering within Done keeps the time the PR entered it.
+      if (toSection !== "done") this.db.prepare("UPDATE prs SET done_at = NULL WHERE key = ?").run(key);
+      else if (from !== "done") this.db.prepare("UPDATE prs SET done_at = ? WHERE key = ?").run(now, key);
     });
+  }
+
+  /**
+   * Lists PRs that entered Done, or stopped being tracked, before a cutoff.
+   *
+   * @param cutoff ISO timestamp.
+   * @returns PR keys.
+   */
+  expiredPrs(cutoff: string): string[] {
+    return this.db
+      .prepare("SELECT key FROM prs WHERE done_at < ?")
+      .all(cutoff)
+      .map(({ key }) => String(key));
+  }
+
+  /**
+   * Permanently deletes a PR with its conversations, issues, and other local records.
+   *
+   * @param key PR key.
+   */
+  deletePr(key: string): void {
+    this.transaction(() => {
+      // The PR row points back at its messages, and rows that reference others go first.
+      this.db
+        .prepare(
+          "UPDATE prs SET review_update_message_id=NULL, reviewer_selection_retry_request_id=NULL WHERE key=?",
+        )
+        .run(key);
+      for (const [table, column] of [
+        ["pending_chat_reviews", "pr_key"],
+        ["issue_responses", "pr_key"],
+        ["issues", "pr_key"],
+        ["messages", "pr_key"],
+        ["patch_files", "pr_key"],
+        ["pr_tags", "pr_key"],
+        ["proposals", "pr_key"],
+        ["codex_threads", "conversation_key"],
+        ["codex_archive_pending", "conversation_key"],
+        ["conversation_tips", "conversation"],
+        ["prs", "key"],
+      ]) {
+        this.db.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).run(key);
+      }
+    });
+    this.pendingToolCalls.delete(key);
   }
 
   /**
