@@ -63,6 +63,7 @@ class RecordingAgent implements ReviewAgent {
   readonly prompts: string[] = [];
   private readonly inner: FakeAgent = new FakeAgent(0);
   setThreadArchived?: ReviewAgent["setThreadArchived"];
+  deleteThread?: ReviewAgent["deleteThread"];
 
   runTurn(conversation: AgentConversation, prompt: string): Promise<AgentReply> {
     this.contexts.push(conversation);
@@ -464,9 +465,9 @@ describe("ReviewService", () => {
     const service = makeService(store);
     const configFile = new ConfigFile(join(dir, "config.toml"));
     configFile.save({ ...defaultConfig(), deleteAfterDays: 90 });
-    expect(service.deleteOldPrs()).toEqual({ ok: true, deleted: 0 });
+    expect(service.deleteOldConversations()).toEqual({ ok: true, prs: 0, chats: 0 });
     configFile.save(defaultConfig());
-    expect(service.deleteOldPrs()).toEqual({ ok: true, deleted: 1 });
+    expect(service.deleteOldConversations()).toEqual({ ok: true, prs: 1, chats: 0 });
     expect(store.restorePr(key)).toBeUndefined();
     store.insertPr({ repo: "o/r", number: 2, title: "Old", url: "u", author: "mira", state: "closed" });
     store.stopTracking("o/r#2");
@@ -3612,6 +3613,41 @@ it("keeps simultaneous native requests scoped to their chats with Auto on", asyn
   ]);
   await expect(ask(keys[0], "late")).rejects.toThrow();
   expect(service.snapshot().permissions).toEqual([]);
+  store.close();
+});
+
+it("deletes an expired chat and retries Codex threads it could not delete", async () => {
+  const age = 40 * 24 * 60 * 60 * 1000;
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  let available = false;
+  const deleteThread = vi.fn(async () => {
+    if (!available) throw new Error("Codex is unavailable");
+  });
+  agent.deleteThread = deleteThread;
+  const key = service.newChat();
+  store.rememberCodexThread(key, "chat-thread");
+  service.setChatDone(key, true);
+  expect(service.deleteOldConversations()).toEqual({ ok: true, prs: 0, chats: 0 });
+
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + age);
+  expect(service.deleteOldConversations()).toEqual({ ok: true, prs: 0, chats: 1 });
+  expect(service.snapshot().chats).toEqual([]);
+  await vi.waitFor(() => expect(deleteThread).toHaveBeenCalledWith("chat-thread"));
+  expect(store.codexThreadsToDelete()).toEqual(["chat-thread"]);
+  expect(await service.checkForOldConversations()).toEqual({
+    ok: true,
+    prs: 0,
+    chats: 0,
+    codexThreadsLeft: true,
+  });
+
+  available = true;
+  expect(await service.checkForOldConversations()).toEqual({ ok: true, prs: 0, chats: 0 });
+  expect(store.codexThreadsToDelete()).toEqual([]);
+  vi.useRealTimers();
+  service.close();
   store.close();
 });
 

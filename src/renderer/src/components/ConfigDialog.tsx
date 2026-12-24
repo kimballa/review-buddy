@@ -86,13 +86,11 @@ function RetentionField({
   onChange,
   onBlur,
   flush,
-  onError,
 }: {
   value: number | null;
   onChange: (value: number | null) => void;
   onBlur: (input: HTMLInputElement) => void;
   flush: () => Promise<boolean>;
-  onError: (error: string) => void;
 }): ReactElement {
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState<ToastNotice>();
@@ -104,15 +102,24 @@ function RetentionField({
     try {
       // The field that just lost focus may still be saving.
       await flush();
-      const result = await window.reviewBuddy.deleteOldPrs();
-      if (!result.ok) onError(result.error);
-      else if (!result.deleted) setNotice({ kind: "info", message: "Nothing to delete." });
-      else {
-        const message = `Deleted ${result.deleted} PR${result.deleted === 1 ? "" : "s"}.`;
-        setNotice({ kind: "success", message });
+      const result = await window.reviewBuddy.deleteOldConversations();
+      if (!result.ok) setNotice({ kind: "error", message: result.error });
+      else if (!result.prs && !result.chats && !result.codexThreadsLeft) {
+        setNotice({ kind: "info", message: "Nothing to delete." });
+      } else {
+        const counts = [
+          result.prs && `${result.prs} PR${result.prs === 1 ? "" : "s"}`,
+          result.chats && `${result.chats} conversation${result.chats === 1 ? "" : "s"}`,
+        ].filter(Boolean);
+        const deleted = counts.length ? `Deleted ${counts.join(" and ")}. ` : "";
+        setNotice(
+          result.codexThreadsLeft
+            ? { kind: "error", message: `${deleted}Some Codex threads could not be deleted yet.` }
+            : { kind: "success", message: deleted.trim() },
+        );
       }
     } catch {
-      onError("Could not check for old PRs.");
+      setNotice({ kind: "error", message: "Could not check for old conversations." });
     } finally {
       setChecking(false);
     }
@@ -121,7 +128,7 @@ function RetentionField({
   return (
     <div className="config-wide config-retention">
       <label>
-        Delete Done PRs after (days)
+        Delete finished work after (days)
         <input
           type="number"
           min={0}
@@ -144,7 +151,7 @@ function RetentionField({
         Check now
       </button>
       <small id="config-delete-help">
-        Permanently deletes the conversation and issues of Done and untracked PRs.
+        Permanently deletes Done and untracked PRs and archived conversations.
         <br />0 or empty for unlimited.
       </small>
       {notice && <Toast notice={notice} onDone={dismiss} />}
@@ -159,7 +166,6 @@ function ConfigFields({
   setChanges,
   commit,
   flush,
-  onError,
 }: {
   settings: SettingsView;
   autoApprove: boolean;
@@ -168,7 +174,6 @@ function ConfigFields({
   /** Saves a field's pending edit. Pass the input so unreadable numbers are rejected. */
   commit: (field: FieldId, input?: HTMLInputElement) => void;
   flush: () => Promise<boolean>;
-  onError: (error: string) => void;
 }): ReactElement {
   const repoInputRef = useRef<HTMLInputElement>(null);
   const [newRepo, setNewRepo] = useState("");
@@ -295,7 +300,6 @@ function ConfigFields({
           onChange={(value) => change("deleteAfterDays", value)}
           onBlur={(input) => commit("deleteAfterDays", input)}
           flush={flush}
-          onError={onError}
         />
       </Section>
       <Section name="GitHub">
@@ -661,7 +665,6 @@ export function ConfigDialog({
               setChanges={setChanges}
               commit={commit}
               flush={() => queue.current}
-              onError={setError}
             />
           )}
           {!result && <p>Loading settings…</p>}

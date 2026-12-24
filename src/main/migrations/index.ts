@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { Umzug } from "umzug";
 import { chatDone } from "./chatDone";
+import { chatRetention } from "./chatRetention";
 import { chatReviews } from "./chatReviews";
 import { chatTitles } from "./chatTitles";
 import { codexArchiveUncertainty } from "./codexArchiveUncertainty";
@@ -59,6 +60,7 @@ const migrations = [
   issueResponses,
   issueEvents,
   doneAt,
+  chatRetention,
 ];
 
 function appliedMigrationNames(db: DatabaseSync): string[] {

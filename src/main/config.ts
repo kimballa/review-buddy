@@ -375,7 +375,8 @@ show_done = ${config.showDone}
 
 # Seconds between GitHub polls of each PR in an active section (minimum 15).
 poll_interval_seconds = ${config.pollIntervalSeconds}
-# Days a PR stays in Done (or untracked) before its conversation and issues are permanently deleted.
+# Days before Done or untracked PRs, and archived conversations, are permanently deleted,
+# along with their Codex threads.
 # 0 (or "") keeps them forever.
 delete_after_days = ${config.deleteAfterDays}
 ${legacyPaths}
@@ -635,7 +636,7 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
   }
   const { deleteAfterDays } = fields;
   if (deleteAfterDays !== undefined && deleteAfterDays !== null && !isDeleteAfterDays(deleteAfterDays)) {
-    throw new Error("Enter a whole number of days to keep Done PRs, or 0 to keep them forever.");
+    throw new Error("Enter a whole number of days to keep finished work, or 0 to keep it forever.");
   }
   const { patchPreviewBytes, patchPreviewLines, maxPatchApiCalls } = fields;
   if (

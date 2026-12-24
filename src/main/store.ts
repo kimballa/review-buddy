@@ -205,8 +205,8 @@ export class Store {
   setChatDone(key: string, done: boolean): boolean {
     return (
       this.db
-        .prepare("UPDATE chats SET done = ? WHERE key = ? AND done <> ?")
-        .run(Number(done), key, Number(done)).changes !== 0
+        .prepare("UPDATE chats SET done = ?, done_at = ? WHERE key = ? AND done <> ?")
+        .run(Number(done), done ? new Date().toISOString() : null, key, Number(done)).changes !== 0
     );
   }
 
@@ -732,26 +732,34 @@ export class Store {
    * Lists PRs that entered Done, or stopped being tracked, before a cutoff.
    *
    * @param cutoff ISO timestamp.
-   * @returns PR keys.
+   * @returns PR and chat keys.
    */
-  expiredPrs(cutoff: string): string[] {
+  expiredConversations(cutoff: string): string[] {
     return this.db
-      .prepare("SELECT key FROM prs WHERE done_at < ?")
-      .all(cutoff)
+      .prepare("SELECT key FROM prs WHERE done_at < ? UNION ALL SELECT key FROM chats WHERE done_at < ?")
+      .all(cutoff, cutoff)
       .map(({ key }) => String(key));
   }
 
   /**
-   * Permanently deletes a PR with its conversations, issues, and other local records.
+   * Permanently deletes a PR or chat with its messages, issues, and other local records,
+   * and queues its Codex threads for deletion.
    *
-   * @param key PR key.
+   * @param key PR or chat key.
    */
-  deletePr(key: string): void {
+  deleteConversation(key: string): void {
     this.transaction(() => {
       // The PR row points back at its messages, and rows that reference others go first.
       this.db
         .prepare(
           "UPDATE prs SET review_update_message_id=NULL, reviewer_selection_retry_request_id=NULL WHERE key=?",
+        )
+        .run(key);
+      // Newest first, so subagent threads go before the thread that started them.
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO codex_delete_pending
+           SELECT thread_id FROM codex_threads WHERE conversation_key = ? ORDER BY rowid DESC`,
         )
         .run(key);
       for (const [table, column] of [
@@ -766,11 +774,23 @@ export class Store {
         ["codex_archive_pending", "conversation_key"],
         ["conversation_tips", "conversation"],
         ["prs", "key"],
+        ["chats", "key"],
       ]) {
         this.db.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).run(key);
       }
     });
     this.pendingToolCalls.delete(key);
+  }
+
+  codexThreadsToDelete(): string[] {
+    return this.db
+      .prepare("SELECT thread_id FROM codex_delete_pending ORDER BY rowid")
+      .all()
+      .map(({ thread_id }) => String(thread_id));
+  }
+
+  finishCodexDelete(threadId: string): void {
+    this.db.prepare("DELETE FROM codex_delete_pending WHERE thread_id = ?").run(threadId);
   }
 
   /**

@@ -70,8 +70,8 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
 - **+** adds a PR: a number (in `default_repo`), `owner/repo#123`, or a GitHub PR URL.
 - The left pane groups PRs into categories. Drag rows to reorder them or move them between any two
   sections. Closed and merged PRs move to Done automatically and stop being polled.
-- ReviewBuddy permanently deletes its local data for a PR (conversation and issues) after it has been
-  in Done, or untracked, for 30 days. Change `delete_after_days`, or set it to 0 to keep everything.
+- ReviewBuddy permanently deletes finished work, including its Codex threads, after 30 days: PRs in
+  Done or untracked, and archived conversations. Change `delete_after_days`, or set it to 0 to keep it.
 - Use **+ TAG** (in the PR row or the conversation header) to add your own tags beside
   agent-managed tags.
 - Each row has a CI dot that shows the last status and whether CI is running.

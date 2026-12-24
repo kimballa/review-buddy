@@ -1580,3 +1580,31 @@ it.each(["isolated", "unsupported", "late"])(
     }
   },
 );
+
+it("treats a Codex thread that is already gone as deleted", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "rb-codex-delete-"));
+  writeFileSync(
+    join(cwd, "app-server"),
+    `
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+    createInterface({input: process.stdin}).on("line", (line) => {
+      const {id, method, params} = JSON.parse(line);
+      if (method === "initialize") send({id, result: {}});
+      if (method !== "thread/delete") return;
+      if (params.threadId === "present") return send({id, result: {}});
+      const message = params.threadId === "gone" ? "no rollout found for thread id gone" : "could not delete";
+      send({id, error: {code: -32600, message}});
+    });
+    `,
+  );
+  const agent = new CodexAgent(parseConfig("").agent, cwd, process.execPath);
+  try {
+    await expect(agent.deleteThread("present")).resolves.toBeUndefined();
+    await expect(agent.deleteThread("gone")).resolves.toBeUndefined();
+    await expect(agent.deleteThread("stuck")).rejects.toThrow("could not delete");
+  } finally {
+    agent.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

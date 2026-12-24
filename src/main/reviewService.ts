@@ -40,7 +40,7 @@ import type {
   MemoryProposal,
   MemoryScope,
   ConversationMessage,
-  DeleteOldPrsResult,
+  DeleteOldResult,
   IssueLocation,
   IssueResponse,
   IssueResponseResult,
@@ -192,6 +192,7 @@ export class ReviewService {
   private readonly codexArchiveSyncs = new Map<string, Promise<void>>();
   private readonly codexArchiveRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private closed = false;
+  private codexDeletion: Promise<void> = Promise.resolve();
   private readonly chatTitles = new AbortController();
   private readonly waves = new Map<string, ReviewWave>();
   private nextTurnId = 0;
@@ -790,7 +791,7 @@ export class ReviewService {
       if (restored) {
         store.movePr(restored.key, restored.section, restored.position);
         this.processSnapshot(restored, snap, "restore");
-        this.deleteOldPrs();
+        this.deleteOldConversations();
         return { ok: true, key: restored.key };
       }
       store.transaction(() => {
@@ -815,7 +816,7 @@ export class ReviewService {
     );
     this.deps.onChange(key);
     this.queue.requestFirstLook(key);
-    this.deleteOldPrs();
+    this.deleteOldConversations();
     return { ok: true, key };
   }
 
@@ -829,7 +830,7 @@ export class ReviewService {
     this.releasePr(key);
     this.deps.store.stopTracking(key);
     this.deps.onChange(key);
-    this.deleteOldPrs();
+    this.deleteOldConversations();
   }
 
   /** Cancels a PR's queued and running work and drops what is held for it outside the database. */
@@ -853,38 +854,79 @@ export class ReviewService {
   }
 
   /**
-   * Deletes the local data of PRs that have been in Done, or untracked, for longer than
-   * `delete_after_days`. PRs with work in flight are left for a later run.
+   * Deletes PRs that have been in Done, or untracked, and chats that have been archived, for
+   * longer than `delete_after_days`. Those with work in flight are left for a later run.
    */
-  deleteOldPrs(): DeleteOldPrsResult {
+  deleteOldConversations(): DeleteOldResult {
     const { store, configFile, onChange } = this.deps;
     try {
       // Read the file so hand edits count, and an unreadable config deletes nothing.
       const days: number = configFile.read().deleteAfterDays;
       const cutoff: number = this.now().getTime() - days * DAY_MS;
-      if (!days || cutoff <= 0) return { ok: true, deleted: 0 };
-      let deleted: number = 0;
-      for (const key of store.expiredPrs(new Date(cutoff).toISOString())) {
-        if (this.isBusy(key)) continue;
-        this.releasePr(key);
-        this.queue.forget(key);
-        clearTimeout(this.codexArchiveRetries.get(key));
-        this.codexArchiveRetries.delete(key);
-        store.deletePr(key);
-        deleted += 1;
+      let prs: number = 0;
+      let chats: number = 0;
+      if (days && cutoff > 0) {
+        for (const key of store.expiredConversations(new Date(cutoff).toISOString())) {
+          if (this.isBusy(key)) continue;
+          if (store.hasChat(key)) chats += 1;
+          else prs += 1;
+          this.releasePr(key);
+          this.queue.forget(key);
+          clearTimeout(this.codexArchiveRetries.get(key));
+          this.codexArchiveRetries.delete(key);
+          store.deleteConversation(key);
+        }
       }
-      if (deleted) {
-        log.info("app", `deleted ${deleted} PR${deleted === 1 ? "" : "s"} done for more than ${days} days`);
+      if (prs || chats) {
+        log.info("app", `deleted ${prs} PRs and ${chats} chats done for more than ${days} days`);
         onChange();
       }
-      return { ok: true, deleted };
+      // Also retries threads that an earlier run could not delete.
+      void this.deleteCodexThreads();
+      return { ok: true, prs, chats };
     } catch (error: unknown) {
-      log.error("app", "could not delete old PRs", error);
-      return { ok: false, error: "Could not delete old PRs. Check the config file and the log." };
+      log.error("app", "could not delete old conversations", error);
+      return { ok: false, error: "Could not delete old conversations. Check the config file and the log." };
     }
   }
 
-  /** Whether something could still write to a PR's records. */
+  /** Cleans up now and waits for Codex, so the caller can report what did not work. */
+  async checkForOldConversations(): Promise<DeleteOldResult> {
+    const result = this.deleteOldConversations();
+    if (!result.ok) return result;
+    await this.deleteCodexThreads();
+    const left = this.deps.agent.deleteThread && this.deps.store.codexThreadsToDelete().length;
+    return left ? { ...result, codexThreadsLeft: true } : result;
+  }
+
+  /** Runs one cleanup after another, so threads queued during a run are not missed. */
+  private deleteCodexThreads(): Promise<void> {
+    this.codexDeletion = this.codexDeletion.then(() => this.drainCodexDeletions());
+    return this.codexDeletion;
+  }
+
+  private async drainCodexDeletions(): Promise<void> {
+    const { agent, store } = this.deps;
+    if (!agent.deleteThread) return;
+    const tried = new Set<string>();
+    try {
+      // Read again each time: more can be queued while Codex is working.
+      let threadId: string | undefined;
+      while (!this.closed && (threadId = store.codexThreadsToDelete().find((id) => !tried.has(id)))) {
+        tried.add(threadId);
+        try {
+          await agent.deleteThread(threadId);
+          if (!this.closed) store.finishCodexDelete(threadId);
+        } catch (error: unknown) {
+          log.warn("agent", `could not delete a Codex thread: ${errorText(error)}`);
+        }
+      }
+    } catch (error: unknown) {
+      log.error("agent", "could not clean up Codex threads", error);
+    }
+  }
+
+  /** Whether something could still write to a PR's or chat's records. */
   private isBusy(key: string): boolean {
     return (
       this.queue.activity(key).running ||
@@ -920,7 +962,7 @@ export class ReviewService {
       if (sync) store.queueCodexArchive(pr.key);
     });
     if (sync) void this.syncCodexArchive(pr.key);
-    if (toSection === "done" && pr.section !== "done") this.deleteOldPrs();
+    if (toSection === "done" && pr.section !== "done") this.deleteOldConversations();
   }
 
   /**
@@ -1037,6 +1079,7 @@ export class ReviewService {
     if (!changed) return;
     onChange();
     void this.syncCodexArchive(key);
+    if (done) this.deleteOldConversations();
   }
 
   private async syncCodexArchive(key: string, attempt = 0): Promise<void> {
@@ -1651,7 +1694,7 @@ export class ReviewService {
     if (!this.resumedReviewerRequests) {
       this.resumedReviewerRequests = true;
       // Before recovery, so no work is resumed for a PR that is about to be deleted.
-      this.deleteOldPrs();
+      this.deleteOldConversations();
       const { store } = this.deps;
       for (const { key } of store.listPrs()) {
         const deferred = store.deferredFollowUp(key);

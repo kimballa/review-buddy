@@ -113,6 +113,7 @@ describe("SQLite migrations", () => {
       "026-issue-responses",
       "027-issue-events",
       "028-done-at",
+      "029-chat-retention",
     ]);
     expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_context'").get()).toBeUndefined();
     check.close();
@@ -130,7 +131,9 @@ describe("SQLite migrations", () => {
     previous.exec(`
       DROP TABLE patch_files;
       ALTER TABLE prs DROP COLUMN last_patch_incomplete;
-      DELETE FROM schema_migrations WHERE name IN ('023-patch-files', '025-memory-tool', '026-issue-responses', '027-issue-events', '028-done-at');
+      DELETE FROM schema_migrations WHERE name IN ('023-patch-files', '025-memory-tool', '026-issue-responses', '027-issue-events', '028-done-at', '029-chat-retention');
+      ALTER TABLE chats DROP COLUMN done_at;
+      DROP TABLE codex_delete_pending;
       ALTER TABLE prs DROP COLUMN done_at;
       DROP TABLE issue_responses;
       ALTER TABLE messages DROP COLUMN issue_id;
@@ -382,22 +385,22 @@ describe("retention of finished PRs", () => {
     const [done, stopped, active] = [add(store, 1), add(store, 2), add(store, 3)];
     store.movePr(done, "done", 0);
     store.stopTracking(stopped);
-    expect(store.expiredPrs(cutoff)).toEqual([done, stopped]);
+    expect(store.expiredConversations(cutoff)).toEqual([done, stopped]);
 
     // Reordering within Done keeps the original time; leaving and returning restarts it.
     at(2);
     store.movePr(done, "done", 0);
-    expect(store.expiredPrs(cutoff)).toContain(done);
+    expect(store.expiredConversations(cutoff)).toContain(done);
     store.movePr(done, "needsReview", 0);
-    expect(store.expiredPrs(cutoff)).not.toContain(done);
+    expect(store.expiredConversations(cutoff)).not.toContain(done);
     store.movePr(done, "done", 0);
-    expect(store.expiredPrs(cutoff)).toEqual([stopped]);
+    expect(store.expiredConversations(cutoff)).toEqual([stopped]);
 
     // Tracking again clears the time, and stopping again restarts it.
     store.restorePr(stopped);
-    expect(store.expiredPrs("2027-01-01")).toEqual([done]);
+    expect(store.expiredConversations("2027-01-01")).toEqual([done]);
     store.stopTracking(stopped);
-    expect(store.expiredPrs(cutoff)).toEqual([]);
+    expect(store.expiredConversations(cutoff)).toEqual([]);
     expect(store.getPr(active)).toBeDefined();
     store.close();
   });
@@ -423,7 +426,7 @@ describe("retention of finished PRs", () => {
       expect(store.queueReviewerSelectionRetry(key, "Retry reviewer selection")).toBeDefined();
     }
     const [gone, kept] = keys;
-    store.deletePr(gone);
+    store.deleteConversation(gone);
 
     expect(store.getPr(gone)).toBeUndefined();
     expect(store.restorePr(gone)).toBeUndefined();
@@ -437,6 +440,30 @@ describe("retention of finished PRs", () => {
     expect(store.getPr(kept)?.userTags).toEqual(["later"]);
     expect(store.listIssues(kept)).toHaveLength(1);
     expect(store.listMessages(kept)).not.toEqual([]);
+    store.close();
+  });
+
+  it("expires archived chats and queues the Codex threads of what it deletes", async () => {
+    const { store } = await setup();
+    store.createChat("chat:archived");
+    store.createChat("chat:open");
+    store.setChatDone("chat:archived", true);
+    store.addMessage("chat:archived", "user", "hello");
+    store.rememberCodexThread("chat:archived", "parent");
+    store.rememberCodexThread("chat:archived", "child");
+    store.rememberCodexThread("chat:open", "kept");
+
+    expect(store.expiredConversations("2999-01-01")).toEqual(["chat:archived"]);
+    store.deleteConversation("chat:archived");
+    expect(store.listChats().map(({ key }) => key)).toEqual(["chat:open"]);
+    expect(store.listMessages("chat:archived")).toEqual([]);
+    expect(store.codexThreadsToDelete()).toEqual(["child", "parent"]);
+    store.finishCodexDelete("child");
+    expect(store.codexThreadsToDelete()).toEqual(["parent"]);
+
+    store.setChatDone("chat:open", true);
+    store.setChatDone("chat:open", false);
+    expect(store.expiredConversations("2999-01-01")).toEqual([]);
     store.close();
   });
 });

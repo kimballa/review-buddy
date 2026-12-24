@@ -16,7 +16,7 @@ restart ReviewBuddy. The app saves each field as you leave it, and saving regene
 | `poll_interval_seconds` | `90` | Seconds between polls of each PR in an active section (15 to 86,400 seconds, up to 24 hours) |
 | `reviewer_login` | `""` | Login whose review threads are counted; empty uses the `gh` account |
 | `prefers_reduced_motion` | unset | `true` turns animations off; `false` keeps them even if your OS asks to reduce motion; unset follows the OS |
-| `delete_after_days` | `30` | Days before a Done or untracked PR's local data is permanently deleted. `0` keeps it |
+| `delete_after_days` | `30` | Days before the local data and Codex threads of a Done or untracked PR, or an archived conversation, are permanently deleted. `0` keeps them |
 | `[window] list_width` | `288` | Queue column width in pixels (minimum 220; drawn at most 40% of the window) |
 | `[window] width`, `height` | unset | Normal window size in pixels (minimum 900 x 600), saved when you resize |
 | `[window] x`, `y` | unset | Normal window screen position in pixels, saved when you move the window |

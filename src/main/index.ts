@@ -427,8 +427,10 @@ function registerIpc(service: ReviewService): void {
       ? service.saveReviewers(value, baseline)
       : { ok: false, error: "Reopen Review agents before saving your changes." },
   );
-  ipcMain.handle(IPC.deleteOldPrs, (event) =>
-    requestWindow(event) ? service.deleteOldPrs() : { ok: false, error: "Invalid cleanup request." },
+  ipcMain.handle(IPC.deleteOldConversations, (event) =>
+    requestWindow(event)
+      ? service.checkForOldConversations()
+      : { ok: false, error: "Invalid cleanup request." },
   );
   ipcMain.handle(IPC.openConfigFile, () => shell.openPath(service.snapshot().config.configPath));
   ipcMain.handle(IPC.refreshPr, (_event, key: unknown) => service.syncPr(String(key)));
