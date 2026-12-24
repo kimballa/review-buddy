@@ -300,7 +300,9 @@ export const COMMENT_OUTCOME_UNKNOWN =
 export type DeleteOldPrsResult = { ok: true; deleted: number } | { ok: false; error: string };
 
 /** Result of an add-PR request. */
-export type AddPrResult = { ok: true; key: string; alreadyTracked?: true } | { ok: false; error: string };
+export type AddPrResult =
+  /** `added` counts the PRs a stack added; it is absent for a single PR. */
+  { ok: true; key: string; alreadyTracked?: true; added?: number } | { ok: false; error: string };
 
 export interface Reviewer {
   repo: string;

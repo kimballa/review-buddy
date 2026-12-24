@@ -2234,7 +2234,7 @@ describe("ReviewService", () => {
     await service.turns.whenIdle("o/r#7");
 
     const url: string = "https://github.com/O/R/stack/42?source=review";
-    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#8" });
+    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#8", added: 2 });
     await Promise.all([service.turns.whenIdle("o/r#8"), service.turns.whenIdle("o/r#9")]);
     expect(
       store
@@ -2244,7 +2244,7 @@ describe("ReviewService", () => {
     ).toEqual(["o/r#7", "o/r#8", "o/r#9"]);
 
     const beforeReimport: number = calls.length;
-    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#7" });
+    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#7", added: 0 });
     expect(calls.slice(beforeReimport)).toEqual([
       ["api", "-H", "X-GitHub-Api-Version: 2026-03-10", "repos/o/r/stacks/42", "--hostname", "github.com"],
     ]);

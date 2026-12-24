@@ -764,7 +764,7 @@ export class ReviewService {
       return { ok: false, error: `Added ${added} PR(s). Could not add ${failures.join("; ")}` };
     }
     const key: string | undefined = addedKey ?? trackedKey;
-    return key ? { ok: true, key } : { ok: false, error: "This stack has no pull requests." };
+    return key ? { ok: true, key, added } : { ok: false, error: "This stack has no pull requests." };
   }
 
   private async addPrRef(ref: PrRef): Promise<AddPrResult> {

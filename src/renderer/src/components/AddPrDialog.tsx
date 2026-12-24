@@ -8,8 +8,8 @@ import type { AddPrResult } from "../../../shared/types";
 export interface AddPrDialogProps {
   /** Configured default repository, shown as a hint. */
   defaultRepo: string;
-  /** Closes the dialog; receives the new PR key on success. */
-  onClose: (addedKey?: string) => void;
+  /** Closes the dialog; receives the result on success. */
+  onClose: (added?: Extract<AddPrResult, { ok: true }>) => void;
 }
 
 /**
@@ -28,7 +28,7 @@ export function AddPrDialog({ defaultRepo, onClose }: AddPrDialogProps): ReactEl
     setBusy(true);
     const result: AddPrResult = await window.reviewBuddy.addPr(input);
     setBusy(false);
-    if (result.ok) onClose(result.key);
+    if (result.ok) onClose(result);
     else setError(result.error);
   }
 

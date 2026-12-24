@@ -2230,14 +2230,33 @@ body.resizing {
 }
 
 .toast {
-  inset: auto 0 24px;
-  margin: 0 auto;
-  width: fit-content;
+  --toast-tint: #808080;
+  inset: auto auto 24px 24px;
+  margin: 0;
+  align-items: center;
+  gap: 8px;
   padding: 10px 16px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--toast-tint);
   border-radius: var(--radius);
-  background: var(--bg);
+  background: color-mix(in srgb, var(--toast-tint) 16%, var(--bg));
   color: var(--text);
+}
+
+.toast:popover-open {
+  display: flex;
+}
+
+.toast svg {
+  flex: none;
+  color: var(--toast-tint);
+}
+
+.toast-success {
+  --toast-tint: var(--ci-green);
+}
+
+.toast-error {
+  --toast-tint: var(--ci-red);
 }
 
 .config-wide {

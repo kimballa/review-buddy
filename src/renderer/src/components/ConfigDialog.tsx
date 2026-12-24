@@ -14,6 +14,7 @@ import { ChevronRightIcon } from "./icons/ChevronRightIcon";
 import { EditFileIcon } from "./icons/EditFileIcon";
 import { TrashIcon } from "./icons/TrashIcon";
 import { Toast } from "./Toast";
+import type { ToastNotice } from "./Toast";
 
 const SANDBOX_HELP: Record<AgentSandboxMode, string> = {
   "read-only": "Read-only filesystem access, no network access.",
@@ -85,28 +86,33 @@ function RetentionField({
   onChange,
   onBlur,
   flush,
+  onError,
 }: {
   value: number | null;
   onChange: (value: number | null) => void;
   onBlur: (input: HTMLInputElement) => void;
   flush: () => Promise<boolean>;
+  onError: (error: string) => void;
 }): ReactElement {
   const [checking, setChecking] = useState(false);
-  const [status, setStatus] = useState("");
-  const dismiss = useCallback(() => setStatus(""), []);
+  const [notice, setNotice] = useState<ToastNotice>();
+  const dismiss = useCallback(() => setNotice(undefined), []);
 
   async function check(): Promise<void> {
     setChecking(true);
-    setStatus("");
+    setNotice(undefined);
     try {
       // The field that just lost focus may still be saving.
       await flush();
       const result = await window.reviewBuddy.deleteOldPrs();
-      if (!result.ok) setStatus(result.error);
-      else if (!result.deleted) setStatus("Nothing to delete.");
-      else setStatus(`Deleted ${result.deleted} PR${result.deleted === 1 ? "" : "s"}.`);
+      if (!result.ok) onError(result.error);
+      else if (!result.deleted) setNotice({ kind: "info", message: "Nothing to delete." });
+      else {
+        const message = `Deleted ${result.deleted} PR${result.deleted === 1 ? "" : "s"}.`;
+        setNotice({ kind: "success", message });
+      }
     } catch {
-      setStatus("Could not check for old PRs.");
+      onError("Could not check for old PRs.");
     } finally {
       setChecking(false);
     }
@@ -141,7 +147,7 @@ function RetentionField({
         Permanently deletes the conversation and issues of Done and untracked PRs.
         <br />0 or empty for unlimited.
       </small>
-      {status && <Toast message={status} onDone={dismiss} />}
+      {notice && <Toast notice={notice} onDone={dismiss} />}
     </div>
   );
 }
@@ -153,6 +159,7 @@ function ConfigFields({
   setChanges,
   commit,
   flush,
+  onError,
 }: {
   settings: SettingsView;
   autoApprove: boolean;
@@ -161,6 +168,7 @@ function ConfigFields({
   /** Saves a field's pending edit. Pass the input so unreadable numbers are rejected. */
   commit: (field: FieldId, input?: HTMLInputElement) => void;
   flush: () => Promise<boolean>;
+  onError: (error: string) => void;
 }): ReactElement {
   const repoInputRef = useRef<HTMLInputElement>(null);
   const [newRepo, setNewRepo] = useState("");
@@ -287,6 +295,7 @@ function ConfigFields({
           onChange={(value) => change("deleteAfterDays", value)}
           onBlur={(input) => commit("deleteAfterDays", input)}
           flush={flush}
+          onError={onError}
         />
       </Section>
       <Section name="GitHub">
@@ -652,6 +661,7 @@ export function ConfigDialog({
               setChanges={setChanges}
               commit={commit}
               flush={() => queue.current}
+              onError={setError}
             />
           )}
           {!result && <p>Loading settings…</p>}
