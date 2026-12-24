@@ -114,6 +114,23 @@ interface DeferredFollowUp {
   issueBaselines?: Record<number, Issue | null>;
 }
 
+/** Issue fields and the columns that hold them. */
+const ISSUE_COLUMNS = {
+  body: "body",
+  status: "status",
+  resolution: "resolution",
+  file: "file",
+  line: "line",
+  endLine: "end_line",
+  priority: "priority",
+  code: "code",
+  locationHeadSha: "location_head_sha",
+} as const satisfies Record<keyof Omit<Issue, "id" | "source">, string>;
+
+function issueValues(data: Omit<Issue, "id" | "source">): SQLInputValue[] {
+  return Object.keys(ISSUE_COLUMNS).map((field) => data[field as keyof typeof ISSUE_COLUMNS] ?? null);
+}
+
 function sameIssue(before: Issue | null | undefined, after: Issue): boolean {
   if (!before) return false;
   const fields = Object.keys({ ...before, ...after }) as Array<keyof Issue>;
@@ -211,28 +228,24 @@ export class Store {
 
   createChat(key: string): void {
     this.transaction(() => {
-      this.db
-        .prepare("INSERT INTO chats (conversation_id, key) VALUES (?, ?)")
-        .run(this.addConversation(), key);
+      const chat = this.db.prepare("INSERT INTO chats (key) VALUES (?)").run(key);
+      this.db.prepare("INSERT INTO conversations (chat_id) VALUES (?)").run(chat.lastInsertRowid);
     });
-  }
-
-  private addConversation(): number {
-    return Number(this.db.prepare("INSERT INTO conversations DEFAULT VALUES").run().lastInsertRowid);
   }
 
   setChatDone(key: string, done: boolean): boolean {
     return (
       this.db
-        .prepare("UPDATE chats SET done = ?, done_at = ? WHERE key = ? AND done <> ?")
-        .run(Number(done), done ? new Date().toISOString() : null, key, Number(done)).changes !== 0
+        .prepare("UPDATE chats SET done_at = ? WHERE key = ? AND (done_at IS NOT NULL) <> ?")
+        .run(done ? this.timestamp() : null, key, Number(done)).changes !== 0
     );
   }
 
   isDone(key: string): boolean | undefined {
     const row = this.db
       .prepare(
-        "SELECT done FROM chats WHERE key = ? UNION ALL SELECT section = 'done' FROM prs WHERE key = ? AND tracked = 1",
+        `SELECT done_at IS NOT NULL AS done FROM chats WHERE key = ?
+         UNION ALL SELECT section = 'done' FROM prs WHERE key = ? AND tracked = 1`,
       )
       .get(key, key);
     return row && Boolean(row.done);
@@ -241,15 +254,21 @@ export class Store {
   rememberCodexThread(key: string, threadId: string): void {
     this.db
       .prepare(
-        `INSERT INTO codex_threads (conversation_id, thread_id)
-         SELECT conversation_id, ? FROM conversation_keys WHERE key = ? ON CONFLICT DO NOTHING`,
+        `INSERT INTO codex_threads (conversation_id, thread_id, in_codex)
+         SELECT conversation_id, ?, 1 FROM conversation_keys WHERE key = ?
+         ON CONFLICT (conversation_id, thread_id)
+         DO UPDATE SET in_codex = 1, archived = 0, archive_uncertain = 0 WHERE in_codex = 0`,
       )
       .run(threadId, key);
   }
 
+  /** Marks a thread that Codex no longer has. Its row stays for the records that refer to it. */
   forgetCodexThread(key: string, threadId: string): void {
     this.db
-      .prepare(`DELETE FROM codex_threads WHERE conversation_id = ${CONVERSATION_ID} AND thread_id = ?`)
+      .prepare(
+        `UPDATE codex_threads SET in_codex = 0, archive_uncertain = 0
+         WHERE conversation_id = ${CONVERSATION_ID} AND thread_id = ?`,
+      )
       .run(key, threadId);
   }
 
@@ -257,7 +276,8 @@ export class Store {
     return this.db
       .prepare(
         `SELECT thread_id FROM codex_threads
-         WHERE conversation_id = ${CONVERSATION_ID} AND (archived <> ? OR archive_uncertain = 1) ORDER BY id`,
+         WHERE conversation_id = ${CONVERSATION_ID} AND in_codex = 1 AND (archived <> ? OR archive_uncertain = 1)
+         ORDER BY id`,
       )
       .all(key, Number(archived))
       .map(({ thread_id }) => String(thread_id));
@@ -267,7 +287,7 @@ export class Store {
     return !!this.db
       .prepare(
         `SELECT 1 FROM codex_threads WHERE conversation_id = ${CONVERSATION_ID} AND thread_id = ?
-         AND (archived = 1 OR archive_uncertain = 1)`,
+         AND in_codex = 1 AND (archived = 1 OR archive_uncertain = 1)`,
       )
       .get(key, threadId);
   }
@@ -314,12 +334,9 @@ export class Store {
         `SELECT key FROM codex_archive_pending JOIN conversation_keys USING (conversation_id)
          UNION
          SELECT key FROM codex_threads AS thread JOIN conversation_keys USING (conversation_id)
-         WHERE (archived = 0 OR archive_uncertain = 1)
-           AND (
-             EXISTS (SELECT 1 FROM prs
-                     WHERE conversation_id = thread.conversation_id AND tracked = 1 AND section = 'done')
-             OR EXISTS (SELECT 1 FROM chats WHERE conversation_id = thread.conversation_id AND done = 1)
-           )`,
+         WHERE in_codex = 1 AND (archived = 0 OR archive_uncertain = 1)
+           AND key IN (SELECT key FROM prs WHERE tracked = 1 AND section = 'done'
+                       UNION ALL SELECT key FROM chats WHERE done_at IS NOT NULL)`,
       )
       .all()
       .map(({ key }) => String(key));
@@ -332,9 +349,9 @@ export class Store {
   listChats(): Chat[] {
     return this.db
       .prepare(
-        `SELECT key, done, coalesce(title, (SELECT substr(body,1,60) FROM messages
-                  WHERE conversation_id=chats.conversation_id AND role='user' ORDER BY id LIMIT 1)) AS title
-         FROM chats ORDER BY id DESC`,
+        `SELECT key, done_at IS NOT NULL AS done, coalesce(title, (SELECT substr(body,1,60) FROM messages
+                  WHERE conversation_id=conversations.id AND role='user' ORDER BY id LIMIT 1)) AS title
+         FROM chats JOIN conversations ON conversations.chat_id = chats.id ORDER BY chats.id DESC`,
       )
       .all()
       .map(({ key, title, done }) => ({
@@ -429,15 +446,24 @@ export class Store {
   }
   createIssue(key: string, source: string, data: Omit<Issue, "id" | "source">): Issue {
     const result = this.db
-      .prepare(`INSERT INTO issues(pr_id,source,data) VALUES(${PR_ID},?,?)`)
-      .run(key, source, JSON.stringify(data));
+      .prepare(
+        `INSERT INTO issues (pr_id, source, ${Object.values(ISSUE_COLUMNS).join(", ")})
+         VALUES (${PR_ID}, ?, ${Object.values(ISSUE_COLUMNS)
+           .map(() => "?")
+           .join(", ")})`,
+      )
+      .run(key, source, ...issueValues(data));
     return { ...data, id: Number(result.lastInsertRowid), source };
   }
   editIssue(key: string, previous: Issue, data: Omit<Issue, "id" | "source">): Issue {
-    const { id, source, ...old } = previous;
+    const { id, source } = previous;
+    const columns = Object.values(ISSUE_COLUMNS);
     const result = this.db
-      .prepare(`UPDATE issues SET data=? WHERE pr_id=${PR_ID} AND id=? AND data=?`)
-      .run(JSON.stringify(data), key, id, JSON.stringify(old));
+      .prepare(
+        `UPDATE issues SET ${columns.map((column) => `${column} = ?`).join(", ")}
+         WHERE pr_id = ${PR_ID} AND id = ? AND ${columns.map((column) => `${column} IS ?`).join(" AND ")}`,
+      )
+      .run(...issueValues(data), key, id, ...issueValues(previous));
     if (!result.changes) throw new Error("Issue changed. Refresh and try again.");
     return { ...data, id, source };
   }
@@ -448,8 +474,12 @@ export class Store {
 
   addIssueResponse(key: string, issueId: number, message: string, headSha: string): number {
     const result = this.db
-      .prepare(`INSERT INTO issue_responses(pr_id,issue_id,message,head_sha) VALUES(${PR_ID},?,?,?)`)
-      .run(key, issueId, message, headSha);
+      .prepare(
+        `INSERT INTO issue_responses (issue_id, message, head_sha)
+         SELECT id, ?, ? FROM issues WHERE id = ? AND pr_id = ${PR_ID}`,
+      )
+      .run(message, headSha, issueId, key);
+    if (!result.changes) throw new Error("Issue not found.");
     return Number(result.lastInsertRowid);
   }
 
@@ -555,7 +585,7 @@ export class Store {
       this.db
         .prepare(
           `UPDATE issue_responses SET status='failed', reply='Tracking stopped.'
-           WHERE pr_id=${PR_ID} AND status='pending'`,
+           WHERE issue_id IN (SELECT id FROM issues WHERE pr_id=${PR_ID}) AND status='pending'`,
         )
         .run(key);
       this.db
@@ -586,7 +616,9 @@ export class Store {
   }
 
   rememberPatchFile(key: string, path: string): void {
-    this.db.prepare(`INSERT OR IGNORE INTO patch_files(pr_id,path) VALUES(${PR_ID},?)`).run(key, path);
+    this.db
+      .prepare(`INSERT INTO patch_files(pr_id,path) VALUES(${PR_ID},?) ON CONFLICT DO NOTHING`)
+      .run(key, path);
   }
 
   forgetPatchFile(key: string, path: string): void {
@@ -616,7 +648,7 @@ export class Store {
     return this.db
       .prepare(
         `SELECT id, key, reviewer, native_thread_id
-         FROM messages JOIN conversation_keys USING (conversation_id)
+         FROM message_entries JOIN conversation_keys USING (conversation_id)
          WHERE unseen_permission_timeout = 1 ORDER BY id`,
       )
       .all()
@@ -707,25 +739,13 @@ export class Store {
       )
       .get() as Row;
     this.transaction(() => {
-      this.db
+      const inserted = this.db
         .prepare(
-          `INSERT INTO prs
-             (conversation_id, key, repo, number, title, url, author, state, section, position, added_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'untriaged', ?, ?, ?)`,
+          `INSERT INTO prs (repo, number, title, url, author, state, section, position, added_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'untriaged', ?, ?, ?)`,
         )
-        .run(
-          this.addConversation(),
-          key,
-          pr.repo,
-          pr.number,
-          pr.title,
-          pr.url,
-          pr.author,
-          pr.state,
-          Number(row.next),
-          now,
-          now,
-        );
+        .run(pr.repo, pr.number, pr.title, pr.url, pr.author, pr.state, Number(row.next), now, now);
+      this.db.prepare("INSERT INTO conversations (pr_id) VALUES (?)").run(inserted.lastInsertRowid);
     });
     return this.getPr(key) as TrackedPr;
   }
@@ -821,37 +841,45 @@ export class Store {
     this.transaction(() => {
       const conversationId = this.conversationId(key);
       if (conversationId === undefined) return;
-      const prId = this.db.prepare("SELECT id FROM prs WHERE key=?").get(key)?.id ?? null;
-      // The PR row points back at its messages, and rows that reference others go first.
+      const { pr_id: prId, chat_id: chatId } = this.db
+        .prepare("SELECT pr_id, chat_id FROM conversations WHERE id = ?")
+        .get(conversationId) as Row;
+      // These rows point back at rows deleted below.
       this.db
         .prepare(
           "UPDATE prs SET review_update_message_id=NULL, reviewer_selection_retry_message_id=NULL WHERE id=?",
         )
         .run(prId);
+      this.db.prepare("UPDATE conversations SET agent_codex_thread_id=NULL WHERE id=?").run(conversationId);
       // Newest first, so subagent threads go before the thread that started them.
       this.db
         .prepare(
           `INSERT OR IGNORE INTO codex_delete_pending (thread_id)
-           SELECT thread_id FROM codex_threads WHERE conversation_id = ? ORDER BY id DESC`,
+           SELECT thread_id FROM codex_threads WHERE conversation_id = ? AND in_codex = 1
+           ORDER BY id DESC`,
         )
         .run(conversationId);
-      for (const table of ["pending_chat_reviews", "issue_responses", "patch_files", "pr_tags"]) {
+      this.db
+        .prepare("DELETE FROM issue_responses WHERE issue_id IN (SELECT id FROM issues WHERE pr_id = ?)")
+        .run(prId);
+      for (const table of ["pending_chat_reviews", "patch_files", "pr_tags"]) {
         this.db.prepare(`DELETE FROM ${table} WHERE pr_id = ?`).run(prId);
       }
-      // Messages refer to issues.
+      // Rows that refer to others go first.
       this.db.prepare("DELETE FROM messages WHERE conversation_id = ?").run(conversationId);
       this.db.prepare("DELETE FROM issues WHERE pr_id = ?").run(prId);
       for (const table of [
+        "reviewers",
         "proposals",
         "codex_threads",
         "codex_archive_pending",
         "conversation_tips",
-        "prs",
-        "chats",
       ]) {
         this.db.prepare(`DELETE FROM ${table} WHERE conversation_id = ?`).run(conversationId);
       }
       this.db.prepare("DELETE FROM conversations WHERE id = ?").run(conversationId);
+      this.db.prepare("DELETE FROM prs WHERE id = ?").run(prId);
+      this.db.prepare("DELETE FROM chats WHERE id = ?").run(chatId);
     });
     this.pendingToolCalls.delete(key);
   }
@@ -876,26 +904,38 @@ export class Store {
   getAgentThreadId(key: string): string {
     const row: Row | undefined = this.db
       .prepare(
-        "SELECT agent_thread_id FROM prs WHERE key = ? UNION ALL SELECT agent_thread_id FROM chats WHERE key=?",
+        `SELECT thread_id FROM conversations
+         JOIN codex_threads ON codex_threads.id = conversations.agent_codex_thread_id
+         WHERE conversations.id = ${CONVERSATION_ID}`,
       )
-      .get(key, key) as Row | undefined;
-    return row ? String(row.agent_thread_id) : "";
+      .get(key) as Row | undefined;
+    return row ? String(row.thread_id) : "";
   }
 
   /**
    * Records the Codex thread id for a conversation.
    *
    * @param key PR key.
-   * @param threadId Thread id returned by the agent.
+   * @param threadId Thread id returned by the agent, or empty to start a new thread next time.
    */
   setAgentThreadId(key: string, threadId: string): void {
-    this.db
-      .prepare(
-        key.startsWith("chat:")
-          ? "UPDATE chats SET agent_thread_id=? WHERE key=?"
-          : "UPDATE prs SET agent_thread_id = ? WHERE key = ?",
-      )
-      .run(threadId, key);
+    this.transaction(() => {
+      if (threadId) {
+        this.db
+          .prepare(
+            `INSERT INTO codex_threads (conversation_id, thread_id)
+             SELECT conversation_id, ? FROM conversation_keys WHERE key = ? ON CONFLICT DO NOTHING`,
+          )
+          .run(threadId, key);
+      }
+      this.db
+        .prepare(
+          `UPDATE conversations SET agent_codex_thread_id =
+             (SELECT id FROM codex_threads WHERE conversation_id = conversations.id AND thread_id = ?)
+           WHERE id = ${CONVERSATION_ID}`,
+        )
+        .run(threadId, key);
+    });
   }
 
   pausedTurns(): string[] {
@@ -989,33 +1029,85 @@ export class Store {
       reviewStatus?: "running" | "completed" | "failed" | "interrupted" | "stopped" | "idle" | "connected";
     } = {},
   ): ConversationMessage {
-    const row = this.db
-      .prepare(
-        `INSERT INTO messages (conversation_id, role, body, created_at, reviewer, launch, template,
-           reviewer_request, reviewer_request_message_id, reviewer_diff, native_thread_id, review_head,
-           review_status, unseen_permission_timeout, issue_id, issue_event)
-         VALUES (${CONVERSATION_ID}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         RETURNING ${MESSAGE_COLUMNS}`,
-      )
-      .get(
-        prKey,
-        role,
-        body,
-        this.timestamp(),
-        reviewer ?? null,
-        launch ?? null,
-        template ?? null,
-        reviewerRequest ?? null,
-        reviewerRequestId ?? null,
-        reviewerDiff ?? null,
-        nativeThreadId ?? null,
-        reviewHead || null,
-        reviewStatus ?? null,
-        Number(unseenPermissionTimeout),
-        issueId ?? null,
-        issueEvent ?? null,
-      ) as Row;
-    return rowToMessage(row, prKey);
+    return this.transaction(() => {
+      const conversationId = this.requireConversation(prKey);
+      const [reviewerId, launchedId] = this.reviewerIds(conversationId, nativeThreadId, reviewer, launch);
+      const { lastInsertRowid } = this.db
+        .prepare(
+          `INSERT INTO messages (conversation_id, role, body, created_at, reviewer_id, launched_reviewer_id,
+             template, reviewer_request, reviewer_request_message_id, reviewer_diff, review_head,
+             review_status, unseen_permission_timeout, issue_id, issue_event)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          conversationId,
+          role,
+          // A native launch card is worded from the reviewer's current name.
+          nativeThreadId && launch ? "" : body,
+          this.timestamp(),
+          reviewerId,
+          launchedId,
+          template ?? null,
+          reviewerRequest ?? null,
+          reviewerRequestId ?? null,
+          reviewerDiff ?? null,
+          reviewHead || null,
+          reviewStatus ?? null,
+          Number(unseenPermissionTimeout),
+          issueId ?? null,
+          issueEvent ?? null,
+        );
+      const row = this.db
+        .prepare(`SELECT ${MESSAGE_COLUMNS} FROM message_entries WHERE id = ?`)
+        .get(lastInsertRowid) as Row;
+      return rowToMessage(row, prKey);
+    });
+  }
+
+  private requireConversation(key: string): number {
+    const id = this.conversationId(key);
+    if (id === undefined) throw new Error(`${key} has no conversation.`);
+    return id;
+  }
+
+  /** Ids of the reviewers a message is from and launches, adding any not seen before. */
+  private reviewerIds(
+    conversationId: number,
+    nativeThreadId: string | undefined,
+    ...names: Array<string | undefined>
+  ): Array<number | null> {
+    let threadRow: number | null = null;
+    if (nativeThreadId) {
+      if (!names.some(Boolean)) throw new Error("A native thread message needs a reviewer.");
+      this.db
+        .prepare(
+          "INSERT INTO codex_threads (conversation_id, thread_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+        )
+        .run(conversationId, nativeThreadId);
+      threadRow = Number(
+        this.db
+          .prepare("SELECT id FROM codex_threads WHERE conversation_id = ? AND thread_id = ?")
+          .get(conversationId, nativeThreadId)?.id,
+      );
+    }
+    return names.map((name) => {
+      if (!name) return null;
+      // A native thread has one reviewer, whose name only renameNativeReviewer changes.
+      this.db
+        .prepare(
+          "INSERT INTO reviewers (conversation_id, codex_thread_id, name) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+        )
+        .run(conversationId, threadRow, name);
+      const row =
+        threadRow === null
+          ? this.db
+              .prepare(
+                "SELECT id FROM reviewers WHERE conversation_id = ? AND name = ? AND codex_thread_id IS NULL",
+              )
+              .get(conversationId, name)
+          : this.db.prepare("SELECT id FROM reviewers WHERE codex_thread_id = ?").get(threadRow);
+      return Number(row?.id);
+    });
   }
 
   /** Records a tool start or fills in the existing entry when the call finishes. */
@@ -1033,27 +1125,28 @@ export class Store {
       this.pendingToolCalls.get(prKey)?.delete(call.id);
       return;
     }
-    const { changes } = this.db
-      .prepare(
-        `
-        INSERT INTO messages
-          (conversation_id, role, body, created_at, reviewer, native_thread_id, tool_call_id, tool_input, tool_output)
-        VALUES (${CONVERSATION_ID}, 'tool', ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(conversation_id, tool_call_id) WHERE tool_call_id IS NOT NULL
-        DO UPDATE SET tool_input = excluded.tool_input, tool_output = excluded.tool_output
-        WHERE messages.tool_output IS NULL OR excluded.tool_output IS NOT NULL
-      `,
-      )
-      .run(
-        prKey,
-        description,
-        this.timestamp(),
-        reviewer ?? null,
-        nativeThreadId ?? null,
-        call.id,
-        limitToolPayload(call.input),
-        call.output === undefined ? null : limitToolPayload(call.output),
-      );
+    const { changes } = this.transaction(() => {
+      const conversationId = this.requireConversation(prKey);
+      const [reviewerId] = this.reviewerIds(conversationId, nativeThreadId, reviewer);
+      return this.db
+        .prepare(
+          `INSERT INTO messages
+             (conversation_id, role, body, created_at, reviewer_id, tool_call_id, tool_input, tool_output)
+           VALUES (?, 'tool', ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(conversation_id, tool_call_id) WHERE tool_call_id IS NOT NULL
+           DO UPDATE SET tool_input = excluded.tool_input, tool_output = excluded.tool_output
+           WHERE messages.tool_output IS NULL OR excluded.tool_output IS NOT NULL`,
+        )
+        .run(
+          conversationId,
+          description,
+          this.timestamp(),
+          reviewerId,
+          call.id,
+          limitToolPayload(call.input),
+          call.output === undefined ? null : limitToolPayload(call.output),
+        );
+    });
     if (call.output !== undefined) {
       this.pendingToolCalls.get(prKey)?.delete(call.id);
     } else if (changes) {
@@ -1071,11 +1164,12 @@ export class Store {
    */
   listMessages(prKey: string, mainHistory = false): ConversationMessage[] {
     // Active, queued and unsent user batches must never be replayed as backscroll.
-    const historyFilter = mainHistory ? " AND coalesce(reviewer,'')='' AND chat_pending=0" : "";
+    const historyFilter = mainHistory ? " AND reviewer_id IS NULL AND chat_pending=0" : "";
     const pending = this.pendingToolCalls.get(prKey);
     return this.db
       .prepare(
-        `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ${CONVERSATION_ID}${historyFilter} ORDER BY id`,
+        `SELECT ${MESSAGE_COLUMNS} FROM message_entries
+         WHERE conversation_id = ${CONVERSATION_ID}${historyFilter} ORDER BY id`,
       )
       .all(prKey)
       .map((row) => rowToMessage(row, prKey, pending));
@@ -1102,13 +1196,10 @@ export class Store {
   renameNativeReviewer(prKey: string, nativeThreadId: string, label: string): void {
     this.db
       .prepare(
-        `UPDATE messages
-         SET body = CASE WHEN launch IS NOT NULL THEN ? ELSE body END,
-             launch = CASE WHEN launch IS NOT NULL THEN ? ELSE NULL END,
-             reviewer = CASE WHEN reviewer IS NOT NULL THEN ? ELSE NULL END
-         WHERE conversation_id = ${CONVERSATION_ID} AND native_thread_id = ?`,
+        `UPDATE reviewers SET name = ? WHERE codex_thread_id =
+           (SELECT id FROM codex_threads WHERE conversation_id = ${CONVERSATION_ID} AND thread_id = ?)`,
       )
-      .run("Launching " + label + "...", label, label, prKey, nativeThreadId);
+      .run(label, prKey, nativeThreadId);
   }
 
   /** Advances a reviewer request only if it is still in the expected state. */

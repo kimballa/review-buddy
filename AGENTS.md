@@ -118,4 +118,5 @@ rsvg-convert -w 1024 -h 1024 assets/icon.svg -o assets/icon.png   # brew install
   still show its final state without them.
 - Keep changes targeted. Append SQLite schema changes as forward-only Umzug migrations in
   `src/main/migrations/` and register them in order in `index.ts`. Keep compatibility logic out of store queries.
+  Before changing the schema or SQL, read `.claude/skills/database-rules/SKILL.md`.
 - In the README and other docs, summarize features; do not write laundry lists of every behavior or detail.

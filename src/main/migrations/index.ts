@@ -32,7 +32,7 @@ import { tracking } from "./tracking";
 import { turnPause } from "./turnPause";
 
 // Explicit imports keep migrations in the Electron main bundle.
-const migrations = [
+export const migrations = [
   initial,
   messageReview,
   reviewerRequests,

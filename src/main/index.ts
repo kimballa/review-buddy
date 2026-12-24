@@ -157,8 +157,6 @@ function logToolPaths(config: AppConfig): void {
 async function createService(paths: AppPaths): Promise<ReviewService | undefined> {
   let store: Store;
   try {
-    // Remove before merging: migration 030 is unfinished and forward-only, so keep it off real data.
-    if (!DEMO) throw new Error("This work-in-progress build only runs with --demo.");
     store = await Store.open(paths.databaseFile);
   } catch (error: unknown) {
     log.error("app", "Could not open the state database", error);

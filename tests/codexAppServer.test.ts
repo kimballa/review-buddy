@@ -278,6 +278,7 @@ it("updates tool rows after their turn and reconciles disconnected calls when Co
   const path = join(cwd, "state.sqlite");
   let store = await Store.open(path);
   const prKey = "o/r#7";
+  store.insertPr({ repo: "o/r", number: 7, title: "PR", url: "", author: "a", state: "open" });
   const messages = () => store.listMessages(prKey);
   const conversation: AgentConversation = {
     prKey,
