@@ -2225,6 +2225,11 @@ body.resizing {
   gap: 6px 12px;
 }
 
+.config-retention .btn {
+  /* Centers the 30px button on the 36px input beside it. */
+  margin-block-end: 3px;
+}
+
 .config-retention small {
   grid-column: 1 / -1;
 }
