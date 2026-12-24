@@ -167,7 +167,10 @@ export function createMcpServer(databaseFile: string): McpServer {
         (db, key) =>
           db
             .prepare(
-              "SELECT body,created_at FROM messages WHERE pr_key=? AND role='agent' AND coalesce(reviewer,'')='' AND reviewer_request IS NULL ORDER BY id DESC LIMIT 1",
+              `SELECT body,created_at FROM messages
+               WHERE conversation_id=(SELECT conversation_id FROM prs WHERE key=?) AND role='agent'
+                 AND coalesce(reviewer,'')='' AND reviewer_request IS NULL
+               ORDER BY id DESC LIMIT 1`,
             )
             .get(key) ?? null,
       ),
@@ -195,7 +198,8 @@ function subagents(db: DatabaseSync, key: string, includeReports: boolean): obje
      SELECT reviewer,native_thread_id,
        MAX(CASE WHEN role='agent' THEN id END) AS report,
        MAX(CASE WHEN review_status IS NOT NULL OR role='agent' THEN id END) AS run
-     FROM messages WHERE pr_key=? AND reviewer <> '' GROUP BY reviewer,native_thread_id
+     FROM messages WHERE conversation_id=(SELECT conversation_id FROM prs WHERE key=?) AND reviewer <> ''
+     GROUP BY reviewer,native_thread_id
    )
    SELECT a.reviewer, a.native_thread_id, a.run,
      COALESCE(r.review_status,CASE WHEN a.report IS NOT NULL THEN 'completed' ELSE 'unknown' END) AS run_status,
@@ -209,8 +213,10 @@ function subagents(db: DatabaseSync, key: string, includeReports: boolean): obje
     .prepare(
       `
    SELECT c.body,c.reviewer_request,COALESCE(MAX(u.id),c.id) AS requested
-   FROM messages c LEFT JOIN messages u ON u.pr_key=c.pr_key AND u.reviewer_request_id=c.id AND u.role='user'
-   WHERE c.pr_key=? AND c.reviewer_request IN ('pending','queued') GROUP BY c.id ORDER BY requested
+   FROM messages c LEFT JOIN messages u
+     ON u.conversation_id=c.conversation_id AND u.reviewer_request_message_id=c.id AND u.role='user'
+   WHERE c.conversation_id=(SELECT conversation_id FROM prs WHERE key=?)
+     AND c.reviewer_request IN ('pending','queued') GROUP BY c.id ORDER BY requested
  `,
     )
     .all(key);

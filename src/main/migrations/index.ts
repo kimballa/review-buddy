@@ -11,6 +11,7 @@ import { conversations } from "./conversations";
 import { doneAt } from "./doneAt";
 import { firstLookPending } from "./firstLookPending";
 import { initial } from "./initial";
+import { integerKeys } from "./integerKeys";
 import { issueEvents } from "./issueEvents";
 import { issueResponses } from "./issueResponses";
 import { issues } from "./issues";
@@ -61,6 +62,7 @@ const migrations = [
   issueEvents,
   doneAt,
   chatRetention,
+  integerKeys,
 ];
 
 function appliedMigrationNames(db: DatabaseSync): string[] {
@@ -94,9 +96,14 @@ export async function migrate(db: DatabaseSync): Promise<void> {
       },
     },
   });
+  // Rebuilding a table needs foreign keys off, which SQLite ignores inside a transaction. They are
+  // checked below, before anything commits.
+  db.exec("PRAGMA foreign_keys = OFF");
   db.exec("BEGIN IMMEDIATE");
   try {
-    db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)");
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS schema_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)",
+    );
     const names = appliedMigrationNames(db);
     const previousTimeoutName = "023-permission-timeouts";
     // Builds before the base merge applied the timeout schema before the patch-files migration existed.
@@ -109,10 +116,15 @@ export async function migrate(db: DatabaseSync): Promise<void> {
       await runner.up({ to: patchFiles.name });
       db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(permissionTimeouts.name);
     }
-    await runner.up();
+    const applied = await runner.up();
+    if (applied.length && db.prepare("PRAGMA foreign_key_check").get()) {
+      throw new Error("A database migration left a broken foreign key.");
+    }
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
   }
 }
