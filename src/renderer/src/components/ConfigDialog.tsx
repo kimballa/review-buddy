@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FormEvent, ReactElement, ReactNode } from "react";
+import type { KeyboardEvent, ReactElement, ReactNode } from "react";
 import { MAX_POLL_SECONDS, MIN_POLL_SECONDS, SANDBOX_LABELS } from "../../../shared/settings";
 import { REPO_PATTERN } from "../../../shared/prInput";
 import type {
@@ -43,24 +43,64 @@ function Section({
   );
 }
 
+type FieldId = keyof SettingsFields | "githubToken" | `repo:${string}`;
+
+/** The part of the pending edits that one field owns, if it has any. */
+function pendingEdit(changes: SettingsChanges, field: FieldId): SettingsChanges | undefined {
+  if (field.startsWith("repo:")) {
+    const repo = field.slice("repo:".length);
+    const value = changes.repositories?.[repo];
+    return value === undefined ? undefined : { repositories: { [repo]: value } };
+  }
+  const key = field as keyof SettingsChanges;
+  return changes[key] === undefined ? undefined : { [key]: changes[key] };
+}
+
+/** Drops an edit, unless the field has changed again since it was taken. */
+function withoutEdit(changes: SettingsChanges, field: FieldId, edit: SettingsChanges): SettingsChanges {
+  const next = { ...changes };
+  if (field.startsWith("repo:")) {
+    const repo = field.slice("repo:".length);
+    if (next.repositories?.[repo] !== edit.repositories?.[repo]) return changes;
+    const others = { ...next.repositories };
+    delete others[repo];
+    if (Object.keys(others).length) next.repositories = others;
+    else delete next.repositories;
+  } else {
+    const key = field as keyof SettingsChanges;
+    if (next[key] !== edit[key]) return changes;
+    delete next[key];
+  }
+  return next;
+}
+
+/** A rejected path or name stays on screen to be corrected. Anything else returns to the saved value. */
+function keepsRejectedText(field: FieldId, edit: SettingsChanges): boolean {
+  if (field === "defaultRepo" || field === "patchTempDirectory") return true;
+  return field.startsWith("repo:") && !!edit.repositories?.[field.slice("repo:".length)];
+}
+
 function RetentionField({
   value,
-  saved,
   onChange,
+  onBlur,
+  flush,
 }: {
   value: number | null;
-  saved: number | null;
   onChange: (value: number | null) => void;
+  onBlur: (input: HTMLInputElement) => void;
+  flush: () => Promise<boolean>;
 }): ReactElement {
   const [checking, setChecking] = useState(false);
   const [status, setStatus] = useState("");
-  const unsaved = value !== saved;
   const dismiss = useCallback(() => setStatus(""), []);
 
   async function check(): Promise<void> {
     setChecking(true);
     setStatus("");
     try {
+      // The field that just lost focus may still be saving.
+      await flush();
       const result = await window.reviewBuddy.deleteOldPrs();
       if (!result.ok) setStatus(result.error);
       else if (!result.deleted) setStatus("Nothing to delete.");
@@ -86,12 +126,13 @@ function RetentionField({
           onChange={(event) => {
             onChange(event.target.value === "" ? null : event.target.valueAsNumber);
           }}
+          onBlur={(event) => onBlur(event.target)}
         />
       </label>
       <button
         type="button"
         className="btn"
-        disabled={checking || unsaved || !saved}
+        disabled={checking || !(Number.isSafeInteger(value) && Number(value) > 0)}
         onClick={() => void check()}
       >
         Check now
@@ -100,7 +141,6 @@ function RetentionField({
         Permanently deletes the conversation and issues of Done and untracked PRs.
         <br />0 or empty for unlimited.
       </small>
-      {unsaved && <small>Save to use the new value.</small>}
       {status && <Toast message={status} onDone={dismiss} />}
     </div>
   );
@@ -111,11 +151,16 @@ function ConfigFields({
   autoApprove,
   changes,
   setChanges,
+  commit,
+  flush,
 }: {
   settings: SettingsView;
   autoApprove: boolean;
   changes: SettingsChanges;
   setChanges: (changes: SettingsChanges) => void;
+  /** Saves a field's pending edit. Pass the input so unreadable numbers are rejected. */
+  commit: (field: FieldId, input?: HTMLInputElement) => void;
+  flush: () => Promise<boolean>;
 }): ReactElement {
   const repoInputRef = useRef<HTMLInputElement>(null);
   const [newRepo, setNewRepo] = useState("");
@@ -130,6 +175,12 @@ function ConfigFields({
     if (value === settings[key] && (key !== "autoApprove" || value === autoApprove)) delete next[key];
     else next[key] = value;
     setChanges(next);
+  }
+
+  /** For controls whose every change is a finished choice. */
+  function choose<Key extends keyof SettingsFields>(key: Key, value: SettingsFields[Key]): void {
+    change(key, value);
+    commit(key);
   }
 
   function textInput(
@@ -151,6 +202,7 @@ function ConfigFields({
         <input
           value={current[key]}
           onChange={(event) => change(key, event.target.value)}
+          onBlur={() => commit(key)}
           placeholder={placeholder}
           list={list}
         />
@@ -179,6 +231,7 @@ function ConfigFields({
       return;
     }
     changeRepo(repoInput, { personalCodePaths: [], workingDirectory: "" });
+    commit(`repo:${repoInput}`);
     setNewRepo("");
     setRepoError("");
   }
@@ -195,7 +248,7 @@ function ConfigFields({
           Cursor
           <select
             value={current.cursor}
-            onChange={(event) => change("cursor", event.target.value as SettingsFields["cursor"])}
+            onChange={(event) => choose("cursor", event.target.value as SettingsFields["cursor"])}
           >
             <option value="bar">Bar</option>
             <option value="block">Block</option>
@@ -206,7 +259,7 @@ function ConfigFields({
           Theme
           <select
             value={current.theme}
-            onChange={(event) => change("theme", event.target.value as SettingsFields["theme"])}
+            onChange={(event) => choose("theme", event.target.value as SettingsFields["theme"])}
           >
             <option value="system">Follow system</option>
             <option value="light">Light</option>
@@ -218,7 +271,7 @@ function ConfigFields({
           <select
             value={String(current.prefersReducedMotion)}
             onChange={(event) =>
-              change(
+              choose(
                 "prefersReducedMotion",
                 event.target.value === "null" ? null : event.target.value === "true",
               )
@@ -231,8 +284,9 @@ function ConfigFields({
         </label>
         <RetentionField
           value={current.deleteAfterDays}
-          saved={settings.deleteAfterDays}
           onChange={(value) => change("deleteAfterDays", value)}
+          onBlur={(input) => commit("deleteAfterDays", input)}
+          flush={flush}
         />
       </Section>
       <Section name="GitHub">
@@ -246,6 +300,7 @@ function ConfigFields({
             step={1}
             value={Number.isNaN(current.pollIntervalSeconds) ? "" : current.pollIntervalSeconds}
             onChange={(event) => change("pollIntervalSeconds", event.target.valueAsNumber)}
+            onBlur={(event) => commit("pollIntervalSeconds", event.target)}
           />
         </label>
         {textInput("reviewerLogin", "Reviewer login", "Use signed-in GitHub account", { wide: true })}
@@ -256,13 +311,7 @@ function ConfigFields({
               type="password"
               autoComplete="off"
               aria-describedby="config-token-help"
-              placeholder={
-                changes.githubToken === ""
-                  ? "Token will be removed"
-                  : settings.hasGithubToken
-                    ? "Token saved"
-                    : "Optional"
-              }
+              placeholder={settings.hasGithubToken ? "Token saved" : "Optional"}
               value={changes.githubToken ?? ""}
               onChange={(event) => {
                 const next = { ...changes };
@@ -270,6 +319,7 @@ function ConfigFields({
                 else delete next.githubToken;
                 setChanges(next);
               }}
+              onBlur={() => commit("githubToken")}
             />
           </label>
           {settings.hasGithubToken && (
@@ -277,13 +327,11 @@ function ConfigFields({
               type="button"
               className="btn"
               onClick={() => {
-                const next = { ...changes };
-                if (changes.githubToken === "") delete next.githubToken;
-                else next.githubToken = "";
-                setChanges(next);
+                setChanges({ ...changes, githubToken: "" });
+                commit("githubToken");
               }}
             >
-              {changes.githubToken === "" ? "Keep saved token" : "Remove token"}
+              Remove token
             </button>
           )}
           <small id="config-token-help">Used by the agent after restart.</small>
@@ -294,13 +342,13 @@ function ConfigFields({
           <input
             type="checkbox"
             checked={current.autoApprove}
-            onChange={(event) => change("autoApprove", event.target.checked)}
+            onChange={(event) => choose("autoApprove", event.target.checked)}
           />
           Auto mode
         </label>
         {!autoApprove && settings.autoApprove && changes.autoApprove === undefined && (
           <div className="config-wide">
-            <button type="button" className="btn" onClick={() => change("autoApprove", false)}>
+            <button type="button" className="btn" onClick={() => choose("autoApprove", false)}>
               Keep Auto off after restart
             </button>
           </div>
@@ -314,6 +362,7 @@ function ConfigFields({
               step={1}
               value={Number.isNaN(current[key]) ? "" : current[key]}
               onChange={(event) => change(key, event.target.valueAsNumber)}
+              onBlur={(event) => commit(key, event.target)}
             />
           </label>
         ))}
@@ -341,6 +390,7 @@ function ConfigFields({
               step={1}
               value={Number.isNaN(current[key]) ? "" : current[key]}
               onChange={(event) => change(key, event.target.valueAsNumber)}
+              onBlur={(event) => commit(key, event.target)}
             />
           </label>
         ))}
@@ -356,6 +406,7 @@ function ConfigFields({
             onChange={(event) =>
               change("maxToolCalls", event.target.value === "" ? null : event.target.valueAsNumber)
             }
+            onBlur={(event) => commit("maxToolCalls", event.target)}
           />
         </label>
         <label>
@@ -364,7 +415,7 @@ function ConfigFields({
             className="sandbox-select"
             value={current.sandboxMode}
             aria-describedby="config-sandbox-help"
-            onChange={(event) => change("sandboxMode", event.target.value as AgentSandboxMode)}
+            onChange={(event) => choose("sandboxMode", event.target.value as AgentSandboxMode)}
           >
             {Object.entries(SANDBOX_LABELS).map(([mode, label]) => (
               <option key={mode} value={mode}>
@@ -378,7 +429,7 @@ function ConfigFields({
             <input
               type="checkbox"
               checked={current.networkAccess}
-              onChange={(event) => change("networkAccess", event.target.checked)}
+              onChange={(event) => choose("networkAccess", event.target.checked)}
             />
             Allow shell network access
           </label>
@@ -409,6 +460,7 @@ function ConfigFields({
                       onChange={(event) =>
                         changeRepo(repo, { ...repoSettings, workingDirectory: event.target.value })
                       }
+                      onBlur={() => commit(`repo:${repo}`)}
                     />
                   </label>
                   <label>
@@ -423,6 +475,7 @@ function ConfigFields({
                           personalCodePaths: event.target.value.split("\n"),
                         })
                       }
+                      onBlur={() => commit(`repo:${repo}`)}
                     />
                   </label>
                   <button
@@ -431,6 +484,7 @@ function ConfigFields({
                     onClick={() => {
                       repoInputRef.current?.focus();
                       changeRepo(repo, null);
+                      commit(`repo:${repo}`);
                     }}
                   >
                     <TrashIcon />
@@ -485,43 +539,96 @@ export function ConfigDialog({
 }): ReactElement {
   const dialog = useRef<HTMLDialogElement>(null);
   const [result, setResult] = useState<SettingsResult>();
-  const [changes, setChanges] = useState<SettingsChanges>({});
-  const [busy, setBusy] = useState(false);
+  const [changes, setChangesState] = useState<SettingsChanges>({});
   const [error, setError] = useState("");
-  const dirty = Object.keys(changes).length > 0;
+  // Events can save an edit before React has rendered it, so these are read through refs.
+  const latest = useRef<SettingsResult>(undefined);
+  const pending = useRef<SettingsChanges>({});
+  const queue = useRef(Promise.resolve(true));
+  const saving = useRef(0);
+
+  function setChanges(next: SettingsChanges): void {
+    pending.current = next;
+    setChangesState(next);
+  }
+
+  /** Each save needs the revision from a fresh read. */
+  const load = useCallback(
+    (): Promise<void> =>
+      window.reviewBuddy
+        .getSettings()
+        .catch((): SettingsResult => ({ ok: false, error: "Could not load settings." }))
+        .then((next) => {
+          latest.current = next;
+          setResult(next);
+        }),
+    [],
+  );
 
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
-    let active = true;
-    void window.reviewBuddy.getSettings().then(
-      (result) => {
-        if (active) setResult(result);
-      },
-      () => {
-        if (active) setResult({ ok: false, error: "Could not load settings." });
-      },
-    );
-    return () => {
-      active = false;
-      element?.close();
-    };
-  }, []);
+    void load();
+    return () => element?.close();
+  }, [load]);
 
-  async function submit(event: FormEvent): Promise<void> {
-    event.preventDefault();
-    if (busy || !dirty || !result?.ok) return;
-    setBusy(true);
-    setError("");
+  async function save(field: FieldId, edit: SettingsChanges): Promise<boolean> {
+    // An earlier save of the same edit, from Enter and then blur, has already handled it.
+    if (withoutEdit(pending.current, field, edit) === pending.current) return true;
+    const current = latest.current;
+    if (!current?.ok) return false;
+    let problem = "";
     try {
-      const saved = await window.reviewBuddy.saveSettings(result.revision, changes);
-      if (saved.ok) onSaved(changes);
-      else setError(saved.error);
+      const saved = await window.reviewBuddy.saveSettings(current.revision, edit);
+      if (!saved.ok) problem = saved.error;
     } catch {
-      setError("Could not save settings.");
-    } finally {
-      setBusy(false);
+      problem = "Could not save settings.";
     }
+    await load();
+    if (!problem || !keepsRejectedText(field, edit)) {
+      setChanges(withoutEdit(pending.current, field, edit));
+    }
+    setError(problem);
+    if (!problem) onSaved(edit);
+    return !problem;
+  }
+
+  function commit(field: FieldId, input?: HTMLInputElement): void {
+    const edit = pendingEdit(pending.current, field);
+    // A number input reports unreadable text as empty, which some settings read as "unlimited".
+    if (input?.validity.badInput) {
+      if (edit) setChanges(withoutEdit(pending.current, field, edit));
+      const current = latest.current;
+      input.value = "";
+      input.value = String((current?.ok && current.settings[field as keyof SettingsFields]) ?? "");
+      setError("Enter a number.");
+      return;
+    }
+    if (!edit) return;
+    saving.current += 1;
+    queue.current = queue.current
+      .then(() => save(field, edit))
+      .finally(() => {
+        saving.current -= 1;
+      });
+  }
+
+  async function close(): Promise<void> {
+    // Escape leaves the focused field without blurring it.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    const wasSaving = saving.current > 0;
+    const saved = await queue.current;
+    // Stay open to show why the last edit was rejected.
+    if (wasSaving && !saved) return;
+    onClose();
+  }
+
+  function commitOnEnter(event: KeyboardEvent): void {
+    const { target } = event;
+    if (event.key !== "Enter" || event.defaultPrevented || !(target instanceof HTMLInputElement)) return;
+    event.preventDefault();
+    target.blur();
+    target.focus();
   }
 
   return (
@@ -531,10 +638,10 @@ export function ConfigDialog({
       aria-labelledby="config-title"
       onCancel={(event) => {
         event.preventDefault();
-        if (!busy) onClose();
+        void close();
       }}
     >
-      <form onSubmit={(event) => void submit(event)} noValidate>
+      <form onSubmit={(event) => event.preventDefault()} onKeyDown={commitOnEnter} noValidate>
         <h2 id="config-title">Edit config</h2>
         <div className="config-sections">
           {result?.ok && (
@@ -543,6 +650,8 @@ export function ConfigDialog({
               autoApprove={autoApprove}
               changes={changes}
               setChanges={setChanges}
+              commit={commit}
+              flush={() => queue.current}
             />
           )}
           {!result && <p>Loading settings…</p>}
@@ -570,11 +679,8 @@ export function ConfigDialog({
             <EditFileIcon />
             Edit file
           </button>
-          <button type="button" className="btn" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button type="submit" className="btn primary" disabled={busy || !dirty}>
-            {busy ? "Saving…" : "Save"}
+          <button type="button" className="btn primary" onClick={() => void close()}>
+            Close
           </button>
         </div>
       </form>

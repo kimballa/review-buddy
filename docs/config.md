@@ -3,7 +3,7 @@
 Preferences live in `$XDG_CONFIG_HOME/ReviewBuddy/config.toml` (default
 `~/.config/ReviewBuddy/config.toml`), created with comments on first launch.
 Use **Settings → Edit config** to change preferences in the app, or edit the file directly and
-restart ReviewBuddy. Saving preferences in the app regenerates the TOML comments.
+restart ReviewBuddy. The app saves each field as you leave it, and saving regenerates the TOML comments.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -16,6 +16,7 @@ restart ReviewBuddy. Saving preferences in the app regenerates the TOML comments
 | `poll_interval_seconds` | `90` | Seconds between polls of each PR in an active section (15 to 86,400 seconds, up to 24 hours) |
 | `reviewer_login` | `""` | Login whose review threads are counted; empty uses the `gh` account |
 | `prefers_reduced_motion` | unset | `true` turns animations off; `false` keeps them even if your OS asks to reduce motion; unset follows the OS |
+| `delete_after_days` | `30` | Days before a Done or untracked PR's local data is permanently deleted. `0` keeps it |
 | `[window] list_width` | `288` | Queue column width in pixels (minimum 220; drawn at most 40% of the window) |
 | `[window] width`, `height` | unset | Normal window size in pixels (minimum 900 x 600), saved when you resize |
 | `[window] x`, `y` | unset | Normal window screen position in pixels, saved when you move the window |
@@ -40,7 +41,7 @@ Set the `[tools]` paths only if ReviewBuddy cannot find `gh` or `codex`, or you 
 Use an absolute path or a path starting with `~/`. Run `which gh` or `which codex` in a terminal to
 find the path. An invalid path shows up in the GitHub banner (for `gh_path`) or as a failed agent
 turn (for `codex_path`). Restart ReviewBuddy after changing tool paths, the agent kind, or the GitHub
-token. Model, reasoning, sandbox, and network changes saved in **Edit config** apply on the next
+token. Model, reasoning, sandbox, and network changes made in **Edit config** apply on the next
 agent turn.
 
 ## Repository settings

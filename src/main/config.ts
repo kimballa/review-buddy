@@ -437,7 +437,7 @@ export function checkoutPath(checkout: string, runtime: string): string {
 export function requireCanonicalCheckout(path: string, target: string): void {
   if (path !== target)
     throw new Error(
-      `Repository checkout ${path} resolves to a different directory. If you trust the target, enter ${target} in Settings → Edit config → Repositories → Working directory and save.`,
+      `Repository checkout ${path} resolves to a different directory. If you trust the target, enter ${target} in Settings → Edit config → Repositories → Working directory.`,
     );
 }
 
@@ -573,7 +573,7 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
   const fields = table(value);
   const expected = settingsView(baseline, []);
   const current = settingsView(config, []);
-  const conflict = "Config changed on disk. Reopen Edit config before saving your changes.";
+  const conflict = "Config changed on disk. Check the current values and try again.";
   const editable: (keyof SettingsFields)[] = [
     "cursor",
     "theme",

@@ -639,7 +639,6 @@ export function App(): ReactElement {
           onSaved={(changes) => {
             if (changes.autoApprove !== undefined) setAutoSaveError("");
             setThemeOverride(undefined);
-            setShowConfig(false);
           }}
         />
       )}

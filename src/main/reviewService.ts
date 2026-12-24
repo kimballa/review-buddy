@@ -275,7 +275,7 @@ export class ReviewService {
     if (this.savingSettings) return { ok: false, error: "Another settings save is in progress." };
     const draft = this.settingsDrafts.get(windowId);
     if (!draft || draft.revision !== revision) {
-      return { ok: false, error: "Reopen Edit config before saving your changes." };
+      return { ok: false, error: "Settings changed. Try again." };
     }
     this.savingSettings = true;
     const requested =
@@ -291,14 +291,14 @@ export class ReviewService {
         throw new Error("Executable and agent permissions changes were canceled.");
       }
       if (this.settingsDrafts.get(windowId) !== draft) {
-        throw new Error("Reopen Edit config before saving your changes.");
+        throw new Error("Settings changed. Try again.");
       }
       if (autoRequest !== undefined) this.checkAutoApproveRequest(autoRequest);
       const before = this.config;
       const result = this.updateConfig((fresh) => {
         const next = applySettings(fresh, value, draft.config);
         if (needsApproval && executionSettings(next) !== approvedExecution) {
-          throw new Error("Execution settings changed on disk. Reopen Edit config before saving.");
+          throw new Error("Execution settings changed on disk. Try again.");
         }
         return next;
       }, "settings");
