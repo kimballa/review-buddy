@@ -462,9 +462,17 @@ describe("ReviewService", () => {
     });
     store.stopTracking(key);
     const service = makeService(store);
+    const configFile = new ConfigFile(join(dir, "config.toml"));
+    configFile.save({ ...defaultConfig(), deleteAfterDays: 90 });
+    expect(service.deleteOldPrs()).toEqual({ ok: true, deleted: 0 });
+    configFile.save(defaultConfig());
+    expect(service.deleteOldPrs()).toEqual({ ok: true, deleted: 1 });
+    expect(store.restorePr(key)).toBeUndefined();
+    store.insertPr({ repo: "o/r", number: 2, title: "Old", url: "u", author: "mira", state: "closed" });
+    store.stopTracking("o/r#2");
     service.startPolling();
     service.stopPolling();
-    expect(store.restorePr(key)).toBeUndefined();
+    expect(store.restorePr("o/r#2")).toBeUndefined();
     service.close();
     store.close();
   });

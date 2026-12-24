@@ -42,6 +42,67 @@ function Section({
   );
 }
 
+function RetentionField({
+  value,
+  saved,
+  onChange,
+}: {
+  value: number | null;
+  saved: number | null;
+  onChange: (value: number | null) => void;
+}): ReactElement {
+  const [checking, setChecking] = useState(false);
+  const [status, setStatus] = useState("");
+  const unsaved = value !== saved;
+
+  async function check(): Promise<void> {
+    setChecking(true);
+    setStatus("");
+    try {
+      const result = await window.reviewBuddy.deleteOldPrs();
+      if (!result.ok) setStatus(result.error);
+      else if (!result.deleted) setStatus("Nothing to delete.");
+      else setStatus(`Deleted ${result.deleted} PR${result.deleted === 1 ? "" : "s"}.`);
+    } catch {
+      setStatus("Could not check for old PRs.");
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  return (
+    <div className="config-wide config-retention">
+      <label>
+        Delete Done PRs after (days)
+        <input
+          type="number"
+          min={0}
+          step={1}
+          placeholder="Never"
+          aria-describedby="config-delete-help"
+          value={value ?? ""}
+          onChange={(event) => {
+            setStatus("");
+            onChange(event.target.value === "" ? null : event.target.valueAsNumber);
+          }}
+        />
+      </label>
+      <button
+        type="button"
+        className="btn"
+        disabled={checking || unsaved || !saved}
+        onClick={() => void check()}
+      >
+        Check now
+      </button>
+      <small id="config-delete-help">
+        Permanently deletes the conversation and issues of Done and untracked PRs. 0 or empty keeps them.
+      </small>
+      <small role="status">{unsaved ? "Save to use the new value." : status}</small>
+    </div>
+  );
+}
+
 function ConfigFields({
   settings,
   autoApprove,
@@ -165,23 +226,11 @@ function ConfigFields({
             <option value="false">Allow motion</option>
           </select>
         </label>
-        <label>
-          Delete Done PRs after (days)
-          <input
-            type="number"
-            min={0}
-            step={1}
-            placeholder="Never"
-            aria-describedby="config-delete-help"
-            value={current.deleteAfterDays ?? ""}
-            onChange={(event) =>
-              change("deleteAfterDays", event.target.value === "" ? null : event.target.valueAsNumber)
-            }
-          />
-        </label>
-        <small id="config-delete-help" className="config-wide">
-          Permanently deletes the conversation and issues of Done and untracked PRs. 0 or empty keeps them.
-        </small>
+        <RetentionField
+          value={current.deleteAfterDays}
+          saved={settings.deleteAfterDays}
+          onChange={(value) => change("deleteAfterDays", value)}
+        />
       </Section>
       <Section name="GitHub">
         {textInput("defaultRepo", "Default repository", "owner/repo", { list: "config-known-repos" })}

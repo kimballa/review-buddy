@@ -2218,6 +2218,21 @@ body.resizing {
   color: var(--text-dim);
 }
 
+.config-retention {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 6px 12px;
+}
+
+.config-retention small {
+  grid-column: 1 / -1;
+}
+
+.config-retention small:empty {
+  display: none;
+}
+
 .config-wide {
   grid-column: 1 / -1;
 }

@@ -296,6 +296,9 @@ export type PostCommentResult = SaveResult | { ok: false; error: string; uncerta
 export const COMMENT_OUTCOME_UNKNOWN =
   "ReviewBuddy could not confirm whether GitHub posted the comment. Check the PR before posting again.";
 
+/** Result of deleting long-finished PRs on request. */
+export type DeleteOldPrsResult = { ok: true; deleted: number } | { ok: false; error: string };
+
 /** Result of an add-PR request. */
 export type AddPrResult = { ok: true; key: string; alreadyTracked?: true } | { ok: false; error: string };
 

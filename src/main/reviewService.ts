@@ -40,6 +40,7 @@ import type {
   MemoryProposal,
   MemoryScope,
   ConversationMessage,
+  DeleteOldPrsResult,
   IssueLocation,
   IssueResponse,
   IssueResponseResult,
@@ -789,7 +790,7 @@ export class ReviewService {
       if (restored) {
         store.movePr(restored.key, restored.section, restored.position);
         this.processSnapshot(restored, snap, "restore");
-        this.collectGarbage();
+        this.deleteOldPrs();
         return { ok: true, key: restored.key };
       }
       store.transaction(() => {
@@ -814,7 +815,7 @@ export class ReviewService {
     );
     this.deps.onChange(key);
     this.queue.requestFirstLook(key);
-    this.collectGarbage();
+    this.deleteOldPrs();
     return { ok: true, key };
   }
 
@@ -828,7 +829,7 @@ export class ReviewService {
     this.releasePr(key);
     this.deps.store.stopTracking(key);
     this.deps.onChange(key);
-    this.collectGarbage();
+    this.deleteOldPrs();
   }
 
   /** Cancels a PR's queued and running work and drops what is held for it outside the database. */
@@ -855,13 +856,13 @@ export class ReviewService {
    * Deletes the local data of PRs that have been in Done, or untracked, for longer than
    * `delete_after_days`. PRs with work in flight are left for a later run.
    */
-  private collectGarbage(): void {
+  deleteOldPrs(): DeleteOldPrsResult {
     const { store, configFile, onChange } = this.deps;
     try {
       // Read the file so hand edits count, and an unreadable config deletes nothing.
       const days: number = configFile.read().deleteAfterDays;
       const cutoff: number = this.now().getTime() - days * DAY_MS;
-      if (!days || cutoff <= 0) return;
+      if (!days || cutoff <= 0) return { ok: true, deleted: 0 };
       let deleted: number = 0;
       for (const key of store.expiredPrs(new Date(cutoff).toISOString())) {
         if (this.isBusy(key)) continue;
@@ -872,11 +873,14 @@ export class ReviewService {
         store.deletePr(key);
         deleted += 1;
       }
-      if (!deleted) return;
-      log.info("app", `deleted ${deleted} PR${deleted === 1 ? "" : "s"} done for more than ${days} days`);
-      onChange();
+      if (deleted) {
+        log.info("app", `deleted ${deleted} PR${deleted === 1 ? "" : "s"} done for more than ${days} days`);
+        onChange();
+      }
+      return { ok: true, deleted };
     } catch (error: unknown) {
       log.error("app", "could not delete old PRs", error);
+      return { ok: false, error: "Could not delete old PRs. Check the config file and the log." };
     }
   }
 
@@ -916,7 +920,7 @@ export class ReviewService {
       if (sync) store.queueCodexArchive(pr.key);
     });
     if (sync) void this.syncCodexArchive(pr.key);
-    if (toSection === "done" && pr.section !== "done") this.collectGarbage();
+    if (toSection === "done" && pr.section !== "done") this.deleteOldPrs();
   }
 
   /**
@@ -1647,7 +1651,7 @@ export class ReviewService {
     if (!this.resumedReviewerRequests) {
       this.resumedReviewerRequests = true;
       // Before recovery, so no work is resumed for a PR that is about to be deleted.
-      this.collectGarbage();
+      this.deleteOldPrs();
       const { store } = this.deps;
       for (const { key } of store.listPrs()) {
         const deferred = store.deferredFollowUp(key);
