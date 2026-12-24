@@ -296,8 +296,15 @@ export type PostCommentResult = SaveResult | { ok: false; error: string; uncerta
 export const COMMENT_OUTCOME_UNKNOWN =
   "ReviewBuddy could not confirm whether GitHub posted the comment. Check the PR before posting again.";
 
+/** Result of deleting long-finished PRs on request. */
+export type DeleteOldResult =
+  /** `codexThreadsLeft` is set when Codex could not delete every thread; a later run retries. */
+  { ok: true; prs: number; chats: number; codexThreadsLeft?: true } | { ok: false; error: string };
+
 /** Result of an add-PR request. */
-export type AddPrResult = { ok: true; key: string; alreadyTracked?: true } | { ok: false; error: string };
+export type AddPrResult =
+  /** `added` counts the PRs a stack added; it is absent for a single PR. */
+  { ok: true; key: string; alreadyTracked?: true; added?: number } | { ok: false; error: string };
 
 export interface Reviewer {
   repo: string;

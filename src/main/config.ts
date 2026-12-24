@@ -23,9 +23,11 @@ import { parse, stringify } from "smol-toml";
 import { DEFAULT_LIST_WIDTH, MIN_LIST_WIDTH } from "../shared/layout";
 import { REPO_PATTERN } from "../shared/prInput";
 import {
+  DEFAULT_DELETE_AFTER_DAYS,
   DEFAULT_MAX_PATCH_API_CALLS,
   DEFAULT_PATCH_PREVIEW_BYTES,
   DEFAULT_PATCH_PREVIEW_LINES,
+  isDeleteAfterDays,
   isPatchLimit,
   isPollInterval,
   MAX_POLL_SECONDS,
@@ -107,6 +109,8 @@ export interface AppConfig {
   showDone: boolean;
   /** Seconds between polls of each active PR; at least 15. */
   pollIntervalSeconds: number;
+  /** Days a PR stays in Done or untracked before its local data is deleted; 0 never deletes. */
+  deleteAfterDays: number;
   patchPreviewBytes: number;
   patchPreviewLines: number;
   maxPatchApiCalls: number;
@@ -173,6 +177,7 @@ export function defaultConfig(): AppConfig {
     cursor: "bar",
     showDone: true,
     pollIntervalSeconds: DEFAULT_POLL_SECONDS,
+    deleteAfterDays: DEFAULT_DELETE_AFTER_DAYS,
     patchPreviewBytes: DEFAULT_PATCH_PREVIEW_BYTES,
     patchPreviewLines: DEFAULT_PATCH_PREVIEW_LINES,
     maxPatchApiCalls: DEFAULT_MAX_PATCH_API_CALLS,
@@ -276,6 +281,13 @@ export function parseConfig(text: string): AppConfig {
       typeof poll === "number" && Number.isFinite(poll)
         ? Math.min(MAX_POLL_SECONDS, Math.max(MIN_POLL_SECONDS, Math.round(poll)))
         : DEFAULT_POLL_SECONDS,
+    // An empty or unrecognized value never deletes anything.
+    deleteAfterDays:
+      data.delete_after_days === undefined
+        ? defaults.deleteAfterDays
+        : isDeleteAfterDays(data.delete_after_days)
+          ? data.delete_after_days
+          : 0,
     repositories,
     patchPreviewBytes: isPatchLimit(agent.max_patch_preview_bytes)
       ? agent.max_patch_preview_bytes
@@ -363,6 +375,10 @@ show_done = ${config.showDone}
 
 # Seconds between GitHub polls of each PR in an active section (minimum 15).
 poll_interval_seconds = ${config.pollIntervalSeconds}
+# Days before Done or untracked PRs, and archived conversations, are permanently deleted,
+# along with their Codex threads.
+# 0 (or "") keeps them forever.
+delete_after_days = ${config.deleteAfterDays}
 ${legacyPaths}
 # GitHub login whose review threads are counted; empty uses the account gh is signed in as.
 reviewer_login = ${tomlValue(config.reviewerLogin)}
@@ -422,7 +438,7 @@ export function checkoutPath(checkout: string, runtime: string): string {
 export function requireCanonicalCheckout(path: string, target: string): void {
   if (path !== target)
     throw new Error(
-      `Repository checkout ${path} resolves to a different directory. If you trust the target, enter ${target} in Settings → Edit config → Repositories → Working directory and save.`,
+      `Repository checkout ${path} resolves to a different directory. If you trust the target, enter ${target} in Settings → Edit config → Repositories → Working directory.`,
     );
 }
 
@@ -530,6 +546,7 @@ export function settingsView(config: AppConfig, trackedRepos: string[]): Setting
     prefersReducedMotion: config.prefersReducedMotion ?? null,
     defaultRepo: config.defaultRepo,
     pollIntervalSeconds: config.pollIntervalSeconds,
+    deleteAfterDays: config.deleteAfterDays,
     patchPreviewBytes: config.patchPreviewBytes,
     patchPreviewLines: config.patchPreviewLines,
     maxPatchApiCalls: config.maxPatchApiCalls,
@@ -557,13 +574,14 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
   const fields = table(value);
   const expected = settingsView(baseline, []);
   const current = settingsView(config, []);
-  const conflict = "Config changed on disk. Reopen Edit config before saving your changes.";
+  const conflict = "Config changed on disk. Check the current values and try again.";
   const editable: (keyof SettingsFields)[] = [
     "cursor",
     "theme",
     "prefersReducedMotion",
     "defaultRepo",
     "pollIntervalSeconds",
+    "deleteAfterDays",
     "patchPreviewBytes",
     "patchPreviewLines",
     "maxPatchApiCalls",
@@ -615,6 +633,10 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
   }
   if (pollIntervalSeconds !== undefined && !isPollInterval(pollIntervalSeconds)) {
     throw new Error("Enter a whole poll interval between 15 and 86,400 seconds (24 hours).");
+  }
+  const { deleteAfterDays } = fields;
+  if (deleteAfterDays !== undefined && deleteAfterDays !== null && !isDeleteAfterDays(deleteAfterDays)) {
+    throw new Error("Enter a whole number of days to keep finished work, or 0 to keep it forever.");
   }
   const { patchPreviewBytes, patchPreviewLines, maxPatchApiCalls } = fields;
   if (
@@ -686,6 +708,7 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
       prefersReducedMotion === undefined ? config.prefersReducedMotion : (prefersReducedMotion ?? undefined),
     defaultRepo,
     pollIntervalSeconds: pollIntervalSeconds ?? config.pollIntervalSeconds,
+    deleteAfterDays: deleteAfterDays === undefined ? config.deleteAfterDays : (deleteAfterDays ?? 0),
     patchPreviewBytes: patchPreviewBytes ?? config.patchPreviewBytes,
     patchPreviewLines: patchPreviewLines ?? config.patchPreviewLines,
     maxPatchApiCalls: maxPatchApiCalls ?? config.maxPatchApiCalls,

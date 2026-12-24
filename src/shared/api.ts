@@ -10,6 +10,7 @@ import type {
   AppSnapshot,
   CommentLocation,
   ConversationMessage,
+  DeleteOldResult,
   MemoryScope,
   MessageDetails,
   PostCommentResult,
@@ -61,6 +62,7 @@ export const IPC = {
   openMemories: "rb:openMemories",
   saveReviewers: "rb:saveReviewers",
   openConfigFile: "rb:openConfigFile",
+  deleteOldConversations: "rb:deleteOldConversations",
   refreshPr: "rb:refreshPr",
   recheckGhAuth: "rb:recheckGhAuth",
   changed: "rb:changed",
@@ -138,6 +140,8 @@ export interface ReviewBuddyApi {
   openMemories(): Promise<string>;
   saveReviewers(value: Reviewer[], baseline: Reviewer[]): Promise<SaveResult>;
   openConfigFile(): Promise<string>;
+  /** Applies the saved `delete_after_days` now. */
+  deleteOldConversations(): Promise<DeleteOldResult>;
   /** Polls one PR immediately. */
   refreshPr(key: string): Promise<void>;
   /** Reruns `gh auth status`; when gh is healthy the auth banner clears and active PRs are polled. */

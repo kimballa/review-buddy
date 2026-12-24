@@ -63,6 +63,7 @@ class RecordingAgent implements ReviewAgent {
   readonly prompts: string[] = [];
   private readonly inner: FakeAgent = new FakeAgent(0);
   setThreadArchived?: ReviewAgent["setThreadArchived"];
+  deleteThread?: ReviewAgent["deleteThread"];
 
   runTurn(conversation: AgentConversation, prompt: string): Promise<AgentReply> {
     this.contexts.push(conversation);
@@ -401,6 +402,82 @@ it("allows a single review service per database and releases ownership on close"
 });
 
 describe("ReviewService", () => {
+  it("deletes long-finished PRs at startup, on adding a PR, and when a PR finishes", async () => {
+    let age = 40 * 24 * 60 * 60 * 1000;
+    const store = await Store.open(":memory:", () => new Date(Date.now() - age));
+    const service = makeService(store);
+    const old = (number: number): string => {
+      const key = store.insertPr({
+        repo: "o/r",
+        number,
+        title: "Old",
+        url: "https://github.com/o/r/pull/" + number,
+        author: "mira",
+        state: "merged",
+      }).key;
+      store.movePr(key, "done", 0);
+      return key;
+    };
+    const keys = (): string[] => store.listPrs().map((pr) => pr.key);
+    const configFile = new ConfigFile(join(dir, "config.toml"));
+
+    old(1);
+    writeFileSync(configFile.path, "not = [toml");
+    service.startPolling();
+    service.stopPolling();
+    expect(keys()).toEqual(["o/r#1"]);
+
+    configFile.save({ ...defaultConfig(), deleteAfterDays: 0 });
+    await service.addPr("o/r#7");
+    await service.turns.whenIdle("o/r#7");
+    expect(keys()).toContain("o/r#1");
+
+    configFile.save(defaultConfig());
+    await service.addPr("o/r#8");
+    await service.turns.whenIdle("o/r#8");
+    expect(keys()).not.toContain("o/r#1");
+
+    old(2);
+    age = 0;
+    service.movePr("o/r#7", "done", 0);
+    expect(keys()).toEqual(expect.arrayContaining(["o/r#7", "o/r#8"]));
+    expect(keys()).not.toContain("o/r#2");
+
+    age = 40 * 24 * 60 * 60 * 1000;
+    old(3);
+    service.stopTracking("o/r#8");
+    expect(keys()).not.toContain("o/r#3");
+    service.close();
+    store.close();
+  });
+
+  it("deletes long-finished PRs when the app starts", async () => {
+    const store = await Store.open(":memory:", () => new Date(Date.now() - 40 * 24 * 60 * 60 * 1000));
+    const { key } = store.insertPr({
+      repo: "o/r",
+      number: 1,
+      title: "Old",
+      url: "https://github.com/o/r/pull/1",
+      author: "mira",
+      state: "closed",
+    });
+    store.stopTracking(key);
+    const service = makeService(store);
+    const configFile = new ConfigFile(join(dir, "config.toml"));
+    configFile.save({ ...defaultConfig(), deleteAfterDays: 90 });
+    expect(service.deleteOldConversations()).toEqual({ ok: true, prs: 0, chats: 0 });
+    configFile.save(defaultConfig());
+    expect(service.deleteOldConversations()).toEqual({ ok: true, prs: 1, chats: 0 });
+    expect(store.restorePr(key)).toBeUndefined();
+    store.insertPr({ repo: "o/r", number: 2, title: "Old", url: "u", author: "mira", state: "closed" });
+    store.stopTracking("o/r#2");
+    service.startPolling();
+    service.stopPolling();
+    expect(store.restorePr("o/r#2")).toBeUndefined();
+    service.close();
+    store.close();
+  });
+
   it("keeps same-section tags in the app while logging only the PR key and section", async () => {
     const store = await Store.open(":memory:");
     const service = makeService(store);
@@ -2158,7 +2235,7 @@ describe("ReviewService", () => {
     await service.turns.whenIdle("o/r#7");
 
     const url: string = "https://github.com/O/R/stack/42?source=review";
-    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#8" });
+    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#8", added: 2 });
     await Promise.all([service.turns.whenIdle("o/r#8"), service.turns.whenIdle("o/r#9")]);
     expect(
       store
@@ -2168,7 +2245,7 @@ describe("ReviewService", () => {
     ).toEqual(["o/r#7", "o/r#8", "o/r#9"]);
 
     const beforeReimport: number = calls.length;
-    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#7" });
+    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#7", added: 0 });
     expect(calls.slice(beforeReimport)).toEqual([
       ["api", "-H", "X-GitHub-Api-Version: 2026-03-10", "repos/o/r/stacks/42", "--hostname", "github.com"],
     ]);
@@ -3536,6 +3613,41 @@ it("keeps simultaneous native requests scoped to their chats with Auto on", asyn
   ]);
   await expect(ask(keys[0], "late")).rejects.toThrow();
   expect(service.snapshot().permissions).toEqual([]);
+  store.close();
+});
+
+it("deletes an expired chat and retries Codex threads it could not delete", async () => {
+  const age = 40 * 24 * 60 * 60 * 1000;
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  let available = false;
+  const deleteThread = vi.fn(async () => {
+    if (!available) throw new Error("Codex is unavailable");
+  });
+  agent.deleteThread = deleteThread;
+  const key = service.newChat();
+  store.rememberCodexThread(key, "chat-thread");
+  service.setChatDone(key, true);
+  expect(service.deleteOldConversations()).toEqual({ ok: true, prs: 0, chats: 0 });
+
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + age);
+  expect(service.deleteOldConversations()).toEqual({ ok: true, prs: 0, chats: 1 });
+  expect(service.snapshot().chats).toEqual([]);
+  await vi.waitFor(() => expect(deleteThread).toHaveBeenCalledWith("chat-thread"));
+  expect(store.codexThreadsToDelete()).toEqual(["chat-thread"]);
+  expect(await service.checkForOldConversations()).toEqual({
+    ok: true,
+    prs: 0,
+    chats: 0,
+    codexThreadsLeft: true,
+  });
+
+  available = true;
+  expect(await service.checkForOldConversations()).toEqual({ ok: true, prs: 0, chats: 0 });
+  expect(store.codexThreadsToDelete()).toEqual([]);
+  vi.useRealTimers();
+  service.close();
   store.close();
 });
 

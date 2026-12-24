@@ -292,6 +292,22 @@ export class CodexAppServer {
     return result;
   }
 
+  async deleteThread(threadId: string): Promise<void> {
+    await this.ready;
+    try {
+      await this.request("thread/delete", { threadId });
+    } catch (error: unknown) {
+      const gone =
+        error instanceof AppServerError &&
+        error.code === -32600 &&
+        (error.message === `no rollout found for thread id ${threadId}` ||
+          error.message.startsWith("invalid thread id:"));
+      if (!gone) throw error;
+    }
+    this.routes.delete(threadId);
+    this.unconfirmedTurns.delete(threadId);
+  }
+
   async setThreadArchived(threadId: string, archived: boolean): Promise<void> {
     await this.ready;
     if (archived && (this.turns.has(threadId) || this.unconfirmedTurns.has(threadId))) {

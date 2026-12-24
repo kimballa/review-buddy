@@ -97,6 +97,8 @@ export interface ReviewAgent {
   readonly name: string;
   close?(): void;
   setThreadArchived?(threadId: string, archived: boolean): Promise<void>;
+  /** Permanently removes a thread; succeeds when it is already gone. */
+  deleteThread?(threadId: string): Promise<void>;
   listSkills?(refresh: boolean): Promise<Map<string, string | null>>;
   summarizeChat?(message: string, signal: AbortSignal): Promise<string>;
   /**

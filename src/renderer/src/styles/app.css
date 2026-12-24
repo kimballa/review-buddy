@@ -2218,6 +2218,52 @@ body.resizing {
   color: var(--text-dim);
 }
 
+.config-retention {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 6px 12px;
+}
+
+.config-retention .btn {
+  /* Centers the 30px button on the 36px input beside it. */
+  margin-block-end: 3px;
+}
+
+.config-retention small {
+  grid-column: 1 / -1;
+}
+
+.toast {
+  --toast-tint: #808080;
+  inset: auto auto 24px 24px;
+  margin: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border: 1px solid var(--toast-tint);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--toast-tint) 16%, var(--bg));
+  color: var(--text);
+}
+
+.toast:popover-open {
+  display: flex;
+}
+
+.toast svg {
+  flex: none;
+  color: var(--toast-tint);
+}
+
+.toast-success {
+  --toast-tint: var(--ci-green);
+}
+
+.toast-error {
+  --toast-tint: var(--ci-red);
+}
+
 .config-wide {
   grid-column: 1 / -1;
 }

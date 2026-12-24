@@ -125,6 +125,13 @@ export class CodexAgent implements ReviewAgent {
     return this.appServer(await realpath(resolved.path)).listSkills(refresh);
   }
 
+  async deleteThread(threadId: string): Promise<void> {
+    const resolved = resolveCodexPath(this.codexPath);
+    if (!resolved.ok) throw new Error(resolved.error);
+    if (!resolved.path) throw new Error(CODEX_MISSING_MESSAGE);
+    await this.appServer(await realpath(resolved.path)).deleteThread(threadId);
+  }
+
   async setThreadArchived(threadId: string, archived: boolean): Promise<void> {
     const resolved = resolveCodexPath(this.codexPath);
     if (!resolved.ok) throw new Error(resolved.error);

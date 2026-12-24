@@ -40,6 +40,7 @@ import type {
   MemoryProposal,
   MemoryScope,
   ConversationMessage,
+  DeleteOldResult,
   IssueLocation,
   IssueResponse,
   IssueResponseResult,
@@ -163,6 +164,7 @@ type SaveFollowUpIssue = (save: () => Issue, previous?: Issue) => Issue;
 type ReviewRevision = PrDetails & Pick<PrSnapshot, "headSha" | "baseSha" | "changedFiles">;
 
 const CODEX_ARCHIVE_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000, 60_000];
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 function settingsSaveError(error: unknown, autoDisabled: boolean): SaveResult {
   const detail = error instanceof Error ? error.message : String(error);
@@ -190,6 +192,7 @@ export class ReviewService {
   private readonly codexArchiveSyncs = new Map<string, Promise<void>>();
   private readonly codexArchiveRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private closed = false;
+  private codexDeletion: Promise<void> = Promise.resolve();
   private readonly chatTitles = new AbortController();
   private readonly waves = new Map<string, ReviewWave>();
   private nextTurnId = 0;
@@ -273,7 +276,7 @@ export class ReviewService {
     if (this.savingSettings) return { ok: false, error: "Another settings save is in progress." };
     const draft = this.settingsDrafts.get(windowId);
     if (!draft || draft.revision !== revision) {
-      return { ok: false, error: "Reopen Edit config before saving your changes." };
+      return { ok: false, error: "Settings changed. Try again." };
     }
     this.savingSettings = true;
     const requested =
@@ -289,14 +292,14 @@ export class ReviewService {
         throw new Error("Executable and agent permissions changes were canceled.");
       }
       if (this.settingsDrafts.get(windowId) !== draft) {
-        throw new Error("Reopen Edit config before saving your changes.");
+        throw new Error("Settings changed. Try again.");
       }
       if (autoRequest !== undefined) this.checkAutoApproveRequest(autoRequest);
       const before = this.config;
       const result = this.updateConfig((fresh) => {
         const next = applySettings(fresh, value, draft.config);
         if (needsApproval && executionSettings(next) !== approvedExecution) {
-          throw new Error("Execution settings changed on disk. Reopen Edit config before saving.");
+          throw new Error("Execution settings changed on disk. Try again.");
         }
         return next;
       }, "settings");
@@ -762,7 +765,7 @@ export class ReviewService {
       return { ok: false, error: `Added ${added} PR(s). Could not add ${failures.join("; ")}` };
     }
     const key: string | undefined = addedKey ?? trackedKey;
-    return key ? { ok: true, key } : { ok: false, error: "This stack has no pull requests." };
+    return key ? { ok: true, key, added } : { ok: false, error: "This stack has no pull requests." };
   }
 
   private async addPrRef(ref: PrRef): Promise<AddPrResult> {
@@ -788,6 +791,7 @@ export class ReviewService {
       if (restored) {
         store.movePr(restored.key, restored.section, restored.position);
         this.processSnapshot(restored, snap, "restore");
+        this.deleteOldConversations();
         return { ok: true, key: restored.key };
       }
       store.transaction(() => {
@@ -812,6 +816,7 @@ export class ReviewService {
     );
     this.deps.onChange(key);
     this.queue.requestFirstLook(key);
+    this.deleteOldConversations();
     return { ok: true, key };
   }
 
@@ -822,6 +827,14 @@ export class ReviewService {
 
   stopTracking(key: string): void {
     if (!this.deps.store.getPr(key)) return;
+    this.releasePr(key);
+    this.deps.store.stopTracking(key);
+    this.deps.onChange(key);
+    this.deleteOldConversations();
+  }
+
+  /** Cancels a PR's queued and running work and drops what is held for it outside the database. */
+  private releasePr(key: string): void {
     this.polls.delete(key);
     this.previousCiRetries.delete(key);
     for (const id of this.queue.cancelPending(key)) this.reviewerCatchUps.delete(id);
@@ -832,14 +845,97 @@ export class ReviewService {
     }
     this.trackingLifetimes.get(key)?.abort();
     this.trackingLifetimes.delete(key);
-    this.deps.store.stopTracking(key);
     this.patchFiles.remove(key);
     this.catchUpRequested.delete(key);
     this.fileIndexes.delete(key);
     for (const { request, decide } of this.permissions.values()) {
       if (request.key === key) decide(false);
     }
-    this.deps.onChange(key);
+  }
+
+  /**
+   * Deletes PRs that have been in Done, or untracked, and chats that have been archived, for
+   * longer than `delete_after_days`. Those with work in flight are left for a later run.
+   */
+  deleteOldConversations(): DeleteOldResult {
+    const { store, configFile, onChange } = this.deps;
+    try {
+      // Read the file so hand edits count, and an unreadable config deletes nothing.
+      const days: number = configFile.read().deleteAfterDays;
+      const cutoff: number = this.now().getTime() - days * DAY_MS;
+      let prs: number = 0;
+      let chats: number = 0;
+      if (days && cutoff > 0) {
+        for (const key of store.expiredConversations(new Date(cutoff).toISOString())) {
+          if (this.isBusy(key)) continue;
+          if (store.hasChat(key)) chats += 1;
+          else prs += 1;
+          this.releasePr(key);
+          this.queue.forget(key);
+          clearTimeout(this.codexArchiveRetries.get(key));
+          this.codexArchiveRetries.delete(key);
+          store.deleteConversation(key);
+        }
+      }
+      if (prs || chats) {
+        log.info("app", `deleted ${prs} PRs and ${chats} chats done for more than ${days} days`);
+        onChange();
+      }
+      // Also retries threads that an earlier run could not delete.
+      void this.deleteCodexThreads();
+      return { ok: true, prs, chats };
+    } catch (error: unknown) {
+      log.error("app", "could not delete old conversations", error);
+      return { ok: false, error: "Could not delete old conversations. Check the config file and the log." };
+    }
+  }
+
+  /** Cleans up now and waits for Codex, so the caller can report what did not work. */
+  async checkForOldConversations(): Promise<DeleteOldResult> {
+    const result = this.deleteOldConversations();
+    if (!result.ok) return result;
+    await this.deleteCodexThreads();
+    const left = this.deps.agent.deleteThread && this.deps.store.codexThreadsToDelete().length;
+    return left ? { ...result, codexThreadsLeft: true } : result;
+  }
+
+  /** Runs one cleanup after another, so threads queued during a run are not missed. */
+  private deleteCodexThreads(): Promise<void> {
+    this.codexDeletion = this.codexDeletion.then(() => this.drainCodexDeletions());
+    return this.codexDeletion;
+  }
+
+  private async drainCodexDeletions(): Promise<void> {
+    const { agent, store } = this.deps;
+    if (!agent.deleteThread) return;
+    const tried = new Set<string>();
+    try {
+      // Read again each time: more can be queued while Codex is working.
+      let threadId: string | undefined;
+      while (!this.closed && (threadId = store.codexThreadsToDelete().find((id) => !tried.has(id)))) {
+        tried.add(threadId);
+        try {
+          await agent.deleteThread(threadId);
+          if (!this.closed) store.finishCodexDelete(threadId);
+        } catch (error: unknown) {
+          log.warn("agent", `could not delete a Codex thread: ${errorText(error)}`);
+        }
+      }
+    } catch (error: unknown) {
+      log.error("agent", "could not clean up Codex threads", error);
+    }
+  }
+
+  /** Whether something could still write to a PR's or chat's records. */
+  private isBusy(key: string): boolean {
+    return (
+      this.queue.activity(key).running ||
+      this.waves.has(key) ||
+      this.runningReviewers.has(key) ||
+      this.polls.has(key) ||
+      this.codexArchiveSyncs.has(key) ||
+      [...this.pendingTimeoutNotices.values()].some(({ message }) => message.prKey === key)
+    );
   }
 
   /**
@@ -866,6 +962,7 @@ export class ReviewService {
       if (sync) store.queueCodexArchive(pr.key);
     });
     if (sync) void this.syncCodexArchive(pr.key);
+    if (toSection === "done" && pr.section !== "done") this.deleteOldConversations();
   }
 
   /**
@@ -982,6 +1079,7 @@ export class ReviewService {
     if (!changed) return;
     onChange();
     void this.syncCodexArchive(key);
+    if (done) this.deleteOldConversations();
   }
 
   private async syncCodexArchive(key: string, attempt = 0): Promise<void> {
@@ -1595,6 +1693,8 @@ export class ReviewService {
     this.stopPolling();
     if (!this.resumedReviewerRequests) {
       this.resumedReviewerRequests = true;
+      // Before recovery, so no work is resumed for a PR that is about to be deleted.
+      this.deleteOldConversations();
       const { store } = this.deps;
       for (const { key } of store.listPrs()) {
         const deferred = store.deferredFollowUp(key);

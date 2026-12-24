@@ -18,6 +18,8 @@ import type {
   ToolPermission,
 } from "../../shared/types";
 import { AddPrDialog } from "./components/AddPrDialog";
+import { Toast } from "./components/Toast";
+import type { ToastNotice } from "./components/Toast";
 import { ConfigDialog } from "./components/ConfigDialog";
 import { ConversationPane, type ApprovalChat } from "./components/ConversationPane";
 import { GhAuthBanner } from "./components/GhAuthBanner";
@@ -122,6 +124,8 @@ export function App(): ReactElement {
     Map<string, { body: string; location?: CommentLocation; prUrl: string }>
   >(() => new Map());
   const [adding, setAdding] = useState<boolean>(false);
+  const [toast, setToast] = useState<ToastNotice>();
+  const dismissToast = useCallback(() => setToast(undefined), []);
   const [showProposals, setShowProposals] = useState<boolean>(false);
   const [themeOverride, setThemeOverride] = useState<ThemePreference | undefined>(undefined);
   const [saveError, setSaveError] = useState<string>("");
@@ -639,7 +643,6 @@ export function App(): ReactElement {
           onSaved={(changes) => {
             if (changes.autoApprove !== undefined) setAutoSaveError("");
             setThemeOverride(undefined);
-            setShowConfig(false);
           }}
         />
       )}
@@ -654,12 +657,20 @@ export function App(): ReactElement {
       {adding && (
         <AddPrDialog
           defaultRepo={snapshot.config.defaultRepo}
-          onClose={(key) => {
+          onClose={(result) => {
             setAdding(false);
-            if (key) setSelectedKey(key);
+            if (!result) return;
+            const { key, added } = result;
+            setSelectedKey(key);
+            setToast(
+              added === 0
+                ? { kind: "info", message: "Already tracking this stack." }
+                : { kind: "success", message: `Now tracking ${added && added > 1 ? `${added} PRs` : key}.` },
+            );
           }}
         />
       )}
+      {toast && <Toast notice={toast} onDone={dismissToast} />}
       {showProposals && (
         <ProposalsDialog
           proposals={snapshot.proposals}

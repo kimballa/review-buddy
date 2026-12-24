@@ -132,6 +132,18 @@ describe("config TOML", () => {
     expect(parseConfig(renderConfig(config))).toEqual(config);
   });
 
+  it("keeps Done PRs for 30 days unless configured, and forever for empty or bad values", () => {
+    expect(parseConfig("").deleteAfterDays).toBe(30);
+    expect(parseConfig("delete_after_days = 7").deleteAfterDays).toBe(7);
+    for (const value of ["0", '""', "-1", "1.5", '"soon"']) {
+      expect(parseConfig("delete_after_days = " + value).deleteAfterDays).toBe(0);
+    }
+    const config = defaultConfig();
+    expect(applySettings(config, { deleteAfterDays: null }).deleteAfterDays).toBe(0);
+    expect(applySettings(config, { deleteAfterDays: 5 }).deleteAfterDays).toBe(5);
+    expect(() => applySettings(config, { deleteAfterDays: -1 })).toThrow("whole number of days");
+  });
+
   it("round-trips through renderConfig", () => {
     const config: AppConfig = applyConfigChange(
       {

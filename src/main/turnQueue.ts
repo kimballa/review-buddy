@@ -183,6 +183,14 @@ export class TurnQueue {
     return requests;
   }
 
+  /** Drops an idle PR's state, including any paused or queued work. */
+  forget(prKey: string): void {
+    const state = this.states.get(prKey);
+    if (!state || state.running) return;
+    this.states.delete(prKey);
+    for (const resolve of state.idleWaiters) resolve();
+  }
+
   /** Restore the original IDs and order of chat messages that have yet to reach the agent. */
   restoreChat(prKey: string): void {
     const state = this.state(prKey);

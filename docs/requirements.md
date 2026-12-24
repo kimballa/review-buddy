@@ -29,7 +29,7 @@ ReviewBuddy is a local Electron app giving a curated inbox of the PRs the user r
 | Memories | `memories/` in the config folder, and `.ReviewBuddy/memories/` in a repository checkout | Markdown, hand-editable |
 | User preferences | `ReviewBuddy` folder under XDG config (`$XDG_CONFIG_HOME` or `~/.config`) | conf file (TOML or INI-like; hand-editable) |
 
-Preferences include: default repository (used when a bare PR number is typed), theme mode (system/light/dark), per-repository personal code paths, poll interval, agent settings.
+Preferences include: default repository (used when a bare PR number is typed), theme mode (system/light/dark), per-repository personal code paths, poll interval, how long to keep Done PRs and archived conversations, agent settings.
 
 ## GitHub integration
 
