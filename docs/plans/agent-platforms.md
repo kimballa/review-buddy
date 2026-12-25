@@ -8,7 +8,8 @@ ReviewBuddy's review loop should not know which agent it drives. The user picks 
 or Claude, and ReviewBuddy runs that vendor's own unmodified CLI from the user's machine through the
 vendor's SDK. Only one platform runs reviews at a time, and switching needs a restart.
 
-This plan also adds `-X:key=value`, which overrides config for one run.
+This plan also adds `-X:key=value` to `review-buddy start`, which overrides config for one background
+run.
 
 Out of scope: reviewing with both platforms at once, converting native threads from one to the other,
 and bundling either CLI.
@@ -85,8 +86,11 @@ Otherwise a Claude model name reaches Codex between the save and the restart.
 
 ```sh
 review-buddy start -X:agent_platform=claude -X:claude.model=opus
-review-buddy -X:agent.sandbox_mode=workspace-write -X:poll_interval_seconds=30
+review-buddy start -X:agent.sandbox_mode=workspace-write -X:poll_interval_seconds=30
 ```
+
+Only `start` takes `-X`. The app reads its config from the file as before, and `review-buddy` with no
+arguments still prints help. Repeat `-X` as often as needed.
 
 - **Keys** are dotted TOML paths, as in the config file. The value is everything after the first `=`,
   read as TOML and otherwise taken as plain text, so `claude`, `true`, `30` and `["src/"]` all work.
@@ -99,29 +103,16 @@ review-buddy -X:agent.sandbox_mode=workspace-write -X:poll_interval_seconds=30
   what is on disk. A new `effective(config)` lays the overrides on top, and `ReviewService.config`
   always holds its result. Two places need care:
   - `updateConfig` assigns the saved file config to `this.config`, which would drop the overrides on
-    the first settings change, or even on a window resize.
+    any save.
   - `deleteOldConversations` rereads the file. It must honor `-X:delete_after_days=0`, since getting
     that wrong deletes data.
-- **Settings shows overridden fields as locked**, with "Set by -X for this run". The Auto toggle still
-  works, since it already has its own live state.
 - **They last for one process.** An app that takes over from a daemon does not inherit them. If
   ReviewBuddy is already running, `-X` is an error, because it would otherwise be ignored.
 
-### Launching
-
-**Today `review-buddy` with no arguments prints help and does not open the app.** Only
-`review-buddy-dev` and `review-buddy-prod` do. This plan changes it to open the app, with help still
-at `--help`. When ReviewBuddy is already running it says so and exits.
-
-| Entry point | Change |
-| --- | --- |
-| `review-buddy [-X...]` | Start the app detached. Packaged: `Contents/MacOS/ReviewBuddy`. Source checkout: Electron on the built output. Remove `ELECTRON_RUN_AS_NODE` from its environment first |
-| `review-buddy start [-X...]` | Append the overrides to `daemonCommand`; `daemon.ts` parses them |
-| `review-buddy-dev` and `-prod` | Pass a leading `-X:` through after `--`, so `electron-vite` does not read it |
-| Other commands | Reject `-X`; a running service would not see it |
-
-Overrides are taken out of the arguments before `parseArgs`, which would read `-X:foo` as a group of
-short flags. One parser in `src/shared/` serves the CLI, daemon and app.
+`start` appends the overrides to `daemonCommand`, and `daemon.ts` parses and applies them. Every other
+command rejects `-X`, since a running service would not see it. Overrides are taken out of the
+arguments before `parseArgs`, which would read `-X:foo` as a group of short flags. The CLI and daemon
+share one parser.
 
 ## The facade
 
@@ -253,16 +244,21 @@ runs first and cannot be skipped that way.
   resolving symlinks.
 - Other reads return `ask`, which reaches `canUseTool` and ReviewBuddy's existing approval card.
 - ReviewBuddy's own tools are allowed; they do their own authorization.
+- The user's MCP tools follow the user's own Claude permission rules. One that would prompt is denied,
+  as with Codex, because ReviewBuddy does not answer such prompts.
 - Everything else is denied. The hook sets `onFailure: "block"`, so a crash denies too.
 - Its timeout must be longer than `permission_panel_timeout`.
 
 | `sandbox_mode` | Claude |
 | --- | --- |
 | `read-only` | Read, Grep, Glob and Skill. **No shell** |
-| `workspace-write` | Adds Edit, Write and a sandboxed shell. Writes stay in the runtime directory. Home is unreadable apart from allowed paths. Network follows `network_access` |
+| `workspace-write` | Adds Edit, Write and a sandboxed shell. Writes stay in the runtime directory; the checkout stays readable only. Home is unreadable apart from allowed paths. Network follows `network_access` |
 | `danger-full-access` | `bypassPermissions`, no sandbox |
 
-Leaving the shell out of `read-only` differs from Codex, where the agent can run commands such as
+These modes mean the same as they do for Codex today, where `workspace-write` also covers only the
+runtime directory and only `danger-full-access` can change the checkout.
+
+The one difference is the shell. Leaving it out of `read-only` differs from Codex, where the agent can run commands such as
 `git log`. It means the default mode does not depend on Claude's shell sandbox, whose own
 documentation says it is not a security boundary. When a sandbox is needed but unavailable, the turn
 fails and never runs unsandboxed.
@@ -271,16 +267,18 @@ fails and never runs unsandboxed.
 its skills, so reviews load the checkout's `.claude/skills`. Those skills come from whatever is checked
 out there, and the user accepts that risk. `docs/config.md` should say so beside `working_directory`.
 
-The SDK also treats an added directory as a place the agent may edit. ReviewBuddy keeps the checkout
-read-only, as with Codex: the hook denies edits there and the shell sandbox gets it in `denyWrite`. A
-skill cannot loosen this, because its tool calls go through the same hook.
+The SDK also treats an added directory as a place the agent may edit. In `read-only`
+and `workspace-write`, ReviewBuddy prevents that, as with Codex: the hook denies edits there and the
+shell sandbox gets it in `denyWrite`. A skill cannot loosen this, because its tool calls go through the
+same hook.
 
 ### Settings and skills
 
 - Load the user's and the runtime's settings (`settingSources: ["user", "project"]`), so personal
   skills, plugins and `CLAUDE.md` apply as they do with Codex. The user's hooks also run.
-- Set `strictMcpConfig`. It keeps ReviewBuddy's own MCP server, and the user's other servers, out of
-  reviews.
+- Load the user's MCP servers, as Codex reviews do, but not ReviewBuddy's own external one. Name the
+  in-process server `reviewbuddy_internal` and put `reviewbuddy` in `deniedMcpServers`. In testing, two
+  servers named `reviewbuddy` had their tools merged, while this setup kept only the internal one.
 - Claude does not read `.agents/skills`. `prepareServiceFiles` links `.claude/skills` to it in the
   runtime directory. This worked in testing. Personal skills come from `~/.claude/skills`, so the
   skill list changes with the platform.
@@ -317,7 +315,7 @@ supported route.
 Each step is one PR that leaves the app working.
 
 1. **Config layout.** New sections and compatibility reads. Codex only, no dropdown yet.
-2. **`-X` and launching.** Independent of Claude and useful at once.
+2. **`-X` for `review-buddy start`.** Independent of Claude and useful at once.
 3. **Facade and migration.** Neutral names and platform-tagged threads, with no behavior change.
 4. **Reset and supersede.** The reset action, and archiving of superseded threads. Useful with Codex
    alone.
@@ -329,7 +327,7 @@ Each step is one PR that leaves the app working.
 ### Tests
 
 - **Config:** old files load as Codex settings and survive a round trip; a bad platform is an error.
-- **`-X`:** parsing, rejection, and that no save ever writes an override to disk.
+- **`-X`:** parsing, rejection by other commands, and that no save ever writes an override to disk.
 - **Switching:** the migration; moving, moving back with and without turns in between; a failed first
   turn that must not archive anything; cleanup with the old CLI missing.
 - **Reset:** no earlier message or report reaches a prompt, and issues survive.
@@ -341,7 +339,7 @@ Each step is one PR that leaves the app working.
 
 Checked on Linux with SDK 0.3.358 and CLI 2.1.358: running an external CLI without the bundled one,
 resuming, the missing-session message, archiving and deleting, JSON Schema tools, structured output
-with tools off, the skills link, and the permission behavior described above.
+with tools off, the skills link, MCP server filtering, and the permission behavior described above.
 
 Check on a Mac before starting step 5:
 
@@ -356,11 +354,12 @@ Check on a Mac before starting step 5:
 6. Do skill mentions in the middle of a prompt work? ReviewBuddy's templates put them after the
    system prompt.
 
-## Decisions to confirm
+## Decisions
 
-1. **No shell in Claude's `read-only` mode.** Recommended. The cost is no `git log` or `git blame`
-   unless the user chooses `workspace-write`.
-2. **The user's other MCP servers stay out of Claude reviews.** Recommended, since they can reach the
-   network. Codex reviews do load them today.
-3. **`review-buddy` with no arguments opens the app** instead of printing help.
-4. **Reset runs a new first look right away.** Recommended. The alternative is to wait for a message.
+Settled with the maintainer:
+
+1. Claude's `read-only` mode has no shell. `git log` and `git blame` need `workspace-write`.
+2. The user's MCP servers load in Claude reviews, as they do in Codex reviews.
+3. `-X` works only with `review-buddy start`, and `review-buddy` alone still prints help.
+4. Resetting a PR runs a new first look right away.
+5. Skills in the configured checkout load, and the user accepts the risk.
