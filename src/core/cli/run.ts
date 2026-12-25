@@ -132,10 +132,10 @@ async function fullKey(input: string, env: CliEnvironment): Promise<string> {
   });
 }
 
-function checkOverrides(overrides: string[], paths: AppPaths): void {
+function checkOverrides(overrides: string[], paths: AppPaths, file?: string): void {
   const config = new ConfigFile(paths.configFile).read();
   try {
-    applyOverrides(config, parseOverrides(overrides));
+    applyOverrides(file ? new ConfigFile(file).read(config) : config, parseOverrides(overrides));
   } catch (error) {
     throw new UsageError((error as Error).message, { cause: error });
   }
@@ -159,9 +159,9 @@ const COMMANDS: Record<string, Command> = {
     run: async (call) => {
       const { paths, daemonCommand } = call.env;
       // Checked here too, since the daemon could only report a mistake in its log.
-      if (call.overrides.length) checkOverrides(call.overrides, paths);
-      const file = call.config === undefined ? [] : ["--config", resolve(call.config)];
-      const overrides = [...file, ...call.overrides];
+      const path = call.config === undefined ? undefined : resolve(call.config);
+      if (path || call.overrides.length) checkOverrides(call.overrides, paths, path);
+      const overrides = [...(path ? ["--config", path] : []), ...call.overrides];
       const alreadyRunning = "ReviewBuddy is already running, so overrides would do nothing. Stop it first.";
       if (overrides.length && isServiceRunning(paths.databaseFile)) throw new Error(alreadyRunning);
       const changed = await startDaemon(paths, [...daemonCommand, ...overrides]);

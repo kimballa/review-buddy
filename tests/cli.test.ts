@@ -188,6 +188,10 @@ it("reports service state and errors as JSON", async () => {
 it("starts with -X overrides only when they are valid and can take effect", async () => {
   expect(await run("start", "-X:nope=1")).toMatchObject({ code: 2 });
   expect(await run("start", "-X:theme=neon")).toMatchObject({ code: 2 });
+  expect(await run("start", "--config", join(root, "none"))).toMatchObject({
+    code: 2,
+    stderr: expect.stringContaining("no config file"),
+  });
   expect(await run("status", "-X:theme=dark")).toMatchObject({
     code: 2,
     stderr: expect.stringContaining("status does not take -X"),
