@@ -91,7 +91,7 @@ interface Command {
 }
 
 async function ghLogin(config: AppConfig): Promise<string> {
-  const gh = checkToolPath(config.tools.ghPath, "gh_path");
+  const gh = checkToolPath(config.tools.ghPath, "[tools] gh_path");
   if (!gh.ok) throw new Error(gh.error);
   // Not the app's gh runner, which logs to stdout.
   const { stdout } = await promisify(execFile)(gh.path ?? "gh", ["api", "user", "--jq", ".login"], {
