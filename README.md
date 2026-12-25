@@ -64,23 +64,15 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
 - **New conversation** starts a private chat without a PR. Its title starts with the first line.
   A Codex CLI with isolated tool support can summarize the first accepted message in the background.
   The first-line title stays in place when managed Codex policy requires hooks.
-- **File → New Window** (⌘N on macOS, Ctrl+N on Windows and Linux) opens another view of the same
-  queue and conversations. Each window keeps its own PR selection, repository and state filters,
-  and unsent drafts.
 - **+** adds a PR: a number (in `default_repo`), `owner/repo#123`, or a GitHub PR URL.
 - The left pane groups PRs into categories. Drag rows to reorder them or move them between any two
   sections. Closed and merged PRs move to Done automatically and stop being polled.
-- ReviewBuddy permanently deletes finished work, including its Codex threads, after 30 days: PRs in
-  Done or untracked, and archived conversations. Change `delete_after_days`, or set it to 0 to keep it.
-- Use **+ TAG** (in the PR row or the conversation header) to add your own tags beside
-  agent-managed tags.
-- Each row has a CI dot that shows the last status and whether CI is running.
 - The right pane is a conversation with the agent: first look, follow-ups, your questions, and an
   activity feed. The agent revisits its recommendation when new commits arrive.
 - Agents tag PRs and give you a short read on what changed and where to look.
+- Use **+ TAG** (in the PR row or the conversation header) to add your own tags beside
+  agent-managed tags.
 - Ask ReviewBuddy in chat to launch a specialist reviewer for a focused review.
-- **Stop** interrupts an active turn. In the main conversation it also stops active specialists and
-  pauses queued work, including across restarts, until you click **Resume** or send a new message.
 - Use **Issues** to track findings from you, ReviewBuddy, and its specialist reviewers within each PR.
 - [Connect Codex or Claude Code via MCP](#mcp-setup) so your coding agent can add PRs and read ReviewBuddy’s
   findings, fix them in your checkout, and answer the ones it disagrees with.
