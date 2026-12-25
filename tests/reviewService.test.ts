@@ -228,15 +228,17 @@ function makeService(
   reviewAgent: ReviewAgent = agent,
   headless = false,
   overrides: string[] = [],
+  inactiveAgents: ReviewAgent[] = [],
 ): ReviewService {
   seedPrompts(dir);
   const configFile = new ConfigFile(join(dir, "config.toml"));
   return new ReviewService({
     promptsDir: dir,
-    skillRoots: [join(dir, "skills")],
+    personalSkillRoots: [join(dir, "skills")],
     store,
     github: new GhCliClient(stubGh),
     agent: reviewAgent,
+    inactiveAgents,
     configFile,
     config: applyOverrides(configFile.load(), parseOverrides(overrides)),
     configOverrides: parseOverrides(overrides),
@@ -3832,12 +3834,52 @@ it("deletes an expired chat and retries Codex threads it could not delete", asyn
     ok: true,
     prs: 0,
     chats: 0,
-    threadsLeft: true,
+    threadsLeft: { codex: 1 },
   });
 
   available = true;
   expect(await service.checkForOldConversations()).toEqual({ ok: true, prs: 0, chats: 0 });
   expect(store.threadsToDelete().map(({ id }) => id)).toEqual([]);
+  vi.useRealTimers();
+  service.close();
+  store.close();
+});
+
+it("cleans up threads of the platform that is not running, and keeps those whose CLI is gone", async () => {
+  const store = await Store.open(":memory:");
+  const inactive = new RecordingAgent();
+  inactive.setThreadArchived = vi.fn(async () => undefined);
+  inactive.deleteThread = vi.fn(async () => {
+    throw new Error("The Codex CLI is not installed.");
+  });
+  const close = vi.fn();
+  Object.assign(inactive, { close });
+  agent.platform = "claude";
+  agent.setThreadArchived = vi.fn(async () => undefined);
+  agent.deleteThread = vi.fn(async () => undefined);
+  const service = makeService(store, agent, false, [], [inactive]);
+  const key = service.newChat();
+  store.rememberThread(key, { platform: "codex", id: "codex-thread" });
+  store.rememberThread(key, { platform: "claude", id: "claude-thread" });
+
+  service.setChatDone(key, true);
+  await vi.waitFor(() => expect(store.pendingThreadArchives()).toEqual([]));
+  expect(inactive.setThreadArchived).toHaveBeenCalledExactlyOnceWith("codex-thread", true);
+  expect(agent.setThreadArchived).toHaveBeenCalledExactlyOnceWith("claude-thread", true);
+  await vi.waitFor(() => expect(close).toHaveBeenCalled());
+
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + 40 * 24 * 60 * 60 * 1000);
+  expect(await service.checkForOldConversations()).toEqual({
+    ok: true,
+    prs: 0,
+    chats: 1,
+    threadsLeft: { codex: 1 },
+  });
+  expect(agent.deleteThread).toHaveBeenCalledWith("claude-thread");
+  expect(store.threadsToDelete()).toEqual([
+    expect.objectContaining({ platform: "codex", id: "codex-thread" }),
+  ]);
   vi.useRealTimers();
   service.close();
   store.close();
@@ -4382,7 +4424,7 @@ it("invokes slash skills only for the requesting chat turn and preserves the ori
     patchText += "+ Run /audit\n";
     await service.addPr("o/r#7");
     await service.turns.whenIdle("o/r#7");
-    expect(agent.contexts[0].skills).toBeUndefined();
+    expect(agent.contexts[0].skills).toEqual([]);
     for (const key of ["o/r#7", service.newChat()]) {
       service.sendMessage(key, "Please /audit");
       await service.turns.whenIdle(key);
@@ -4398,6 +4440,31 @@ it("invokes slash skills only for the requesting chat turn and preserves the ori
   } finally {
     store.close();
   }
+});
+
+it("puts the skills into the prompt when tools are off", async () => {
+  const store = await Store.open(":memory:");
+  const configFile = new ConfigFile(join(dir, "config.toml"));
+  const config = configFile.load();
+  configFile.save({ ...config, agent: { ...config.agent, maxToolCalls: 0 } });
+  for (const [name, text] of [
+    ["audit", "Check boundaries. Apply [depth](../depth/SKILL.md) and [gone](../gone/SKILL.md)."],
+    ["depth", "Read closely. See [audit](../audit/SKILL.md)."],
+    ["other", "Unrelated."],
+  ]) {
+    mkdirSync(join(dir, "skills", name), { recursive: true });
+    writeFileSync(join(dir, "skills", name, "SKILL.md"), text);
+  }
+  const service = makeService(store);
+  const key = service.newChat();
+  service.sendMessage(key, "Please /audit");
+  await service.turns.whenIdle(key);
+  const prompt = agent.prompts.at(-1)!;
+  expect(prompt.match(/Check boundaries\./g)).toHaveLength(1);
+  expect(prompt).toContain("Read closely.");
+  expect(prompt).not.toContain("Unrelated.");
+  service.close();
+  store.close();
 });
 
 it("lists effective reviewer scopes and progressively discloses prompts in standalone and PR chat", async () => {

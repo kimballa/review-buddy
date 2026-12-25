@@ -11,7 +11,7 @@ import { intakeHandlers, startPrIntake } from "../mcp/prIntake";
 import { resolveAppPaths } from "../paths";
 import { ReviewService } from "../reviewService";
 import { lockReviewService } from "../reviewServiceLock";
-import { createAgent, createGitHub, logToolPaths, prepareServiceFiles } from "../serviceHost";
+import { createAgents, createGitHub, logToolPaths, prepareServiceFiles } from "../serviceHost";
 import type { Installation } from "../serviceHost";
 import { applyLoginShellPath } from "../shellPath";
 import { Store } from "../store";
@@ -62,7 +62,6 @@ async function main(): Promise<void> {
   try {
     await applyLoginShellPath();
     const store = await Store.open(databaseFile);
-    const files = prepareServiceFiles(paths, installation);
     const configFile = new ConfigFile(paths.configFile);
     const overrides = parseOverrides(process.argv.slice(2));
     const saved = configFile.load();
@@ -72,12 +71,13 @@ async function main(): Promise<void> {
     }
     const config = applyOverrides(saved, overrides);
     addLogSecret(config.agent.githubToken);
+    const files = prepareServiceFiles(paths, installation, config.agentPlatform);
     logToolPaths(config, installation.packaged);
     service = new ReviewService({
       ...files,
       store,
       github: createGitHub(config),
-      agent: createAgent(config, files),
+      ...createAgents(config, files),
       configFile,
       configOverrides: overrides,
       config,

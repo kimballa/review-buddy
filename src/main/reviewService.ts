@@ -2,6 +2,7 @@
 
 import { COULD_NOT_RUN, NOT_SENT, RECOVERY_FAILED } from "./readPrs";
 import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { nextLastCiResult } from "../shared/ciStatus";
 import { findFile, hunkRanges } from "../shared/codeRefs";
 import { classifyGhError } from "../shared/ghAuth";
@@ -30,6 +31,7 @@ import {
   ISSUE_RESOLUTION_TITLES,
 } from "../shared/types";
 import type {
+  AgentPlatform,
   Issue,
   Tip,
   ToolPermission,
@@ -73,6 +75,7 @@ import {
   settingsView,
   validateReviewers,
   reviewersFor,
+  checkoutPath,
 } from "./config";
 import type { AgentTurnSettings, AppConfig, ConfigFile } from "./config";
 import { applyOverrides } from "./configOverrides";
@@ -80,7 +83,13 @@ import type { ConfigOverride } from "./configOverrides";
 import { diffAnchor, GhCommentError, isDiffTooLarge, MAX_PR_DIFF_FILES } from "./github";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot, ReviewPatch } from "./github";
 import { elapsed, errorText, log } from "./log";
-import { resolveChatSkills, findSkills, UnavailableSkillError, type SkillIndex } from "./skillFiles";
+import {
+  resolveChatSkills,
+  findSkills,
+  skillText,
+  UnavailableSkillError,
+  type SkillIndex,
+} from "./skillFiles";
 import {
   preamble,
   wholePrContext,
@@ -91,7 +100,7 @@ import {
   followUpPrompt,
   issueResponsePrompt,
 } from "./skills";
-import type { PrDetails, PromptContext } from "./skills";
+import type { Operation, PrDetails, PromptContext } from "./skills";
 import { PatchFiles, patchPreview } from "./patchFiles";
 import type { AgentThread, PendingChatReview, Store } from "./store";
 import {
@@ -107,10 +116,17 @@ import {
   requestedReviewer,
 } from "./reviewTools";
 import { formatMemories, globalMemoriesDir, loadMemories, saveMemory } from "./memories";
-import { hasCodexMcp, registerMcp } from "./mcp/mcpSetup";
+import { hasMcp, registerMcp } from "./mcp/mcpSetup";
 import { ReviewWave, type ReviewSnapshot } from "./reviewWave";
 import { TurnQueue } from "./turnQueue";
 import type { TurnJob } from "./turnQueue";
+
+/** A prompt template as the user wrote it, and as sent, with the skills it names. */
+interface LoadedPrompt {
+  template: string;
+  text: string;
+  skills: { name: string; path: string }[];
+}
 
 /** Dependencies for the review service. */
 export interface ReviewServiceDeps {
@@ -120,6 +136,8 @@ export interface ReviewServiceDeps {
   github: GitHubClient;
   /** Agent used for every turn. */
   agent: ReviewAgent;
+  /** Agents of the other platforms, only to archive or delete the threads they left behind. */
+  inactiveAgents?: readonly ReviewAgent[];
   /** Config file used to persist preference changes. */
   configFile: ConfigFile;
   /** Configuration loaded at startup, with any overrides applied. */
@@ -129,7 +147,9 @@ export interface ReviewServiceDeps {
   /** Database path shown in settings. */
   databasePath: string;
   promptsDir: string;
-  skillRoots?: readonly string[];
+  /** ReviewBuddy's own skills, which the agent's runtime provides. */
+  builtInSkills?: SkillIndex;
+  personalSkillRoots?: readonly string[];
   packaged?: boolean;
   /** Directory holding the built `mcp/mcp.js` that SetupMcp registers. */
   mainDir: string;
@@ -276,7 +296,7 @@ export class ReviewService {
       const repos = this.deps.store.listPrs().map(({ repo }) => repo);
       const revision = randomUUID();
       this.settingsDrafts.set(windowId, { revision, config });
-      return { ok: true, settings: settingsView(config, repos), revision };
+      return { ok: true, settings: settingsView(config, repos, this.deps.agent.platform), revision };
     } catch (error: unknown) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
@@ -968,32 +988,59 @@ export class ReviewService {
     const result = this.deleteOldConversations();
     if (!result.ok) return result;
     await this.deleteAgentThreads();
-    const left = this.deps.agent.deleteThread && this.deps.store.threadsToDelete().length;
-    return left ? { ...result, threadsLeft: true } : result;
+    if (!this.threadOwners().some((owner) => owner.deleteThread)) return result;
+    const threadsLeft: Partial<Record<AgentPlatform, number>> = {};
+    for (const { platform } of this.deps.store.threadsToDelete()) {
+      if (platform !== "unknown") threadsLeft[platform] = (threadsLeft[platform] ?? 0) + 1;
+    }
+    return Object.keys(threadsLeft).length ? { ...result, threadsLeft } : result;
   }
+
+  private threadOwners(): readonly ReviewAgent[] {
+    return [this.deps.agent, ...(this.deps.inactiveAgents ?? [])];
+  }
+
+  /** The agent that can archive and delete a platform's threads. */
+  private threadOwner(platform: AgentThread["platform"]): ReviewAgent | undefined {
+    return this.threadOwners().find((agent) => agent.platform === platform);
+  }
+
+  /** Ends any process that cleanup started, once no cleanup needs it. The agent can start another. */
+  private closeInactiveAgents(): void {
+    if (this.deletingThreads || this.archiveSyncs.size) return;
+    for (const agent of this.deps.inactiveAgents ?? []) agent.close?.();
+  }
+
+  private deletingThreads = false;
 
   /** Runs one cleanup after another, so threads queued during a run are not missed. */
   private deleteAgentThreads(): Promise<void> {
-    this.threadDeletion = this.threadDeletion.then(() => this.drainThreadDeletions());
+    this.threadDeletion = this.threadDeletion.then(async () => {
+      this.deletingThreads = true;
+      await this.drainThreadDeletions();
+      this.deletingThreads = false;
+      this.closeInactiveAgents();
+    });
     return this.threadDeletion;
   }
 
   private async drainThreadDeletions(): Promise<void> {
-    const { agent, store } = this.deps;
-    if (!agent.deleteThread) return;
+    const { store } = this.deps;
     const tried = new Set<string>();
     try {
       // Read again each time: more can be queued while the agent is working.
-      const next = (): string | undefined =>
-        store.threadsToDelete().find(({ id, platform }) => platform === agent.platform && !tried.has(id))?.id;
-      let threadId: string | undefined;
-      while (!this.closed && (threadId = next())) {
-        tried.add(threadId);
+      const next = (): AgentThread | undefined => store.threadsToDelete().find(({ id }) => !tried.has(id));
+      let thread: AgentThread | undefined;
+      while (!this.closed && (thread = next())) {
+        const { id, platform } = thread;
+        tried.add(id);
         try {
-          await agent.deleteThread(threadId);
-          if (!this.closed) store.finishThreadDelete(threadId);
+          const owner = this.threadOwner(platform);
+          if (!owner?.deleteThread) continue;
+          await owner.deleteThread(id);
+          if (!this.closed) store.finishThreadDelete(id);
         } catch (error: unknown) {
-          log.warn("agent", `could not delete a ${agent.name} thread: ${errorText(error)}`);
+          log.warn("agent", `could not delete a ${platform} thread: ${errorText(error)}`);
         }
       }
     } catch (error: unknown) {
@@ -1109,18 +1156,46 @@ export class ReviewService {
 
   private readonly knownSkills = new Set<string>();
 
-  async skills(refresh = false): Promise<SkillIndex> {
-    const { agent, skillRoots = [] } = this.deps;
-    const local = findSkills(skillRoots);
-    if (!agent.listSkills) return local;
+  /**
+   * Lists the skills the agent can use.
+   *
+   * @param key PR whose checkout can add skills.
+   * @param refresh Asks the agent again instead of using its last answer.
+   */
+  async skills(key?: string, refresh = false): Promise<SkillIndex> {
+    const { agent, builtInSkills = new Map(), personalSkillRoots = [], store } = this.deps;
+    const repo = key && store.getPr(key)?.repo.toLowerCase();
+    const checkout = repo && this.config.repositories[repo]?.workingDirectory;
+    const local = findSkills([
+      ...personalSkillRoots,
+      ...(checkout && agent.checkoutSkills
+        ? [join(checkoutPath(checkout, process.cwd()), agent.checkoutSkills)]
+        : []),
+    ]);
+    // No other skill can replace one of ReviewBuddy's own.
+    if (!agent.listSkills) return new Map([...local, ...builtInSkills]);
     // Remember unavailable and previously offered names so a stale selection never silently disappears.
-    for (const name of local.keys()) this.knownSkills.add(name);
+    for (const name of [...local.keys(), ...builtInSkills.keys()]) this.knownSkills.add(name);
     const enabled = new Map<string, string>();
     for (const [name, path] of await agent.listSkills(refresh)) {
       this.knownSkills.add(name);
       if (path) enabled.set(name, path);
     }
-    return enabled;
+    return new Map([...enabled, ...builtInSkills]);
+  }
+
+  /** Reads a prompt template, naming ReviewBuddy's own skills so that no other skill can replace them. */
+  private loadPrompt(operation: Operation): LoadedPrompt {
+    const { builtInSkills = new Map(), promptsDir } = this.deps;
+    const template = templateFor(operation, promptsDir);
+    const { messages, skills } = resolveChatSkills([template], builtInSkills, undefined, (skill) =>
+      this.mentionSkill(skill),
+    );
+    return { template, text: messages[0], skills };
+  }
+
+  private mentionSkill(skill: string): string {
+    return this.deps.agent.mentionSkill?.(skill) ?? "/" + skill;
   }
 
   private async summarizeChat(key: string, body: string): Promise<void> {
@@ -1145,10 +1220,10 @@ export class ReviewService {
   }
 
   setChatDone(key: string, done: boolean): void {
-    const { store, agent, onChange } = this.deps;
+    const { store, onChange } = this.deps;
     const changed = store.transaction(() => {
       if (!store.setChatDone(key, done)) return false;
-      if (agent.setThreadArchived) store.queueThreadArchive(key);
+      if (this.canArchive()) store.queueThreadArchive(key);
       return true;
     });
     if (!changed) return;
@@ -1157,8 +1232,12 @@ export class ReviewService {
     if (done) this.deleteOldConversations();
   }
 
+  private canArchive(): boolean {
+    return this.threadOwners().some((owner) => owner.setThreadArchived);
+  }
+
   private async syncThreadArchive(key: string, attempt = 0): Promise<void> {
-    if (this.closed || !this.deps.agent.setThreadArchived) return;
+    if (this.closed || !this.canArchive()) return;
     // The queue can still be saving the IDs of new specialist threads.
     await this.queue.whenIdle(key);
     await this.archiveSyncs.get(key);
@@ -1178,32 +1257,36 @@ export class ReviewService {
       await sync;
     } finally {
       this.archiveSyncs.delete(key);
+      this.closeInactiveAgents();
     }
   }
 
   private async syncThreads(key: string, done: boolean, attempt: number): Promise<void> {
     const { agent, store, onChange } = this.deps;
     let failed: "archive" | "unarchive" | undefined;
-    const threads = store
-      .threadsNeedingArchiveChange(key, done)
-      .filter(({ platform }) => platform === agent.platform);
+    let waiting = false;
+    const threads = store.threadsNeedingArchiveChange(key, done);
     // Codex can cascade a parent archive. Handle the descendants we know about first.
     const ordered = [
       ...threads.filter(({ archived }) => archived).reverse(),
       ...threads.filter(({ archived }) => !archived),
     ];
-    for (const { id, archived } of ordered) {
+    for (const { id, platform, archived } of ordered) {
       if (this.closed || store.isDone(key) !== done || this.queue.activity(key).running) return;
+      const change = archived ? "archive" : "unarchive";
       try {
-        await this.archiveThread(key, id, archived);
+        const owner = this.threadOwner(platform);
+        if (owner) await this.archiveThread(key, id, archived, owner);
       } catch (error: unknown) {
-        failed = archived ? "archive" : "unarchive";
-        log.warn("agent", `${key} could not ${failed} a ${agent.name} thread: ${errorText(error)}`);
+        // The user may have removed the other platform's CLI, so its threads wait for the next start.
+        if (platform === agent.platform) failed = change;
+        else waiting = true;
+        log.warn("agent", `${key} could not ${change} a ${platform} thread: ${errorText(error)}`);
       }
     }
     if (this.closed || store.isDone(key) !== done || this.queue.activity(key).running) return;
     if (!failed) {
-      store.finishThreadArchive(key);
+      if (!waiting) store.finishThreadArchive(key);
       return;
     }
     const delay = ARCHIVE_RETRY_DELAYS_MS[attempt];
@@ -1219,8 +1302,13 @@ export class ReviewService {
     onChange(key);
   }
 
-  private async archiveThread(key: string, threadId: string, archived: boolean): Promise<void> {
-    const { agent, store } = this.deps;
+  private async archiveThread(
+    key: string,
+    threadId: string,
+    archived: boolean,
+    agent = this.deps.agent,
+  ): Promise<void> {
+    const { store } = this.deps;
     if (this.closed || !agent.setThreadArchived) return;
     // The agent can apply the change even when we never receive its reply.
     store.beginThreadArchiveChange(key, threadId);
@@ -1244,7 +1332,7 @@ export class ReviewService {
     const pr = store.getPr(key);
     if (!pr && !store.hasChat(key)) return null;
     const eligible: Tip[] = [];
-    if (!demo && !hasCodexMcp()) eligible.push("mcp");
+    if (!demo && !hasMcp(this.deps.agent.platform)) eligible.push("mcp");
     if (pr) {
       if (!this.config.repositories[pr.repo.toLowerCase()]?.workingDirectory) eligible.push("checkout");
       else if (!reviewersFor(this.config.reviewAgents, pr.repo).length) eligible.push("reviewers");
@@ -1796,7 +1884,7 @@ export class ReviewService {
         this.queue.requestReviewerSelection(key, id);
       }
       this.queue.startPending();
-      if (this.deps.agent.setThreadArchived) {
+      if (this.canArchive()) {
         for (const key of store.threadArchivesToReconcile()) void this.syncThreadArchive(key);
       }
     }
@@ -1824,7 +1912,7 @@ export class ReviewService {
     for (const wave of this.waves.values()) wave.parent.abort();
     for (const tracking of this.trackingLifetimes.values()) tracking.abort();
     this.trackingLifetimes.clear();
-    this.deps.agent.close?.();
+    for (const agent of this.threadOwners()) agent.close?.();
   }
 
   /** Stops the periodic poll. */
@@ -2123,7 +2211,7 @@ export class ReviewService {
     if (archiveSync) await archiveSync;
     const tracked = this.deps.store.getPr(key);
     if (!tracked && !this.deps.store.hasChat(key)) return;
-    if (this.deps.agent.setThreadArchived && this.deps.store.isDone(key)) {
+    if (this.canArchive() && this.deps.store.isDone(key)) {
       this.deps.store.queueThreadArchive(key);
     }
     const wave = new ReviewWave(tracked?.headSha ?? "", ++this.nextTurnId);
@@ -2166,9 +2254,9 @@ export class ReviewService {
           : job.messages.some((m) => m.includes("/"))
             ? resolveChatSkills(
                 job.messages,
-                await this.skills(true),
+                await this.skills(key, true),
                 this.deps.agent.listSkills ? this.knownSkills : undefined,
-                (skill) => this.deps.agent.mentionSkill?.(skill) ?? "/" + skill,
+                (skill) => this.mentionSkill(skill),
               )
             : { messages: job.messages, skills: [] };
       wave.parent.signal.throwIfAborted();
@@ -2263,7 +2351,7 @@ export class ReviewService {
           ({ reviewer, role, id, reviewerDiff }) =>
             reviewerDiff === diff && reviewer && (role === "agent" || (role === "system" && id > approvedAt)),
         );
-        const template = templateFor("specialist-review", this.deps.promptsDir);
+        const specialist = this.loadPrompt("specialist-review");
         if (
           request.reviewerRequest === "queued" &&
           !store.changeReviewerRequest(key, request.id, "queued", "running")
@@ -2276,7 +2364,7 @@ export class ReviewService {
           patch,
           reviewers,
           { id: request.id, diff, outcomes, mode: "approval" },
-          template,
+          specialist,
         );
         return;
       }
@@ -2299,10 +2387,10 @@ export class ReviewService {
       const threadId: string = this.reviewThreadId(key);
       const lostPatch = this.patchFiles.lostFiles(key);
       let prompt: string;
-      const template = templateFor(
+      const loaded = this.loadPrompt(
         job.kind === "firstLook" ? "on-first-look" : job.kind === "followUp" ? "on-new-patch" : "on-message",
-        this.deps.promptsDir,
       );
+      const { template } = loaded;
       let firstLook: ReviewSnapshot | undefined;
       let reviewedSha: string | undefined;
       let reviewIncomplete: boolean | undefined;
@@ -2316,7 +2404,7 @@ export class ReviewService {
           (previewContext.toolsDisabled === true && previewContext.patchPreview?.text !== patch);
         wave.head = details.headSha;
         firstLook = { details, patch };
-        prompt = firstLookPrompt(previewContext, patch, details, template);
+        prompt = firstLookPrompt(previewContext, patch, details, loaded.text);
         reviewedSha = details.headSha;
         this.handOff(key, "first look", template);
       } else if (job.kind === "followUp") {
@@ -2373,8 +2461,8 @@ export class ReviewService {
             details,
           },
           (!threadId || lostPatch || previousIncomplete) && !template.includes("[PATCH]")
-            ? template + "\n\n[PATCH]"
-            : template,
+            ? loaded.text + "\n\n[PATCH]"
+            : loaded.text,
         );
         if (deferredFollowUp?.issueBaselines) {
           prompt +=
@@ -2387,7 +2475,7 @@ export class ReviewService {
       } else {
         prompt =
           job.kind === "chat"
-            ? chatPrompt(chat?.messages ?? job.messages, context, template)
+            ? chatPrompt(chat?.messages ?? job.messages, context, loaded.text)
             : issueResponsePrompt(context, disputed!, response!.message, pr.lastReviewedSha);
         if (!threadId || lostPatch) {
           const details = await this.prDetails(pr);
@@ -2425,8 +2513,11 @@ export class ReviewService {
             }
           : undefined;
       wave.readOnlyTools = !!response;
+      const skills = [...(response ? [] : loaded.skills), ...(chat?.skills ?? [])].filter(
+        ({ name }, index, all) => all.findIndex((skill) => skill.name === name) === index,
+      );
       const reply = await this.runAgent(
-        { prKey: key, threadId, history, onChatDelivery, skills: chat?.skills },
+        { prKey: key, threadId, history, onChatDelivery, skills },
         prompt,
         undefined,
         job.kind === "chat",
@@ -2636,7 +2727,7 @@ export class ReviewService {
           snapshot.details,
           snapshot.patch,
           automatic,
-          templateFor("specialist-review", this.deps.promptsDir),
+          this.loadPrompt("specialist-review"),
           { id: pending.id, diff: pending.head, outcomes: [], mode: "automatic" },
         );
         wave.parent.signal.throwIfAborted();
@@ -2652,7 +2743,7 @@ export class ReviewService {
     const interrupted = related.flatMap((m) => (m.launch && !finished.has(m.launch) ? [m.launch] : []));
     let reply: AgentReply | undefined;
     if (feedback.length) {
-      const template = templateFor("combine-reviews", this.deps.promptsDir);
+      const { text, skills } = this.loadPrompt("combine-reviews");
       const patchContext = plan
         ? wholePrContext(
             this.withPatchPreview(plan.context, plan.snapshot.patch),
@@ -2661,7 +2752,12 @@ export class ReviewService {
           )
         : pending.context;
       reply = await this.runAgent(
-        { prKey: key, threadId: this.reviewThreadId(key), history: this.mainHistory(key) },
+        {
+          prKey: key,
+          threadId: this.reviewThreadId(key),
+          history: this.mainHistory(key),
+          skills,
+        },
         "Recover interrupted triage for revision " +
           pending.head +
           ". Use only these reports and this patch. Check existing issues before filing findings.\n\n" +
@@ -2669,7 +2765,7 @@ export class ReviewService {
           "\n\n" +
           patchContext +
           "\n" +
-          expand(template, { FEEDBACK: JSON.stringify(feedback) }),
+          expand(text, { FEEDBACK: JSON.stringify(feedback) }),
         undefined,
         false,
         pending.head,
@@ -2786,7 +2882,7 @@ export class ReviewService {
         details,
         patch,
         [selected],
-        templateFor("specialist-review", this.deps.promptsDir),
+        this.loadPrompt("specialist-review"),
         { id: wave.requestId, diff: wave.head, outcomes: [] },
         signal,
       );
@@ -2848,7 +2944,7 @@ export class ReviewService {
           );
           await registerMcp(
             client,
-            this.config.codex.path,
+            this.config[client].path,
             this.deps.databasePath,
             !!this.deps.packaged,
             signal,
@@ -3030,6 +3126,10 @@ export class ReviewService {
     }
     const maxToolCalls = this.config.agent.maxToolCalls;
     try {
+      if (maxToolCalls === 0 && conversation.skills?.length)
+        prompt +=
+          "\n\nTools are off, so these are the skills named above:\n\n" +
+          skillText(conversation.skills.map(({ path }) => path));
       const reply = await this.deps.agent.runTurn(
         {
           ...conversation,
@@ -3060,6 +3160,8 @@ export class ReviewService {
               true,
               { reviewer, nativeThreadId, readPaths: paths },
             ),
+          onToolApproval: (requestSignal, tool, detail) =>
+            this.authorize(AbortSignal.any([signal, requestSignal]), key, tool, detail, true, { reviewer }),
           onTool: (description, call) => {
             if (
               trackingSignal.aborted ||
@@ -3248,14 +3350,14 @@ export class ReviewService {
     const reviewers = reviewersFor(this.config.reviewAgents, pr.repo);
     if (!reviewers.length || !this.config.reviewerHardLimit) return;
     const { key } = pr;
-    const { store, onChange, promptsDir } = this.deps;
+    const { store, onChange } = this.deps;
     let names: unknown[];
     try {
-      const choose = templateFor("choose-reviewers", promptsDir);
+      const { template, text, skills } = this.loadPrompt("choose-reviewers");
       const table = reviewers.map(({ name, trigger }) => ({ name, trigger }));
-      this.handOff(key, "choosing reviewers", choose);
+      this.handOff(key, "choosing reviewers", template);
       const threadId = this.reviewThreadId(key);
-      const instructions = expand(choose, { REVIEWERS: JSON.stringify(table, null, 2) });
+      const instructions = expand(text, { REVIEWERS: JSON.stringify(table, null, 2) });
       const select = (threadId: string): Promise<AgentReply> =>
         this.runAgent(
           {
@@ -3263,6 +3365,7 @@ export class ReviewService {
             threadId,
             history: this.mainHistory(key),
             reviewerNames: table.map((row) => row.name),
+            skills,
           },
           threadId && !this.patchFiles.lostFiles(key)
             ? instructions
@@ -3352,7 +3455,7 @@ export class ReviewService {
     details: ReviewSnapshot["details"],
     patch: string,
     selected: Reviewer[],
-    template: string,
+    { template, text, skills }: LoadedPrompt,
     request?: { id: number; diff: string; outcomes: ConversationMessage[]; mode?: "approval" | "automatic" },
     signal?: AbortSignal,
   ): Promise<Array<{ name: string; feedback: string }>> {
@@ -3396,8 +3499,16 @@ export class ReviewService {
         onChange(key);
         try {
           const reply = await this.runAgent(
-            { prKey: key, threadId: "", history: [], model, reasoning, signal: turnSignal },
-            firstLookPrompt(previewContext, patch, details, template, instruction),
+            {
+              prKey: key,
+              threadId: "",
+              history: [],
+              model,
+              reasoning,
+              signal: turnSignal,
+              skills,
+            },
+            firstLookPrompt(previewContext, patch, details, text, instruction),
             name,
             false,
             details.headSha,
@@ -3442,19 +3553,19 @@ export class ReviewService {
     patch: string,
     selected: Reviewer[],
     request: { id: number; diff: string; outcomes: ConversationMessage[]; mode: "approval" | "automatic" },
-    template: string = templateFor("specialist-review", this.deps.promptsDir),
+    specialist: LoadedPrompt = this.loadPrompt("specialist-review"),
   ): Promise<void> {
     const { key } = pr;
-    const { store, promptsDir } = this.deps;
+    const { store } = this.deps;
     const metadata = { reviewerRequestId: request.id, reviewerDiff: request.diff };
-    const feedback = await this.collectReviews(pr, context, details, patch, selected, template, request);
+    const feedback = await this.collectReviews(pr, context, details, patch, selected, specialist, request);
     this.waves.get(key)?.parent.signal.throwIfAborted();
     let reply: AgentReply | undefined;
     if (feedback.length) {
-      const combine = templateFor("combine-reviews", promptsDir);
-      this.handOff(key, "combining specialist feedback", combine);
+      const { template, text, skills } = this.loadPrompt("combine-reviews");
+      this.handOff(key, "combining specialist feedback", template);
       const threadId = this.reviewThreadId(key);
-      const instructions = expand(combine, { FEEDBACK: JSON.stringify(feedback, null, 2) });
+      const instructions = expand(text, { FEEDBACK: JSON.stringify(feedback, null, 2) });
       const patchContext =
         !threadId || request.mode === "approval"
           ? "\n\n" +
@@ -3463,7 +3574,7 @@ export class ReviewService {
             wholePrContext(this.withPatchPreview(context, patch), details, patch)
           : "";
       reply = await this.runAgent(
-        { prKey: key, threadId, history: this.mainHistory(key) },
+        { prKey: key, threadId, history: this.mainHistory(key), skills },
         instructions + patchContext,
         undefined,
         false,

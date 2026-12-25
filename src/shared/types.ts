@@ -301,8 +301,9 @@ export const COMMENT_OUTCOME_UNKNOWN =
 
 /** Result of deleting long-finished PRs on request. */
 export type DeleteOldResult =
-  /** `threadsLeft` is set when the agent could not delete every thread; a later run retries. */
-  { ok: true; prs: number; chats: number; threadsLeft?: true } | { ok: false; error: string };
+  /** `threadsLeft` counts the threads that could not be deleted yet; a later run retries. */
+  | { ok: true; prs: number; chats: number; threadsLeft?: Partial<Record<AgentPlatform, number>> }
+  | { ok: false; error: string };
 
 /** Result of an add-PR request. */
 export type AddPrResult =
@@ -312,6 +313,12 @@ export type AddPrResult =
 
 /** Program that runs agent turns: `codex`, `claude`, or `fake` for canned replies. */
 export type AgentPlatform = "codex" | "claude" | "fake";
+
+export const PLATFORM_NAMES: Readonly<Record<AgentPlatform, string>> = {
+  codex: "Codex",
+  claude: "Claude",
+  fake: "Fake agent",
+};
 
 /** Model names and reasoning levels are specific to a platform. Blank values inherit. */
 export interface ReviewerModel {

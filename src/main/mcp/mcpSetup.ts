@@ -4,12 +4,18 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { parse } from "smol-toml";
-import { resolveCodexPath } from "../toolPaths";
+import type { AgentPlatform } from "../../shared/types";
+import { codexHome } from "../skillFiles";
+import { resolveClaudePath, resolveCodexPath } from "../toolPaths";
 
-export function hasCodexMcp(): boolean {
+/** Whether the user's own sessions of the running platform can already read ReviewBuddy's findings. */
+export function hasMcp(platform: AgentPlatform | "unknown"): boolean {
   try {
-    const home = process.env.CODEX_HOME || join(homedir(), ".codex");
-    const servers = parse(readFileSync(join(home, "config.toml"), "utf8")).mcp_servers;
+    const servers: unknown =
+      platform === "claude"
+        ? JSON.parse(readFileSync(join(process.env.CLAUDE_CONFIG_DIR || homedir(), ".claude.json"), "utf8"))
+            .mcpServers
+        : parse(readFileSync(join(codexHome(process.env, homedir()), "config.toml"), "utf8")).mcp_servers;
     return !!servers && typeof servers === "object" && "reviewbuddy" in servers;
   } catch (error) {
     // A broken or inaccessible config is not evidence that setup is missing.
@@ -19,7 +25,7 @@ export function hasCodexMcp(): boolean {
 
 export async function registerMcp(
   client: "codex" | "claude",
-  codexPath: string,
+  configuredPath: string,
   databasePath: string,
   packaged: boolean,
   signal: AbortSignal,
@@ -40,12 +46,10 @@ export async function registerMcp(
     "--database",
     databasePath,
   ];
-  let binary: string = client;
-  if (client === "codex") {
-    const resolution = resolveCodexPath(codexPath);
-    if (!resolution.ok) throw new Error(resolution.error);
-    binary = resolution.path ?? client;
-  }
+  const resolution =
+    client === "codex" ? resolveCodexPath(configuredPath) : resolveClaudePath(configuredPath);
+  if (!resolution.ok) throw new Error(resolution.error);
+  const binary = resolution.path ?? client;
   try {
     await promisify(execFile)(binary, args, { signal, timeout: 15000 });
   } catch {

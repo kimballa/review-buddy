@@ -390,7 +390,7 @@ export function renderConfig(config: AppConfig): string {
   return `# ReviewBuddy preferences. Hand-editable; ReviewBuddy rewrites this file when you change
 # preferences in the app or approve an agent config proposal.
 
-# Program that reviews PRs: "codex" (your Codex CLI and login) or "fake" (canned replies). Restart to apply.
+# Program that reviews PRs: "codex" or "claude", which run your own CLI and login. Restart to apply.
 agent_platform = ${tomlValue(config.agentPlatform)}
 
 # Repository used when you add a bare PR number, e.g. "kimballa/review-buddy".
@@ -572,7 +572,11 @@ export function applyConfigChange(
   }
 }
 
-export function settingsView(config: AppConfig, trackedRepos: string[]): SettingsView {
+export function settingsView(
+  config: AppConfig,
+  trackedRepos: string[],
+  runningPlatform: SettingsView["runningPlatform"] = config.agentPlatform,
+): SettingsView {
   const { agent, tools, repositories } = config;
   const knownRepos = new Set(
     [config.defaultRepo, ...trackedRepos, ...config.reviewAgents.map(({ repo }) => repo)]
@@ -596,9 +600,15 @@ export function settingsView(config: AppConfig, trackedRepos: string[]): Setting
     reviewerSoftLimit: config.reviewerSoftLimit,
     reviewerHardLimit: config.reviewerHardLimit,
     reviewerLogin: config.reviewerLogin,
+    runningPlatform,
+    // The file's own choice. An unreadable one never gets this far.
+    agentPlatform: config.agentPlatform === "unknown" ? "codex" : config.agentPlatform,
     codexPath: config.codex.path,
     codexModel: config.codex.model,
     codexReasoningEffort: config.codex.reasoningEffort,
+    claudePath: config.claude.path,
+    claudeModel: config.claude.model,
+    claudeReasoningEffort: config.claude.reasoningEffort,
     sandboxMode: agent.sandboxMode,
     networkAccess: agent.networkAccess,
     hasGithubToken: !!agent.githubToken,
@@ -630,9 +640,13 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
     "reviewerSoftLimit",
     "reviewerHardLimit",
     "reviewerLogin",
+    "agentPlatform",
     "codexPath",
     "codexModel",
     "codexReasoningEffort",
+    "claudePath",
+    "claudeModel",
+    "claudeReasoningEffort",
     "sandboxMode",
     "networkAccess",
     "ghPath",
@@ -767,6 +781,19 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
         fields.maxToolCalls === undefined ? config.agent.maxToolCalls : toolCallLimit(fields.maxToolCalls),
       githubToken: editedText("githubToken", "GitHub token", config.agent.githubToken),
     },
+    agentPlatform:
+      fields.agentPlatform === undefined
+        ? config.agentPlatform
+        : parsePlatform(fields.agentPlatform, undefined),
+    claude: {
+      path: editedText("claudePath", "Claude path", config.claude.path),
+      model: editedText("claudeModel", "Claude model", config.claude.model),
+      reasoningEffort: editedText(
+        "claudeReasoningEffort",
+        "Claude reasoning level",
+        config.claude.reasoningEffort,
+      ),
+    },
     codex: {
       path: editedText("codexPath", "Codex path", config.codex.path),
       model: editedText("codexModel", "Codex model", config.codex.model),
@@ -784,7 +811,9 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
 export function executionSettings(config: AppConfig): string {
   return JSON.stringify([
     config.tools.ghPath,
+    config.agentPlatform,
     config.codex.path,
+    config.claude.path,
     config.agent.sandboxMode,
     config.agent.networkAccess,
   ]);

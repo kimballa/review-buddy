@@ -28,6 +28,7 @@ import { PaneDivider } from "./components/PaneDivider";
 import { PostCommentDialog } from "./components/PostCommentDialog";
 import { PrList } from "./components/PrList";
 import { ProposalsDialog } from "./components/ProposalsDialog";
+import { SkillPrContext } from "./useSkillNames";
 import { ReviewersDialog } from "./components/ReviewersDialog";
 import { Tooltip } from "./components/Tooltip";
 import { SettingsIcon } from "./components/icons/SettingsIcon";
@@ -580,37 +581,39 @@ export function App(): ReactElement {
           onCommit={commitListWidth}
         />
         {selected ? (
-          <ConversationPane
-            key={selected.key}
-            pr={selected}
-            issues={conversation.key === selected.key ? conversation.issues : []}
-            attachment={attachments[selected.key]}
-            attach={(issue) => setAttachments((current) => ({ ...current, [selected.key]: issue }))}
-            onClose={() => selectPr("")}
-            onSetChatDone={(done) => setChatDone(selected.key, done)}
-            approvalChat={approvalChat}
-            revealedApprovalRef={revealedApprovalRef}
-            reviewUpdate={reviewUpdate?.key === selected.key ? reviewUpdate : undefined}
-            onPresentReviewUpdate={presentReviewUpdate}
-            onViewReviewUpdate={viewReviewUpdate}
-            messages={messages}
-            activity={snapshot.activity[selected.key]}
-            permissions={snapshot.permissions.filter(({ key }) => key === selected.key)}
-            permissionTimeouts={permissionTimeouts.filter(({ key }) => key === selected.key)}
-            agentName={agentName}
-            reducedMotion={reducedMotion}
-            draft={drafts[selected.key] ?? ""}
-            setDraft={(draft) => setDrafts((current) => ({ ...current, [selected.key]: draft }))}
-            onSend={() => void sendDraft(selected.key)}
-            onPostComment={(body, location) =>
-              "url" in selected &&
-              setCommentEditors((editors) =>
-                editors.has(selected.key)
-                  ? editors
-                  : new Map(editors).set(selected.key, { body, location, prUrl: selected.url }),
-              )
-            }
-          />
+          <SkillPrContext value={selected.key}>
+            <ConversationPane
+              key={selected.key}
+              pr={selected}
+              issues={conversation.key === selected.key ? conversation.issues : []}
+              attachment={attachments[selected.key]}
+              attach={(issue) => setAttachments((current) => ({ ...current, [selected.key]: issue }))}
+              onClose={() => selectPr("")}
+              onSetChatDone={(done) => setChatDone(selected.key, done)}
+              approvalChat={approvalChat}
+              revealedApprovalRef={revealedApprovalRef}
+              reviewUpdate={reviewUpdate?.key === selected.key ? reviewUpdate : undefined}
+              onPresentReviewUpdate={presentReviewUpdate}
+              onViewReviewUpdate={viewReviewUpdate}
+              messages={messages}
+              activity={snapshot.activity[selected.key]}
+              permissions={snapshot.permissions.filter(({ key }) => key === selected.key)}
+              permissionTimeouts={permissionTimeouts.filter(({ key }) => key === selected.key)}
+              agentName={agentName}
+              reducedMotion={reducedMotion}
+              draft={drafts[selected.key] ?? ""}
+              setDraft={(draft) => setDrafts((current) => ({ ...current, [selected.key]: draft }))}
+              onSend={() => void sendDraft(selected.key)}
+              onPostComment={(body, location) =>
+                "url" in selected &&
+                setCommentEditors((editors) =>
+                  editors.has(selected.key)
+                    ? editors
+                    : new Map(editors).set(selected.key, { body, location, prUrl: selected.url }),
+                )
+              }
+            />
+          </SkillPrContext>
         ) : (
           <EmptyState
             hasVisibleReviews={visible.length > 0}

@@ -11,13 +11,11 @@ const conversation: AgentConversation = { prKey: "o/r#1", threadId: "", history:
 
 it("runs the configured platform", () => {
   expect(createAgent(defaultConfig(), files).name).toBe("Codex");
+  expect(createAgent({ ...defaultConfig(), agentPlatform: "claude" }, files).name).toBe("Claude");
   expect(createAgent({ ...defaultConfig(), agentPlatform: "fake" }, files).name).toBe("FakeAgent");
 });
 
-it.each([
-  ["unknown", /could not load its config/],
-  ["claude", /cannot run Claude yet/],
-] as const)("refuses turns when the platform is %s", async (agentPlatform, reason) => {
-  const agent = createAgent({ ...defaultConfig(), agentPlatform }, files);
-  await expect(agent.runTurn(conversation, "Review")).rejects.toThrow(reason);
+it("refuses turns when the platform is unknown", async () => {
+  const agent = createAgent({ ...defaultConfig(), agentPlatform: "unknown" }, files);
+  await expect(agent.runTurn(conversation, "Review")).rejects.toThrow(/could not load its config/);
 });

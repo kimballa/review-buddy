@@ -1,7 +1,7 @@
 // Locates skill files on disk so the UI can open them in the user's Markdown editor.
 
-import { existsSync, readdirSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { parseIssueDiscussion } from "../shared/issueDiscussion";
 import { slashInvocations } from "../shared/skillInvocations";
 
@@ -12,8 +12,14 @@ export function codexHome(env: Readonly<Record<string, string | undefined>>, hom
   return env.CODEX_HOME && isAbsolute(env.CODEX_HOME) ? env.CODEX_HOME : join(homeDir, ".codex");
 }
 
+export function claudeHome(env: Readonly<Record<string, string | undefined>>, homeDir: string): string {
+  return env.CLAUDE_CONFIG_DIR && isAbsolute(env.CLAUDE_CONFIG_DIR)
+    ? env.CLAUDE_CONFIG_DIR
+    : join(homeDir, ".claude");
+}
+
 /**
- * Directories the user's own skills live in: `~/.agents/skills`, then Codex's skills folder
+ * Directories the user's own Codex skills live in: `~/.agents/skills`, then Codex's skills folder
  * (`$CODEX_HOME/skills`, or `~/.codex/skills` when `CODEX_HOME` is not an absolute path).
  *
  * @param env Environment variables to consult (normally `process.env`).
@@ -80,4 +86,25 @@ export function resolveChatSkills(
     return output + feedback.slice(cursor);
   });
   return { messages: translated, skills: Array.from(selected, ([name, path]) => ({ name, path })) };
+}
+
+/**
+ * Reads skills for an agent that cannot open them, with the sibling skills they link to.
+ *
+ * @param paths Paths of the `SKILL.md` files.
+ */
+export function skillText(paths: readonly string[]): string {
+  const files = new Set(paths);
+  const texts: string[] = [];
+  // Iterating a set also visits the links added on the way.
+  for (const path of files) {
+    const text = readFileSync(path, "utf8");
+    const folder = dirname(path);
+    texts.push(`<skill name="${basename(folder)}">\n${text.trim()}\n</skill>`);
+    for (const [, name] of text.matchAll(/\]\(\.\.\/([\w-]+)\/SKILL\.md\)/g)) {
+      const link = join(dirname(folder), name, "SKILL.md");
+      if (existsSync(link)) files.add(link);
+    }
+  }
+  return texts.join("\n\n");
 }

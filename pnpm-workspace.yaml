@@ -2,3 +2,6 @@ allowBuilds:
   electron: true
   electron-winstaller: false
   esbuild: true
+# The Claude Agent SDK runs the user's own `claude`, so its bundled copies are never installed.
+ignoredOptionalDependencies:
+  - "@anthropic-ai/claude-agent-sdk-*"

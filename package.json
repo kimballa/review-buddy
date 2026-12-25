@@ -22,6 +22,7 @@
     "screenshots": "electron-vite build && node scripts/captureScreenshots.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.358",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@openai/codex-sdk": "0.178.0",
     "diff": "9.0.0",

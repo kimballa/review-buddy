@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactElement, ReactNode } from "react";
 import { MAX_POLL_SECONDS, MIN_POLL_SECONDS, SANDBOX_LABELS } from "../../../shared/settings";
 import { REPO_PATTERN } from "../../../shared/prInput";
+import { PLATFORM_NAMES } from "../../../shared/types";
+import type { AgentPlatform } from "../../../shared/types";
 import type {
   AgentSandboxMode,
   RepositorySettings,
@@ -81,6 +83,15 @@ function keepsRejectedText(field: FieldId, edit: SettingsChanges): boolean {
   return field.startsWith("repo:") && !!edit.repositories?.[field.slice("repo:".length)];
 }
 
+/** Says which platform's threads remain, since the user may have removed its CLI. */
+function waitingThreads(left: Partial<Record<AgentPlatform, number>>): string {
+  const total = Object.values(left).reduce((sum, count) => sum + count, 0);
+  const counts = (Object.keys(left) as AgentPlatform[]).map(
+    (platform) => `${left[platform]} ${PLATFORM_NAMES[platform]}`,
+  );
+  return `${counts.join(" and ")} thread${total === 1 ? "" : "s"} could not be deleted yet.`;
+}
+
 function RetentionField({
   value,
   onChange,
@@ -114,7 +125,7 @@ function RetentionField({
         const deleted = counts.length ? `Deleted ${counts.join(" and ")}. ` : "";
         setNotice(
           result.threadsLeft
-            ? { kind: "error", message: `${deleted}Some agent threads could not be deleted yet.` }
+            ? { kind: "error", message: deleted + waitingThreads(result.threadsLeft) }
             : { kind: "success", message: deleted.trim() },
         );
       }
@@ -203,6 +214,9 @@ function ConfigFields({
       | "codexPath"
       | "codexModel"
       | "codexReasoningEffort"
+      | "claudePath"
+      | "claudeModel"
+      | "claudeReasoningEffort"
       | "ghPath"
       | "patchTempDirectory",
     label: string,
@@ -351,6 +365,27 @@ function ConfigFields({
         </div>
       </Section>
       <Section name="Agent">
+        <label>
+          Platform
+          <select
+            value={current.agentPlatform}
+            aria-describedby="config-platform-help"
+            onChange={(event) => choose("agentPlatform", event.target.value as AgentPlatform)}
+          >
+            {(["codex", "claude", "fake"] as const)
+              .filter((platform) => platform !== "fake" || settings.agentPlatform === "fake")
+              .map((platform) => (
+                <option key={platform} value={platform}>
+                  {PLATFORM_NAMES[platform]}
+                </option>
+              ))}
+          </select>
+        </label>
+        <small id="config-platform-help" className="config-wide" role="status">
+          {settings.runningPlatform === settings.agentPlatform
+            ? "A new platform applies after restart."
+            : `${settings.runningPlatform === "unknown" ? "No agent" : PLATFORM_NAMES[settings.runningPlatform]} is running. Restart ReviewBuddy to switch to ${PLATFORM_NAMES[settings.agentPlatform]}.`}
+        </small>
         <label className="config-check config-wide">
           <input
             type="checkbox"
@@ -451,6 +486,21 @@ function ConfigFields({
         })}
         <datalist id="config-codex-reasoning-levels">
           {["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map((level) => (
+            <option key={level} value={level} />
+          ))}
+        </datalist>
+        <small className="config-wide">
+          Model and reasoning apply on the next agent turn. The path applies after restart.
+        </small>
+      </Section>
+      <Section name="Claude">
+        {textInput("claudePath", "Claude path", "Find claude on PATH", { wide: true })}
+        {textInput("claudeModel", "Model", "Claude default")}
+        {textInput("claudeReasoningEffort", "Reasoning level", "Claude default", {
+          list: "config-claude-reasoning-levels",
+        })}
+        <datalist id="config-claude-reasoning-levels">
+          {["low", "medium", "high", "xhigh", "max"].map((level) => (
             <option key={level} value={level} />
           ))}
         </datalist>

@@ -1,6 +1,9 @@
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import type { ReactElement } from "react";
+import { PLATFORM_NAMES } from "../../../shared/types";
 import type { Reviewer, ReviewerModel } from "../../../shared/types";
+
+const PLATFORMS = ["codex", "claude"] as const;
 
 export function ReviewersDialog({
   agents,
@@ -18,8 +21,12 @@ export function ReviewersDialog({
   function change(index: number, edit: Partial<Reviewer>): void {
     setRows(rows.map((row, i) => (i === index ? { ...row, agent: { ...row.agent, ...edit } } : row)));
   }
-  function changeModel(index: number, edit: Partial<ReviewerModel>): void {
-    change(index, { codex: { ...rows[index].agent.codex, ...edit } });
+  function changeModel(
+    index: number,
+    platform: (typeof PLATFORMS)[number],
+    edit: Partial<ReviewerModel>,
+  ): void {
+    change(index, { [platform]: { ...rows[index].agent[platform], ...edit } });
   }
   async function save(): Promise<void> {
     const result = await window.reviewBuddy.saveReviewers(
@@ -96,22 +103,26 @@ export function ReviewersDialog({
                     onChange={(e) => change(index, { instruction: e.target.value })}
                   />
                 </label>
-                <label>
-                  Model
-                  <input
-                    placeholder="Inherit main model"
-                    value={row.codex.model}
-                    onChange={(e) => changeModel(index, { model: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Reasoning
-                  <input
-                    placeholder="Inherit main reasoning"
-                    value={row.codex.reasoning}
-                    onChange={(e) => changeModel(index, { reasoning: e.target.value })}
-                  />
-                </label>
+                {PLATFORMS.map((platform) => (
+                  <Fragment key={platform}>
+                    <label>
+                      {PLATFORM_NAMES[platform]} model
+                      <input
+                        placeholder="Inherit main model"
+                        value={row[platform].model}
+                        onChange={(e) => changeModel(index, platform, { model: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      {PLATFORM_NAMES[platform]} reasoning
+                      <input
+                        placeholder="Inherit main reasoning"
+                        value={row[platform].reasoning}
+                        onChange={(e) => changeModel(index, platform, { reasoning: e.target.value })}
+                      />
+                    </label>
+                  </Fragment>
+                ))}
                 <button className="btn" onClick={() => setRows(rows.filter((_, i) => i !== index))}>
                   Remove
                 </button>

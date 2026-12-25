@@ -25,6 +25,7 @@ import { highlight } from "../highlighter";
 import { CODE_REF_CLASS, remarkCodeRefs } from "../../../shared/remarkCodeRefs";
 import { SKILL_URL_SCHEME, remarkSkillRefs } from "../../../shared/remarkSkillRefs";
 import { CopyButton } from "./CopyButton";
+import { SkillLink } from "./SkillLink";
 import { Tooltip } from "./Tooltip";
 import { ExternalLinkIcon } from "./icons/ExternalLinkIcon";
 
@@ -232,18 +233,9 @@ const components: Components = {
   // Links open in the default browser (the main process accepts only https://github.com URLs).
   a: ({ href, children, className, title, "aria-label": label }) =>
     href?.startsWith(SKILL_URL_SCHEME) ? (
-      <Tooltip content="Open skill file">
-        <a
-          href="#skill"
-          className={className}
-          onClick={(event) => {
-            event.preventDefault();
-            void window.reviewBuddy.openSkill(href.slice(SKILL_URL_SCHEME.length));
-          }}
-        >
-          {children}
-        </a>
-      </Tooltip>
+      <SkillLink skill={href.slice(SKILL_URL_SCHEME.length)} className={className}>
+        {children}
+      </SkillLink>
     ) : (
       <Tooltip content={title ?? ""}>
         <a

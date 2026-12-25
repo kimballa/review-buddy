@@ -58,6 +58,8 @@ export interface AgentConversation {
     reason: string,
     nativeThreadId?: string,
   ) => Promise<void>;
+  /** Asks the user about a tool call that the platform's own rules leave undecided. */
+  onToolApproval?: (signal: AbortSignal, tool: string, detail: string) => Promise<void>;
   reviewerNames?: string[];
   tools?: { specs: ToolSpec[]; call: (name: string, args: unknown) => Promise<unknown> };
   onReasoning?: (summary: string) => void;
@@ -109,6 +111,8 @@ export interface ReviewAgent {
   readonly name: string;
   /** Platform its threads belong to. `unknown` when none could be chosen. */
   readonly platform: AgentPlatform | "unknown";
+  /** Where the platform finds a checkout's own skills, when it loads them. */
+  readonly checkoutSkills?: string;
   /** How the platform's prompts mention a skill. The default is `/name`. */
   mentionSkill?(name: string): string;
   close?(): void;

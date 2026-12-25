@@ -1,4 +1,4 @@
-// Validates the optional `[tools]` binary paths (gh, codex) from the config file.
+// Finds the gh, codex and claude programs, from the config file or on PATH.
 
 import { accessSync, constants, statSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -19,7 +19,7 @@ export type ToolPathCheck =
     };
 
 /**
- * Checks a `[tools]` path from the config file.
+ * Checks a program's path from the config file.
  *
  * @param configured Value from the config; empty means "use PATH". A leading `~/` is expanded.
  * @param key Config key name for messages, e.g. `gh_path`.
@@ -125,3 +125,28 @@ function bundledCodexPath(): string | undefined {
 export const CODEX_MISSING_MESSAGE: string =
   "the Codex CLI was not found. Install it (`npm install -g @openai/codex` or `brew install codex`) " +
   "and run `codex login`, or set `[codex] path` in config.toml to its full path.";
+
+/**
+ * Chooses the Claude CLI for the agent: `[claude] path`, or `claude` on PATH.
+ *
+ * @param configured `[claude] path`; empty means "find it".
+ * @param pathEnv PATH value to search (the login-shell PATH once it is applied).
+ * @param home Home directory used to expand `~/` in `configured`.
+ * @returns The executable, or an error saying how to fix it.
+ */
+export function resolveClaudePath(
+  configured: string,
+  pathEnv: string = process.env.PATH ?? "",
+  home: string = homedir(),
+): { ok: true; path: string; source: "config" | "path" } | { ok: false; error: string } {
+  const check: ToolPathCheck = checkToolPath(configured, "[claude] path", home);
+  if (!check.ok) return check;
+  if (check.path) return { ok: true, path: check.path, source: "config" };
+  const found: string | undefined = findOnPath("claude", pathEnv);
+  return found ? { ok: true, path: found, source: "path" } : { ok: false, error: CLAUDE_MISSING_MESSAGE };
+}
+
+/** Turn error shown when no Claude CLI can be found. */
+export const CLAUDE_MISSING_MESSAGE: string =
+  "Claude Code was not found. Install it (`npm install -g @anthropic-ai/claude-code`), run `claude` once to " +
+  "sign in, or set `[claude] path` in config.toml to its full path.";

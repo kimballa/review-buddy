@@ -3,7 +3,7 @@
 import type { ReactElement } from "react";
 import { splitSkillRefs } from "../../../shared/skillRefs";
 import { useSkillNames } from "../useSkillNames";
-import { Tooltip } from "./Tooltip";
+import { SkillLink } from "./SkillLink";
 
 /** Props for the prompt text. */
 export interface PromptTextProps {
@@ -24,18 +24,9 @@ export function PromptText({ text }: PromptTextProps): ReactElement {
     <>
       {splitSkillRefs(text, known).map((segment, index) =>
         segment.skill ? (
-          <Tooltip key={index} content="Open skill file">
-            <a
-              href="#skill"
-              className="skill-ref"
-              onClick={(event) => {
-                event.preventDefault();
-                void window.reviewBuddy.openSkill(segment.skill);
-              }}
-            >
-              {segment.text}
-            </a>
-          </Tooltip>
+          <SkillLink key={index} skill={segment.skill} className="skill-ref">
+            {segment.text}
+          </SkillLink>
         ) : (
           <span key={index}>{segment.text}</span>
         ),
