@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -23,9 +23,10 @@ export async function registerMcp(
   databasePath: string,
   packaged: boolean,
   signal: AbortSignal,
-  mainDir = __dirname,
+  mainDir: string,
 ): Promise<void> {
   const server = join(mainDir, "mcp", "mcp.js");
+  if (!existsSync(server)) throw new Error("The MCP server is not built. Run `pnpm build` first.");
   const command = packaged
     ? ["/usr/bin/env", "ELECTRON_RUN_AS_NODE=1", process.execPath, server]
     : ["node", server];

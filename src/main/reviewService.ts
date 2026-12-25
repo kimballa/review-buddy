@@ -1,5 +1,6 @@
 // Core application service: queue operations, GitHub polling, agent turns, and config proposals.
 
+import { COULD_NOT_RUN, NOT_SENT, RECOVERY_FAILED } from "./readPrs";
 import { createHash, randomUUID } from "node:crypto";
 import { nextLastCiResult } from "../shared/ciStatus";
 import { findFile, hunkRanges } from "../shared/codeRefs";
@@ -124,6 +125,10 @@ export interface ReviewServiceDeps {
   promptsDir: string;
   skillRoots?: readonly string[];
   packaged?: boolean;
+  /** Directory holding the built `mcp/mcp.js` that SetupMcp registers. */
+  mainDir: string;
+  /** True in the daemon: runs in Auto mode, and denies what Auto would still ask about. */
+  headless?: boolean;
   /** True in demo mode. */
   demo: boolean;
   /** Called with a PR key when that PR's conversation changes, or with no key for queue-wide changes. */
@@ -227,7 +232,8 @@ export class ReviewService {
     this.deps = deps;
     this.patchFiles = new PatchFiles(deps.store);
     this.config = deps.config;
-    this.autoApprove = deps.config.autoApprove;
+    // Without a window nobody can approve, so the daemon runs in Auto. The saved setting is the app's.
+    this.autoApprove = deps.headless || deps.config.autoApprove;
     this.now = deps.now ?? (() => new Date());
     this.queue = new TurnQueue(
       (key: string, job: TurnJob) => this.runTurn(key, job),
@@ -423,7 +429,12 @@ export class ReviewService {
     return true;
   }
 
-  private recordPermissionTimeout(request: ToolPermission, reviewer?: string, nativeThreadId?: string): void {
+  private recordPermissionTimeout(
+    request: ToolPermission,
+    reviewer?: string,
+    nativeThreadId?: string,
+    body: string = "Permission escalation failed (timeout)",
+  ): void {
     const { onChange } = this.deps;
     const { id, key, conversationId } = request;
     const message: ConversationMessage = {
@@ -431,7 +442,7 @@ export class ReviewService {
       permissionTimeoutRequestId: id,
       prKey: key,
       role: "system",
-      body: "Permission escalation failed (timeout)",
+      body,
       createdAt: new Date().toISOString(),
       reviewer: nativeThreadId ? `Codex · Subagent · ${nativeThreadId.slice(-6)}` : reviewer,
       nativeThreadId,
@@ -503,6 +514,18 @@ export class ReviewService {
       readPaths,
       scope: readPaths ? "turn" : undefined,
     };
+    if (this.deps.headless) {
+      log.warn("agent", `${key} ${tool} needs approval, which the daemon cannot ask for; denied`);
+      this.recordPermissionTimeout(
+        request,
+        reviewer,
+        nativeThreadId,
+        `Permission denied: ${tool} needs your approval, and ReviewBuddy was running without a window.`,
+      );
+      throw new PermissionTimeoutError(
+        "ReviewBuddy denied the permission request because it is running without a window, so nobody can approve it. Do not retry.",
+      );
+    }
     const allowed = await new Promise<boolean>((resolve, reject) => {
       const cancel = (): void => finish(false);
       const finish = (allow: boolean, timedOut = false): void => {
@@ -531,6 +554,21 @@ export class ReviewService {
 
   issues(key: string): Issue[] {
     return this.deps.store.listIssues(key);
+  }
+
+  /**
+   * Resolves an issue on behalf of the user.
+   *
+   * @param id Issue id.
+   * @returns The issue's PR and whether it was already resolved, or a user-facing error.
+   */
+  closeIssue(id: number): { ok: true; key: string; alreadyClosed: boolean } | { ok: false; error: string } {
+    const key = this.deps.store.issuePr(id);
+    if (!key) return { ok: false, error: `There is no issue #${id} on a tracked pull request.` };
+    if (this.issues(key).find((issue) => issue.id === id)?.status === "resolved")
+      return { ok: true, key, alreadyClosed: true };
+    const saved = this.saveIssue(key, { status: "resolved" }, id);
+    return saved.ok ? { ok: true, key, alreadyClosed: false } : saved;
   }
 
   saveIssue(
@@ -742,9 +780,8 @@ export class ReviewService {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
 
-    let addedKey: string | undefined;
     let trackedKey: string | undefined;
-    let added: number = 0;
+    const added: string[] = [];
     const failures: string[] = [];
     for (const prNumber of new Set(numbers)) {
       const ref: PrRef = { repo, number: prNumber };
@@ -755,16 +792,16 @@ export class ReviewService {
       }
       const result: AddPrResult = await this.addPrRef(ref);
       if (result.ok) {
-        addedKey ??= result.key;
-        added += 1;
+        added.push(result.key);
       } else {
         failures.push(`#${prNumber}: ${result.error}`);
       }
     }
     if (failures.length) {
-      return { ok: false, error: `Added ${added} PR(s). Could not add ${failures.join("; ")}` };
+      const done = added.length ? `Added ${added.join(", ")}. ` : "";
+      return { ok: false, error: `${done}Could not add ${failures.join("; ")}`, added };
     }
-    const key: string | undefined = addedKey ?? trackedKey;
+    const key: string | undefined = added[0] ?? trackedKey;
     return key ? { ok: true, key, added } : { ok: false, error: "This stack has no pull requests." };
   }
 
@@ -821,7 +858,7 @@ export class ReviewService {
   }
 
   /** Case-insensitive lookup, so rows stored before keys were lowercased still count as duplicates. */
-  private findTracked(key: string): TrackedPr | undefined {
+  findTracked(key: string): TrackedPr | undefined {
     return this.deps.store.listPrs().find((pr: TrackedPr) => pr.key.toLowerCase() === key);
   }
 
@@ -1323,6 +1360,12 @@ export class ReviewService {
       wave.specialists.abort(USER_STOPPED_TURN);
     }
     this.deps.onChange(key);
+  }
+
+  /** Whether a turn is running, or queued and free to run. */
+  isWorking(key: string): boolean {
+    const { running, paused } = this.queue.activity(key);
+    return running || (!paused && this.queue.hasWork(key));
   }
 
   resumeTurns(key: string): void {
@@ -2395,11 +2438,7 @@ export class ReviewService {
       if (job.kind === "reviewerSelection" && wave.parent.signal.aborted) return;
       if (error instanceof UnavailableSkillError && chatIds) {
         store.setChatDelivery(key, chatIds, "unsent");
-        store.addMessage(
-          key,
-          "system",
-          error.message + " This batch was not sent. Edit and resend your request.",
-        );
+        store.addMessage(key, "system", error.message + NOT_SENT + " Edit and resend your request.");
         this.deps.onChange(key);
         return;
       }
@@ -2426,7 +2465,7 @@ export class ReviewService {
       }
       const message: string = error instanceof Error ? error.message : String(error);
       log.error("agent", `${key} ${this.deps.agent.name} turn failed`, error);
-      let failure = `${this.deps.agent.name} could not run: ${message}`;
+      let failure = this.deps.agent.name + COULD_NOT_RUN + message;
       const savedFollowUp = job.kind === "followUp" ? store.deferredFollowUp(key) : undefined;
       const failedRevisionPrerequisite =
         job.kind === "followUp" &&
@@ -2441,10 +2480,9 @@ export class ReviewService {
       }
       if (wave.recovering && job.kind === "chat") {
         this.queue.pauseChat(key);
-        failure =
-          "Specialist triage recovery failed. Your messages are queued. Send “Retry chat” to try again.";
+        failure = RECOVERY_FAILED + " Your messages are queued. Send “Retry chat” to try again.";
       } else if (wave.recovering) {
-        failure = "Specialist triage recovery failed. Send “Retry specialist triage” to try again.";
+        failure = RECOVERY_FAILED + " Send “Retry specialist triage” to try again.";
       } else if (wave.chatDelivery === "pending") {
         this.queue.pauseChat(key);
         failure += " Your messages are queued. Send “Retry chat” to try again.";
@@ -2777,6 +2815,7 @@ export class ReviewService {
             this.deps.databasePath,
             !!this.deps.packaged,
             signal,
+            this.deps.mainDir,
           );
           return { registered: client };
         }

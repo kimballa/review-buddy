@@ -3,6 +3,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
 import { readIssueResponses, readIssues } from "./readIssues";
+import { readTrackedPrs, rowToPr } from "./readPrs";
 import type { Chat, Tip } from "../shared/types";
 import { migrate } from "./migrations";
 import type { AgentToolCall, ChatDelivery } from "./agents/agent";
@@ -19,7 +20,6 @@ import type {
   Issue,
   IssueEvent,
   IssueResponse,
-  CiStatus,
   ConfigProposal,
   ConversationMessage,
   MessageDetails,
@@ -135,37 +135,6 @@ function sameIssue(before: Issue | null | undefined, after: Issue): boolean {
   if (!before) return false;
   const fields = Object.keys({ ...before, ...after }) as Array<keyof Issue>;
   return fields.every((field) => before[field] === after[field]);
-}
-
-function rowToPr(row: Row, userTags: string[]): TrackedPr {
-  return {
-    key: String(row.key),
-    repo: String(row.repo),
-    number: Number(row.number),
-    title: String(row.title),
-    url: String(row.url),
-    author: String(row.author),
-    state: String(row.state) as PrState,
-    section: String(row.section) as SectionId,
-    position: Number(row.position),
-    headSha: String(row.head_sha),
-    lastReviewedSha: String(row.last_reviewed_sha),
-    headAuthor: String(row.head_author),
-    ciStatus: String(row.ci_status) as CiStatus,
-    ciDetail: String(row.ci_detail),
-    lastCiResult:
-      row.last_ci_result === "passing" || row.last_ci_result === "failing" ? row.last_ci_result : null,
-    threadsTotal: Number(row.threads_total),
-    threadsUnresolved: Number(row.threads_unresolved),
-    summary: String(row.summary),
-    triageTag: String(row.triage_tag),
-    ...(typeof row.review_update_message_id === "number" && {
-      reviewUpdateMessageId: row.review_update_message_id,
-    }),
-    userTags,
-    addedAt: String(row.added_at),
-    updatedAt: String(row.updated_at),
-  };
 }
 
 const MESSAGE_COLUMNS = `
@@ -468,6 +437,14 @@ export class Store {
     return { ...data, id, source };
   }
 
+  /** The tracked PR an issue was filed on. */
+  issuePr(id: number): string | undefined {
+    const row = this.db
+      .prepare("SELECT key FROM prs WHERE tracked = 1 AND id = (SELECT pr_id FROM issues WHERE id = ?)")
+      .get(id);
+    return row && String(row.key);
+  }
+
   issueResponses(key: string): IssueResponse[] {
     return readIssueResponses(this.db, key);
   }
@@ -530,23 +507,7 @@ export class Store {
    * @returns PRs sorted by section display order, then position.
    */
   listPrs(): TrackedPr[] {
-    const rows: Row[] = this.db
-      .prepare("SELECT * FROM prs WHERE tracked = 1 ORDER BY position")
-      .all() as Row[];
-    const tags: Map<string, string[]> = new Map();
-    for (const tag of this.db
-      .prepare(
-        "SELECT key, tag FROM pr_tags JOIN prs ON prs.id = pr_tags.pr_id ORDER BY created_at, pr_tags.id",
-      )
-      .all() as Row[]) {
-      const key: string = String(tag.key);
-      tags.set(key, [...(tags.get(key) ?? []), String(tag.tag)]);
-    }
-    const prs: TrackedPr[] = rows.map((row: Row) => rowToPr(row, tags.get(String(row.key)) ?? []));
-    return prs.sort(
-      (a: TrackedPr, b: TrackedPr) =>
-        SECTION_IDS.indexOf(a.section) - SECTION_IDS.indexOf(b.section) || a.position - b.position,
-    );
+    return readTrackedPrs(this.db);
   }
 
   /**

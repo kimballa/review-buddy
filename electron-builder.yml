@@ -12,6 +12,9 @@ directories:
 extraResources:
   - from: LICENSE.txt
     to: LICENSE.txt
+  # The command line, which the app links into ~/.local/bin on launch.
+  - from: bin/review-buddy
+    to: bin/review-buddy
   - from: runtime
     to: runtime
     filter: ["**/*", ".agents/**/*"]

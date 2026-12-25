@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
-# Builds ReviewBuddy from source and runs the production build (no live reload).
-# Extra arguments go to the app via electron-vite preview (e.g. -- --demo).
+# ReviewBuddy, built from source for production.
+#
+# With a command, such as `issue list`, this builds and then runs `review-buddy`. Otherwise it builds
+# and runs the app (no live reload), passing extra arguments to electron-vite preview (e.g. -- --demo).
 set -euo pipefail
 
 cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
+if [[ $# -gt 0 && ("$1" != -* || "$1" == -h || "$1" == --help) ]]; then
+  # Quiet unless it fails, to keep stdout for the command.
+  output="$(pnpm install 2>&1 && pnpm build 2>&1)" || { printf '%s\n' "$output" >&2; exit 1; }
+  exec bin/review-buddy "$@"
+fi
 pnpm install
 if [[ "$(uname -s)" == Darwin && -z "${ELECTRON_EXEC_PATH:-}" ]]; then
   ELECTRON_EXEC_PATH="$(node scripts/prepareLocalElectron.mjs)"

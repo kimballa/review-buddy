@@ -72,7 +72,8 @@ responses, proposals).
 - Pass values as `?` parameters. Call `store.transaction()` for multi-statement writes; it nests.
 - Prefer `ON CONFLICT DO NOTHING` to `INSERT OR IGNORE`, which also silently skips `NOT NULL`
   violations, such as a key that matches no conversation.
-- `mcp/mcpServer.ts` and `readIssues.ts` read the database outside `Store`. Update them with it.
+- `mcp/mcpServer.ts`, `readIssues.ts`, `readPrs.ts` and `cli/` read the database outside `Store`.
+  Update them with it.
 - A new table that refers to conversations, PRs or messages needs a delete in
   `Store.deleteConversation`, ordered so referring rows go first.
 
@@ -110,4 +111,5 @@ In `tests/store.test.ts`:
 - The database uses WAL mode. To copy it, quit the app, or use `sqlite3 state.sqlite ".backup copy"`.
 - `statePermissions.ts` keeps the files private. Don't open extra descriptors on them; closing one can
   drop SQLite's locks.
-- The review-service and Codex project lock databases hold no data.
+- The review-service and Codex project lock databases hold no tables. The first keeps its owner's
+  process id in the header (`reviewServiceLock.ts`).

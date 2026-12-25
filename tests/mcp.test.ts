@@ -44,7 +44,15 @@ it("reads PR-scoped saved findings and final responses while the app is writing"
     store.addMessage(key, "agent", "final", { reviewer: "DB", reviewHead: "old", reviewStatus: "completed" });
     store.addMessage(key, "reasoning", "private", { reviewer: "DB" });
     store.addMessage(key, "activity", "running", { reviewer: "Web", nativeThreadId: "child" });
-    expect(await call("latest_analysis")).toMatchObject({ body: "latest" });
+    expect(await call("latest_analysis")).toEqual({
+      status: "finished",
+      result: { body: "latest", created_at: expect.any(String) },
+    });
+    store.addMessage("o/r#8", "system", "Codex could not run: no credits");
+    expect(await call("latest_analysis", { pr: "o/r#8" })).toEqual({
+      status: "error",
+      error: "Codex could not run: no credits",
+    });
     expect(await call("list_subagents", { includeReports: true })).toMatchObject([
       { reviewer: "DB", report: "final" },
       { reviewer: "Web", report: null },

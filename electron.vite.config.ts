@@ -8,7 +8,12 @@ export default defineConfig({
   main: {
     build: {
       rollupOptions: {
-        input: { "mcp/mcp": resolve(__dirname, "src/main/mcp/mcp.ts"), index: resolve(__dirname, "src/main/index.ts") },
+        input: {
+          "cli/cli": resolve(__dirname, "src/main/cli/cli.ts"),
+          "daemon/daemon": resolve(__dirname, "src/main/daemon/daemon.ts"),
+          "mcp/mcp": resolve(__dirname, "src/main/mcp/mcp.ts"),
+          index: resolve(__dirname, "src/main/index.ts"),
+        },
       },
     },
   },

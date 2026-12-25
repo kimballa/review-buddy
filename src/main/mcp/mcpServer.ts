@@ -3,9 +3,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { parseDirectives } from "../../shared/directives";
 import { parsePrInput, prKey } from "../../shared/prInput";
+import { comparePriority } from "../../shared/priority";
 import { setTimeout as delay } from "node:timers/promises";
 import { readIssueResponses, readIssues } from "../readIssues";
-import { addPrThroughApp, MAX_RESPONSE_MESSAGE_CHARS, respondThroughApp } from "./prIntake";
+import { readLatestTurn } from "../readPrs";
+import { addPrThroughApp, isTurnUnderWay, MAX_RESPONSE_MESSAGE_CHARS, respondThroughApp } from "./prIntake";
 
 /** Shorter than the 60 seconds Codex allows a tool call. */
 const RESPONSE_WAIT_MS = 45_000;
@@ -94,7 +96,7 @@ export function createMcpServer(databaseFile: string): McpServer {
     "add_pr",
     {
       description:
-        "Track one GitHub pull request in the running ReviewBuddy app. A new PR starts the normal first look. If ReviewBuddy already tracks the PR, return its existing key.",
+        "Track one GitHub pull request in ReviewBuddy, which must be running. A new PR starts the normal first look. If ReviewBuddy already tracks the PR, return its existing key.",
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -106,8 +108,9 @@ export function createMcpServer(databaseFile: string): McpServer {
     async ({ pr }) => {
       const result = await addPrThroughApp(databaseFile, pr);
       if (!result.ok) throw new Error(result.error);
-      const status = result.alreadyTracked ? "already_tracking" : "added";
-      return { content: [{ type: "text", text: JSON.stringify({ key: result.key, status }) }] };
+      const { changed, pr: key } = result.data;
+      const status = changed ? "added" : "already_tracking";
+      return { content: [{ type: "text", text: JSON.stringify({ key, status }) }] };
     },
   );
 
@@ -142,14 +145,7 @@ export function createMcpServer(databaseFile: string): McpServer {
             (!openOnly || i.status === "open") &&
             (!priority || i.priority?.toLowerCase() === priority.toLowerCase()),
         );
-        if (sortByPriority)
-          issues.sort((a, b) => {
-            if (!a.priority || !b.priority) return Number(!!b.priority) - Number(!!a.priority);
-            return (
-              (sortByPriority === "asc" ? 1 : -1) *
-              a.priority.localeCompare(b.priority, "en", { numeric: true, sensitivity: "base" })
-            );
-          });
+        if (sortByPriority) issues.sort((a, b) => comparePriority(a.priority, b.priority, sortByPriority));
         return issues;
       }),
   );
@@ -157,23 +153,16 @@ export function createMcpServer(databaseFile: string): McpServer {
   server.registerTool(
     "latest_analysis",
     {
-      description: "Most recent final reply in the main ReviewBuddy conversation, or null.",
+      description:
+        "How the latest turn of the main ReviewBuddy conversation went. status is finished, with the reply in result; in progress, with any earlier reply in previous; or error, with the message in error when known.",
       annotations,
       inputSchema: { pr },
     },
-    ({ pr }) =>
-      read(
-        pr,
-        (db, key) =>
-          db
-            .prepare(
-              `SELECT body,created_at FROM message_entries
-               WHERE conversation_id=(SELECT conversation_id FROM conversation_keys WHERE key=?)
-                 AND role='agent' AND reviewer_id IS NULL AND reviewer_request IS NULL
-               ORDER BY id DESC LIMIT 1`,
-            )
-            .get(key) ?? null,
-      ),
+    async ({ pr }) => {
+      const parsed = parsePrInput(pr, "");
+      const working = parsed.ok ? await isTurnUnderWay(databaseFile, prKey(parsed.ref)) : undefined;
+      return read(pr, (db, key) => readLatestTurn(db, key, working));
+    },
   );
 
   server.registerTool(

@@ -6,18 +6,18 @@ import { join } from "node:path";
 import { z } from "zod";
 import { parsePrInput, prKey } from "../../shared/prInput";
 import { log } from "../log";
-import type { AddPrResult, IssueResponseResult, PrRef } from "../../shared/types";
+import type { IssueResponseResult, PrRef } from "../../shared/types";
+import type { ReviewService } from "../reviewService";
+import { isServiceRunning, serviceReady } from "../reviewServiceLock";
+import { commandResultSchema, commandSchema, runServiceCommand } from "./serviceCommands";
+import type { CommandResult, ServiceCommand } from "./serviceCommands";
 
-const ADD_PR = "/add-pr";
 const RESPOND = "/respond-to-issue";
+const COMMAND = "/command";
 const MAX_PR_LENGTH = 2048;
 export const MAX_RESPONSE_MESSAGE_CHARS = 4000;
 const MAX_BODY_BYTES = 64 * 1024;
 const endpointSchema = z.object({ socketPath: z.string(), token: z.uuid() });
-const resultSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), key: z.string(), alreadyTracked: z.literal(true).optional() }),
-  z.object({ ok: z.literal(false), error: z.string() }),
-]);
 const responseRequestSchema = z.strictObject({
   pr: z.string(),
   issueId: z.int().positive(),
@@ -29,10 +29,18 @@ const responseResultSchema = z.discriminatedUnion("ok", [
 ]);
 type IssueResponseRequest = z.infer<typeof responseRequestSchema>;
 
-/** What the running app does for MCP callers. */
+/** What the running app or daemon does for MCP and CLI callers. */
 export interface IntakeHandlers {
-  trackPr: (ref: PrRef) => Promise<AddPrResult>;
   respondToIssue: (ref: PrRef, issueId: number, message: string) => Promise<IssueResponseResult>;
+  runCommand: (command: ServiceCommand) => Promise<CommandResult>;
+}
+
+/** Connects the intake to a service. */
+export function intakeHandlers(service: ReviewService): IntakeHandlers {
+  return {
+    respondToIssue: (ref, issueId, message) => service.respondToIssue(ref, issueId, message),
+    runCommand: (command) => runServiceCommand(service, command),
+  };
 }
 
 async function readBody(stream: AsyncIterable<Buffer>): Promise<string> {
@@ -56,7 +64,7 @@ function singlePr(input: string): PrRef {
 /** The running app owns writes and starts reviews. Its private endpoint file authorizes local MCP requests. */
 export async function startPrIntake(
   databaseFile: string,
-  { trackPr, respondToIssue }: IntakeHandlers,
+  { respondToIssue, runCommand }: IntakeHandlers,
 ): Promise<() => void> {
   // Keep Unix socket names short even when XDG_DATA_HOME or TMPDIR has a long path.
   const directory = process.platform === "win32" ? undefined : mkdtempSync("/tmp/reviewbuddy-mcp-");
@@ -70,25 +78,26 @@ export async function startPrIntake(
       res.writeHead(401).end();
       return;
     }
-    const adding = req.url?.startsWith(ADD_PR + "?");
-    if (req.method !== "POST" || (!adding && req.url !== RESPOND)) {
+    if (req.method !== "POST" || (req.url !== RESPOND && req.url !== COMMAND)) {
       res.writeHead(404).end();
       return;
     }
-    let result: AddPrResult | IssueResponseResult;
+    let result: IssueResponseResult | CommandResult;
     try {
-      if (adding) {
-        const query = new URLSearchParams(req.url!.slice(ADD_PR.length + 1));
-        result = await trackPr(singlePr(query.get("pr") ?? ""));
+      if (req.url === COMMAND) {
+        result = await runCommand(commandSchema.parse(JSON.parse(await readBody(req))));
       } else {
         const { pr, issueId, message } = responseRequestSchema.parse(JSON.parse(await readBody(req)));
         result = await respondToIssue(singlePr(pr), issueId, message);
       }
     } catch (error) {
-      log.error("app", "MCP request failed", error);
+      log.error("app", "request failed", error);
       result = {
         ok: false,
-        error: adding ? "ReviewBuddy could not add the PR." : "ReviewBuddy could not take the response.",
+        error:
+          req.url === COMMAND
+            ? "ReviewBuddy could not do that. See its log."
+            : "ReviewBuddy could not take the response.",
       };
     }
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(result));
@@ -118,13 +127,22 @@ export async function startPrIntake(
   };
 }
 
-export async function addPrThroughApp(databaseFile: string, input: string): Promise<AddPrResult> {
-  const pr = prKey(singlePr(input));
-  return callApp(databaseFile, `${ADD_PR}?pr=${encodeURIComponent(pr)}`, "", resultSchema, {
-    action: "add a PR",
-    retry: "Check the queue or retry.",
-    timeoutMs: 60_000,
-  });
+/** Tracks one PR through the running app or daemon; throws unless `input` names a single PR. */
+export async function addPrThroughApp(databaseFile: string, input: string): Promise<CommandResult> {
+  // Within the 60 seconds Codex allows a tool call.
+  return commandThroughApp(databaseFile, { type: "pr-add", pr: prKey(singlePr(input)) }, 55_000);
+}
+
+/**
+ * Whether a turn on a PR is running or queued; undefined when no service is there to ask.
+ *
+ * Ask before reading the database, so a turn that ends in between is not reported as an older reply.
+ */
+export async function isTurnUnderWay(databaseFile: string, pr: string): Promise<boolean | undefined> {
+  if (!(await serviceReady(databaseFile, 3_000))) return undefined;
+  const result = await commandThroughApp(databaseFile, { type: "pr-activity", pr }, 10_000);
+  if (!result.ok) throw new Error(result.error);
+  return !!result.data.working;
 }
 
 export async function respondThroughApp(
@@ -138,6 +156,19 @@ export async function respondThroughApp(
   });
 }
 
+/** Has the running app or daemon carry out a command from the CLI or an MCP client. */
+export async function commandThroughApp(
+  databaseFile: string,
+  command: ServiceCommand,
+  timeoutMs = 120_000,
+): Promise<CommandResult> {
+  return callApp(databaseFile, COMMAND, JSON.stringify(command), commandResultSchema, {
+    action: "make changes",
+    retry: "Check the result before trying again.",
+    timeoutMs,
+  });
+}
+
 async function callApp<T>(
   databaseFile: string,
   path: string,
@@ -145,6 +176,7 @@ async function callApp<T>(
   schema: z.ZodType<T>,
   { action, retry, timeoutMs }: { action: string; retry: string; timeoutMs: number },
 ): Promise<T> {
+  await serviceReady(databaseFile, 10_000);
   const signal = AbortSignal.timeout(timeoutMs);
   try {
     const endpoint = endpointSchema.parse(JSON.parse(readFileSync(databaseFile + ".mcp", "utf8")));
@@ -152,7 +184,12 @@ async function callApp<T>(
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ECONNREFUSED")
-      throw new Error(`Open ReviewBuddy with this database to ${action}.`, { cause: error });
+      throw new Error(
+        isServiceRunning(databaseFile)
+          ? "ReviewBuddy is running but not accepting requests yet. Try again in a moment."
+          : `ReviewBuddy is not running. Open ReviewBuddy, or run \`review-buddy start\`, to ${action}.`,
+        { cause: error },
+      );
     throw new Error(
       (signal.aborted ? "ReviewBuddy timed out. " : "The connection to ReviewBuddy was interrupted. ") +
         retry,

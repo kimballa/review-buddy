@@ -90,9 +90,50 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
 - Agents sort PRs among the four active sections; only you (or a closed or merged PR) move a PR to
   Done. Agent markdown never loads images; image links show as their alt text.
 
+## Command line
+
+`review-buddy` works with your queue from a terminal. Run `review-buddy --help` for every command.
+
+```sh
+review-buddy pr add my-repo#123            # track a PR and start its first look
+review-buddy pr status my-repo#123         # recommendation, issue counts, CI, and summary
+review-buddy issue list --pr my-repo#123   # open issues on one PR
+review-buddy pr list --all --json          # every tracked PR, including Done, as JSON
+```
+
+Name a PR as `owner/repo#123`, `repo#123` (owned by you), or `123` (in `default_repo`). Commands
+that only read work at any time; the others need ReviewBuddy to be running, as the app or in the
+background. Every command takes `--json`; when one fails, it prints `{"error": "..."}` and exits
+nonzero.
+
+### Running in the background
+
+`review-buddy start` runs ReviewBuddy without a window. It polls GitHub, reviews PRs, and serves MCP
+as the app does, using the same config and database. `review-buddy status` prints `Running` or
+`Stopped`, and `review-buddy stop` stops it, or quits the app if that is what is running. Only one of
+the two runs at a time: opening the app offers to stop the background one and take over.
+
+In the background ReviewBuddy always works in Auto mode, whatever `auto_approve` says, because nobody
+is there to approve requests. What Auto mode would still ask about, such as reading files outside the
+sandbox or changing an issue you filed, is denied. The app keeps your own Auto setting.
+
+Restart after changing the config. The log is `daemon.log` beside the database.
+
+### Finding the command
+
+On macOS, the installed app links the command into `~/.local/bin` when it starts, leaving anything
+else already there alone. If your shell cannot find it, add that directory to your `PATH`:
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+```
+
+From a source checkout, `bin/review-buddy-dev issue list` runs the command from the current source,
+and `bin/review-buddy-prod issue list` from a fresh production build.
+
 ## Storage and configuration
 
-ReviewBuddy follows XDG on every platform, so a future CLI can share the same files:
+ReviewBuddy follows XDG on every platform, so the app and command line share the same files:
 
 | What | Location |
 | --- | --- |
@@ -141,9 +182,10 @@ Set `kind = "fake"` to use canned replies.
 
 Open ReviewBuddy once, then run the command for your client and start a new session.
 Or ask ReviewBuddy to `/setup-mcp` for Codex or Claude Code. Try “Add my-gh-username/my-repo#123
-to ReviewBuddy.” The `add_pr` tool requires the app to be running and starts the usual first look
-for a new PR. Calling it again returns the existing PR. Agents can read saved issues, analysis, and
-specialist reports for tracked PRs even when the app is closed.
+to ReviewBuddy.” The `add_pr` tool requires ReviewBuddy to be running (the app or
+`review-buddy start`) and starts the usual first look for a new PR. Calling it again returns the
+existing PR. Agents can read saved issues, analysis, and specialist reports for tracked PRs even when
+ReviewBuddy is not running. `latest_analysis` also says whether a review is in progress or failed.
 
 With `respond_to_issue`, your coding agent can dispute an issue or explain a pushed fix while the
 app is running. ReviewBuddy treats the message as untrusted content, answers in the PR's main
