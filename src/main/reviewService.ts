@@ -124,6 +124,10 @@ export interface ReviewServiceDeps {
   promptsDir: string;
   skillRoots?: readonly string[];
   packaged?: boolean;
+  /** Directory holding the built `mcp/mcp.js` that SetupMcp registers. */
+  mainDir: string;
+  /** True in the daemon, which has nobody to ask for permission. */
+  headless?: boolean;
   /** True in demo mode. */
   demo: boolean;
   /** Called with a PR key when that PR's conversation changes, or with no key for queue-wide changes. */
@@ -423,7 +427,12 @@ export class ReviewService {
     return true;
   }
 
-  private recordPermissionTimeout(request: ToolPermission, reviewer?: string, nativeThreadId?: string): void {
+  private recordPermissionTimeout(
+    request: ToolPermission,
+    reviewer?: string,
+    nativeThreadId?: string,
+    body: string = "Permission escalation failed (timeout)",
+  ): void {
     const { onChange } = this.deps;
     const { id, key, conversationId } = request;
     const message: ConversationMessage = {
@@ -431,7 +440,7 @@ export class ReviewService {
       permissionTimeoutRequestId: id,
       prKey: key,
       role: "system",
-      body: "Permission escalation failed (timeout)",
+      body,
       createdAt: new Date().toISOString(),
       reviewer: nativeThreadId ? `Codex · Subagent · ${nativeThreadId.slice(-6)}` : reviewer,
       nativeThreadId,
@@ -503,6 +512,18 @@ export class ReviewService {
       readPaths,
       scope: readPaths ? "turn" : undefined,
     };
+    if (this.deps.headless) {
+      log.warn("agent", `${key} ${tool} needs approval, which the daemon cannot ask for; denied`);
+      this.recordPermissionTimeout(
+        request,
+        reviewer,
+        nativeThreadId,
+        `Permission denied: ${tool} needs your approval, and ReviewBuddy was running without a window.`,
+      );
+      throw new PermissionTimeoutError(
+        "ReviewBuddy denied the permission request because it is running without a window, so nobody can approve it. Do not retry.",
+      );
+    }
     const allowed = await new Promise<boolean>((resolve, reject) => {
       const cancel = (): void => finish(false);
       const finish = (allow: boolean, timedOut = false): void => {
@@ -531,6 +552,21 @@ export class ReviewService {
 
   issues(key: string): Issue[] {
     return this.deps.store.listIssues(key);
+  }
+
+  /**
+   * Resolves an issue on behalf of the user.
+   *
+   * @param id Issue id.
+   * @returns The issue's PR and whether it was already resolved, or a user-facing error.
+   */
+  closeIssue(id: number): { ok: true; key: string; alreadyClosed: boolean } | { ok: false; error: string } {
+    const key = this.deps.store.issuePr(id);
+    if (!key) return { ok: false, error: `There is no issue #${id} on a tracked pull request.` };
+    if (this.issues(key).find((issue) => issue.id === id)?.status === "resolved")
+      return { ok: true, key, alreadyClosed: true };
+    const saved = this.saveIssue(key, { status: "resolved" }, id);
+    return saved.ok ? { ok: true, key, alreadyClosed: false } : saved;
   }
 
   saveIssue(
@@ -821,7 +857,7 @@ export class ReviewService {
   }
 
   /** Case-insensitive lookup, so rows stored before keys were lowercased still count as duplicates. */
-  private findTracked(key: string): TrackedPr | undefined {
+  findTracked(key: string): TrackedPr | undefined {
     return this.deps.store.listPrs().find((pr: TrackedPr) => pr.key.toLowerCase() === key);
   }
 
@@ -2777,6 +2813,7 @@ export class ReviewService {
             this.deps.databasePath,
             !!this.deps.packaged,
             signal,
+            this.deps.mainDir,
           );
           return { registered: client };
         }

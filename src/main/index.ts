@@ -1,7 +1,8 @@
 // Electron main-process entry: wires config, state, GitHub, the agent, IPC, and the app windows.
 
-import { existsSync, cpSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import type { DatabaseSync } from "node:sqlite";
 import { delimiter, dirname, join } from "node:path";
 import { BrowserWindow, Menu, app, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
@@ -21,28 +22,26 @@ import {
   restorableBounds,
 } from "../shared/windowBounds";
 import type { Rect } from "../shared/windowBounds";
-import type { ReviewAgent } from "./agents/agent";
-import { CodexAgent } from "./agents/codexAgent";
-import { FakeAgent } from "./agents/fakeAgent";
 import { captureAuthBanner, captureScreenshots } from "./capture";
 import { linkCli } from "./cliInstall";
 import { ConfigFile } from "./config";
 import type { AppConfig } from "./config";
 import { DemoGitHub, seedDemo } from "./demo";
-import { GhCliClient, ghRunner } from "./github";
-import type { GhRunner, GitHubClient } from "./github";
 import { resolveAppPaths } from "./paths";
-import { startPrIntake } from "./mcp/prIntake";
+import { intakeHandlers, startPrIntake } from "./mcp/prIntake";
 import type { AppPaths } from "./paths";
 import { addLogSecret, log } from "./log";
 import { ReviewService } from "./reviewService";
-import { lockReviewService } from "./reviewServiceLock";
+import {
+  clearServiceOwner,
+  lockReviewService,
+  serviceOwner,
+  stopRunningService,
+  writeServiceOwner,
+} from "./reviewServiceLock";
+import { createAgent, createGitHub, logToolPaths, prepareServiceFiles } from "./serviceHost";
 import { applyLoginShellPath } from "./shellPath";
-import { personalSkillRoots } from "./skillFiles";
-import { seedPrompts } from "./skills";
 import { Store } from "./store";
-import { CODEX_MISSING_MESSAGE, checkToolPath, findOnPath, resolveCodexPath } from "./toolPaths";
-import type { CodexResolution, ToolPathCheck } from "./toolPaths";
 
 const DEMO: boolean = process.argv.includes("--demo") || process.env.REVIEWBUDDY_DEMO === "1";
 
@@ -108,51 +107,11 @@ function demoPaths(): AppPaths {
   );
 }
 
-function createAgent(config: AppConfig, runtime: string, packagedRuntime: string): ReviewAgent {
-  if (config.agent.kind === "fake") return new FakeAgent();
-  return new CodexAgent(config.agent, runtime, config.tools.codexPath, packagedRuntime);
-}
-
 /** Simulated gh problem for the demo from `REVIEWBUDDY_DEMO_GH_AUTH` (`fail` or `missing`). */
 function demoAuthFailure(): GhAuthProblem | undefined {
   const value: string | undefined = process.env.REVIEWBUDDY_DEMO_GH_AUTH;
   if (value === "missing") return "missing";
   return value === "fail" ? "unauthenticated" : undefined;
-}
-
-function createGitHub(config: AppConfig): GitHubClient {
-  if (DEMO) return new DemoGitHub(demoAuthFailure());
-  const gh: ToolPathCheck = checkToolPath(config.tools.ghPath, "gh_path");
-  if (!gh.ok) log.warn("app", gh.error);
-  // A bad gh_path fails every call with an error naming the key; the auth banner reports it.
-  const run: GhRunner = gh.ok ? ghRunner(gh.path ?? "gh") : () => Promise.reject(new Error(gh.error));
-  return new GhCliClient(run);
-}
-
-/** Logs which gh and codex binaries will run; called once the login-shell PATH is in place. */
-function logToolPaths(config: AppConfig): void {
-  if (DEMO) {
-    log.info("app", "demo mode: fake GitHub and fake agent; gh and codex are not used");
-    return;
-  }
-  const gh: ToolPathCheck = checkToolPath(config.tools.ghPath, "gh_path");
-  if (gh.ok) {
-    const resolved: string = gh.path ?? findOnPath("gh") ?? "not found on PATH";
-    log.info("app", `gh: ${resolved}${gh.path ? " (from [tools] gh_path)" : ""}`);
-  }
-  if (config.agent.kind === "fake") {
-    log.info("app", "agent: fake (canned replies)");
-    return;
-  }
-  const codex: CodexResolution = resolveCodexPath(config.tools.codexPath);
-  if (!codex.ok) log.warn("app", codex.error);
-  else if (codex.source === "config") log.info("app", `codex: ${codex.path} (from [tools] codex_path)`);
-  else if (codex.source === "path") log.info("app", `codex: ${codex.path} (found on PATH)`);
-  else if (codex.source === "bundled") log.info("app", `codex: ${codex.path} (installed with the SDK)`);
-  else if (app.isPackaged)
-    log.warn("app", `codex: not found; agent turns will fail: ${CODEX_MISSING_MESSAGE}`);
-  else
-    log.info("app", "codex: not found on PATH; using the Codex CLI installed with the SDK in node_modules");
 }
 
 /** Makes the packaged app's `review-buddy` command available in terminals. */
@@ -186,16 +145,7 @@ async function createService(paths: AppPaths): Promise<ReviewService | undefined
     );
     return undefined;
   }
-  const packagedRuntime = join(paths.dataDir, "runtime");
-  const runtime = app.isPackaged ? packagedRuntime : join(app.getAppPath(), "runtime");
-  if (app.isPackaged) {
-    rmSync(runtime, { recursive: true, force: true });
-    cpSync(join(process.resourcesPath, "runtime"), runtime, { recursive: true });
-  }
-  process.chdir(runtime);
-  const skillRoots = [join(runtime, ".agents", "skills"), ...personalSkillRoots(process.env, homedir())];
-  const promptsDir = join(paths.dataDir, "prompts");
-  seedPrompts(promptsDir);
+  const files = prepareServiceFiles(paths, { root: app.getAppPath(), packaged: app.isPackaged });
   const mode: string = DEMO
     ? "demo"
     : app.isPackaged
@@ -228,19 +178,16 @@ async function createService(paths: AppPaths): Promise<ReviewService | undefined
     };
     configFile.save(config);
   }
-  const github: GitHubClient = createGitHub(config);
   if (DEMO && store.listPrs().length === 0) await seedDemo(store);
   nativeTheme.themeSource = config.theme;
   return new ReviewService({
+    ...files,
     store,
-    github,
-    agent: createAgent(config, runtime, packagedRuntime),
-    skillRoots,
-    promptsDir,
+    github: DEMO ? new DemoGitHub(demoAuthFailure()) : createGitHub(config),
+    agent: createAgent(config, files),
     configFile,
     config,
     databasePath: paths.databaseFile,
-    packaged: app.isPackaged,
     demo: DEMO,
     onChange: broadcast,
   });
@@ -558,16 +505,37 @@ function createWindow(service: ReviewService): BrowserWindow {
   return window;
 }
 
+/** Offers to stop a daemon that holds the database, so the app can run the service itself. */
+async function takeOverFromDaemon(databaseFile: string): Promise<DatabaseSync | undefined> {
+  if (!serviceOwner(databaseFile)?.headless) return undefined;
+  const { response } = await dialog.showMessageBox({
+    type: "question",
+    message: "ReviewBuddy is running in the background.",
+    detail:
+      "Stop it and open the app? The app continues the same work. Run `review-buddy start` after quitting to go back.",
+    buttons: ["Cancel", "Stop it and open"],
+    defaultId: 1,
+    cancelId: 0,
+  });
+  if (response !== 1) return undefined;
+  await stopRunningService(databaseFile);
+  return lockReviewService(databaseFile);
+}
+
 void app.whenReady().then(async () => {
   if (process.platform === "darwin" && !app.isPackaged && existsSync(DEV_ICON)) app.dock?.setIcon(DEV_ICON);
   const paths = DEMO ? demoPaths() : resolveAppPaths(process.env, homedir());
   try {
-    const lock = lockReviewService(paths.databaseFile);
+    const lock = lockReviewService(paths.databaseFile) ?? (await takeOverFromDaemon(paths.databaseFile));
     if (!lock) {
       log.info("app", "ReviewBuddy is already running with this database");
       return app.quit();
     }
-    app.on("quit", () => lock.close());
+    writeServiceOwner(paths.databaseFile, { headless: false, ready: true });
+    app.on("quit", () => {
+      clearServiceOwner(paths.databaseFile);
+      lock.close();
+    });
   } catch (error) {
     log.error("app", "could not lock the state database for ReviewBuddy", error);
     dialog.showErrorBox("ReviewBuddy could not start", paths.databaseFile + "\n" + String(error));
@@ -597,14 +565,12 @@ void app.whenReady().then(async () => {
   }
   await loginPathReady;
   installCli();
-  logToolPaths(service.currentConfig);
+  if (DEMO) log.info("app", "demo mode: fake GitHub and fake agent; gh and codex are not used");
+  else logToolPaths(service.currentConfig, app.isPackaged);
   void service.checkGhAuth();
   service.startPolling();
   try {
-    const stopIntake = await startPrIntake(paths.databaseFile, {
-      trackPr: (ref) => service.trackPr(ref),
-      respondToIssue: (ref, issueId, message) => service.respondToIssue(ref, issueId, message),
-    });
+    const stopIntake = await startPrIntake(paths.databaseFile, intakeHandlers(service));
     app.on("before-quit", stopIntake);
   } catch (error) {
     log.error("app", "could not start MCP PR intake", error);

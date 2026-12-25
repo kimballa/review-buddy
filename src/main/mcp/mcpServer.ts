@@ -6,6 +6,7 @@ import { parsePrInput, prKey } from "../../shared/prInput";
 import { comparePriority } from "../../shared/priority";
 import { setTimeout as delay } from "node:timers/promises";
 import { readIssueResponses, readIssues } from "../readIssues";
+import { readAgentReplies } from "../readPrs";
 import { addPrThroughApp, MAX_RESPONSE_MESSAGE_CHARS, respondThroughApp } from "./prIntake";
 
 /** Shorter than the 60 seconds Codex allows a tool call. */
@@ -155,19 +156,7 @@ export function createMcpServer(databaseFile: string): McpServer {
       annotations,
       inputSchema: { pr },
     },
-    ({ pr }) =>
-      read(
-        pr,
-        (db, key) =>
-          db
-            .prepare(
-              `SELECT body,created_at FROM message_entries
-               WHERE conversation_id=(SELECT conversation_id FROM conversation_keys WHERE key=?)
-                 AND role='agent' AND reviewer_id IS NULL AND reviewer_request IS NULL
-               ORDER BY id DESC LIMIT 1`,
-            )
-            .get(key) ?? null,
-      ),
+    ({ pr }) => read(pr, (db, key) => readAgentReplies(db, key, 1)[0] ?? null),
   );
 
   server.registerTool(

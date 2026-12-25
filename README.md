@@ -92,16 +92,31 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
 
 ## Command line
 
-`review-buddy` reads your saved review data from a terminal, whether or not the app is open:
+`review-buddy` works with your queue from a terminal. Run `review-buddy --help` for every command.
 
 ```sh
-review-buddy issue list                    # open issues on tracked PRs that are not Done
-review-buddy issue list --pr my-repo#123   # one PR, in your own repository
-review-buddy issue list --all --json       # include resolved issues and Done PRs, as JSON
+review-buddy pr add my-repo#123            # track a PR and start its first look
+review-buddy pr status my-repo#123         # recommendation, issue counts, CI, and summary
+review-buddy issue list --pr my-repo#123   # open issues on one PR
+review-buddy pr list --all --json          # every tracked PR, including Done, as JSON
 ```
 
-`--pr` takes `owner/repo#123`, `repo#123` (owned by you), or `123` (in `default_repo`). Run
-`review-buddy --help` for the options.
+Name a PR as `owner/repo#123`, `repo#123` (owned by you), or `123` (in `default_repo`). Commands
+that only read work at any time; the others need ReviewBuddy to be running, as the app or in the
+background.
+
+### Running in the background
+
+`review-buddy start` runs ReviewBuddy without a window. It polls GitHub, reviews PRs, and serves MCP
+as the app does, using the same config and database. `review-buddy status` prints `Running` or
+`Stopped`, and `review-buddy stop` stops it, or quits the app if that is what is running. Only one of
+the two runs at a time: opening the app offers to stop the background one and take over.
+
+Without a window nobody can approve the agent's requests, so they are denied. Unless Auto mode is on
+(`auto_approve = true` under `[agent]`), that includes filing issues and starting extra reviewers.
+Restart after changing the config. The log is `daemon.log` beside the database.
+
+### Finding the command
 
 On macOS, the installed app links the command into `~/.local/bin` when it starts, leaving anything
 else already there alone. If your shell cannot find it, add that directory to your `PATH`:
@@ -164,7 +179,7 @@ Set `kind = "fake"` to use canned replies.
 
 Open ReviewBuddy once, then run the command for your client and start a new session.
 Or ask ReviewBuddy to `/setup-mcp` for Codex or Claude Code. Try “Add my-gh-username/my-repo#123
-to ReviewBuddy.” The `add_pr` tool requires the app to be running and starts the usual first look
+to ReviewBuddy.” The `add_pr` tool requires ReviewBuddy to be running (the app or `review-buddy start`) and starts the usual first look
 for a new PR. Calling it again returns the existing PR. Agents can read saved issues, analysis, and
 specialist reports for tracked PRs even when the app is closed.
 

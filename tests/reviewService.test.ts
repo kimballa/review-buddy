@@ -13,8 +13,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { reviewPermissions } from "../src/main/agents/codexPermissions";
 import { createMcpServer } from "../src/main/mcp/mcpServer";
-import { startPrIntake } from "../src/main/mcp/prIntake";
+import { intakeHandlers, startPrIntake } from "../src/main/mcp/prIntake";
 import { lockReviewService } from "../src/main/reviewServiceLock";
+import { runCli } from "../src/main/cli/run";
+import { resolveAppPaths } from "../src/main/paths";
 import { createHash } from "node:crypto";
 import { seedPrompts } from "../src/main/skills";
 import {
@@ -214,7 +216,7 @@ async function stubGh(args: string[], input?: string): Promise<string> {
   return patchText;
 }
 
-function makeService(store: Store, reviewAgent: ReviewAgent = agent): ReviewService {
+function makeService(store: Store, reviewAgent: ReviewAgent = agent, headless = false): ReviewService {
   seedPrompts(dir);
   const configFile = new ConfigFile(join(dir, "config.toml"));
   return new ReviewService({
@@ -226,6 +228,8 @@ function makeService(store: Store, reviewAgent: ReviewAgent = agent): ReviewServ
     configFile,
     config: configFile.load(),
     databasePath: ":memory:",
+    mainDir: dir,
+    headless,
     demo: false,
     onChange: () => undefined,
   });
@@ -290,10 +294,7 @@ it("adds a PR and starts one first look through MCP, including concurrent and re
     await mcp.connect(left);
     await client.connect(right);
     expect(await add(key)).toMatch(/Open ReviewBuddy/);
-    const stopIntake = await startPrIntake(file, {
-      trackPr: (ref) => service.trackPr(ref),
-      respondToIssue: (ref, issueId, message) => service.respondToIssue(ref, issueId, message),
-    });
+    const stopIntake = await startPrIntake(file, intakeHandlers(service));
     try {
       expect(await add("https://github.com/o/r/stack/7")).toMatch(/Specify one PR/);
       service.turns.pause(key);
@@ -3465,6 +3466,76 @@ it("uses elapsed time for permission decisions when the system clock changes", a
   }
 });
 
+it("denies approvals at once without a window, and leaves a notice for the app", async () => {
+  const store = await Store.open(":memory:");
+  // 0 waits forever in the app, which would hang a daemon's turn.
+  new ConfigFile(join(dir, "config.toml")).update((config) => ({ ...config, permissionPanelTimeout: 0 }));
+  const service = makeService(store, agent, true);
+  const key = "o/r#7";
+  await service.addPr("7");
+  await service.turns.whenIdle(key);
+  let denial: string | undefined;
+  agent.runTurn = async ({ threadId, tools }) => {
+    await tools!.call("CreateIssue", { body: "Finding" }).catch((error: Error) => (denial = error.message));
+    return { threadId, text: "Continued" };
+  };
+  try {
+    service.sendMessage(key, "File a finding");
+    await service.turns.whenIdle(key);
+    expect(denial).toMatch(/without a window/);
+    expect(service.issues(key)).toEqual([]);
+    expect(service.snapshot().permissions).toEqual([]);
+    expect(service.snapshot().unseenPermissionTimeouts).toMatchObject([{ key }]);
+
+    service.setAutoApprove(true);
+    service.sendMessage(key, "File it now");
+    await service.turns.whenIdle(key);
+    expect(service.issues(key)).toMatchObject([{ body: "Finding" }]);
+  } finally {
+    service.close();
+    store.close();
+  }
+});
+
+it("carries out CLI commands through the running service", async () => {
+  const paths = resolveAppPaths({ XDG_CONFIG_HOME: dir, XDG_DATA_HOME: dir }, dir);
+  const store = await Store.open(paths.databaseFile);
+  const service = makeService(store);
+  new ConfigFile(paths.configFile).save({ ...defaultConfig(), defaultRepo: "o/r" });
+  const run = async (...argv: string[]): Promise<string> => {
+    const { stdout, stderr } = await runCli(argv, { paths, daemonCommand: [] });
+    return stdout + stderr;
+  };
+  expect(await run("pr", "add", "7")).toMatch(/not running.*review-buddy start/);
+  const stopIntake = await startPrIntake(paths.databaseFile, intakeHandlers(service));
+  try {
+    expect(await run("pr", "add", "7")).toBe("Added o/r#7. ReviewBuddy is taking a first look.\n");
+    await service.turns.whenIdle("o/r#7");
+    expect(agent.prompts.some((prompt) => prompt.includes("[skill:first-look]"))).toBe(true);
+    expect(await run("pr", "add", "https://github.com/O/R/pull/7")).toBe("o/r#7 is already tracked.\n");
+    expect(await run("pr", "add", "https://github.com/o/r/stack/42")).toMatch(/Added 2 new/);
+
+    expect(await run("issue", "add", "--pr", "7", "Batch the backfill")).toMatch(
+      /Added issue #\d+ to o\/r#7/,
+    );
+    const [{ id }] = service.issues("o/r#7");
+    expect(service.issues("o/r#7")).toMatchObject([{ body: "Batch the backfill", source: "User" }]);
+    expect(await run("issue", "close", String(id))).toBe(`Issue #${id} on o/r#7 closed.\n`);
+    expect(service.issues("o/r#7")).toMatchObject([{ status: "resolved" }]);
+    expect(await run("issue", "close", `#${id}`)).toMatch(/already closed/);
+    expect(await run("issue", "close", "999")).toMatch(/no issue #999/);
+
+    expect(await run("pr", "close", "8")).toBe("Moved o/r#8 to Done.\n");
+    expect(store.getPr("o/r#8")?.section).toBe("done");
+    expect(await run("pr", "drop", "9")).toBe("Stopped tracking o/r#9.\n");
+    expect(await run("pr", "drop", "9")).toMatch(/o\/r#9 is not tracked/);
+  } finally {
+    stopIntake();
+    service.close();
+    store.close();
+  }
+});
+
 it("denies unanswered tools and saves unread notices on retry and shutdown", async () => {
   const path = join(dir, "timeouts.sqlite");
   const store = await Store.open(path);
@@ -4230,10 +4301,7 @@ it("answers a coding agent's response through MCP and applies only the verdict o
   await service.turns.whenIdle(key);
   const own = store.createIssue(key, "Tests", { body: "Add a test", status: "open", priority: "P3" });
   const users = store.createIssue(key, "User", { body: "Rename this", status: "open" });
-  const stopIntake = await startPrIntake(file, {
-    trackPr: (ref) => service.trackPr(ref),
-    respondToIssue: (ref, issueId, message) => service.respondToIssue(ref, issueId, message),
-  });
+  const stopIntake = await startPrIntake(file, intakeHandlers(service));
   const respond = async (issueId: number, message: string) => {
     const result = await client.callTool({
       name: "respond_to_issue",

@@ -1,26 +1,46 @@
-// Command parsing for the `review-buddy` CLI.
+// The commands of the `review-buddy` CLI.
 
 import { execFile } from "node:child_process";
 import { parseArgs, promisify } from "node:util";
 import { resolveQuasiKey } from "../../shared/quasiKey";
 import { ConfigFile } from "../config";
 import type { AppConfig } from "../config";
+import { commandThroughApp } from "../mcp/prIntake";
+import type { ServiceCommand } from "../mcp/serviceCommands";
 import type { AppPaths } from "../paths";
+import { isServiceRunning, stopRunningService } from "../reviewServiceLock";
 import { checkToolPath } from "../toolPaths";
 import { formatIssues, listIssues } from "./issueList";
+import { formatLatest, formatPrList, formatPrStatus, latestReply, listPrs, prStatus } from "./prs";
+import { daemonLogFile, startDaemon } from "./service";
 
 const USAGE = `Usage: review-buddy <command> [options]
 
-Commands:
-  issue list        List open issues on tracked pull requests that are not Done
+Service:
+  start                       Run ReviewBuddy in the background, without a window
+  stop                        Stop ReviewBuddy, whether in the background or the app
+  status                      Print Running or Stopped
 
-Options for issue list:
-  --all             Include resolved issues and pull requests in Done
-  --pr <quasikey>   Only one pull request: owner/repo#123, repo#123 (your repository),
-                    or 123 (in default_repo)
-  --json            Print JSON`;
+Pull requests:
+  pr list [--all]             List tracked pull requests; --all includes Done
+  pr add <pr or URL>          Track a pull request and start its first look
+  pr drop <pr>                Stop tracking a pull request
+  pr close <pr>               Move a pull request to Done (it stays as it is on GitHub)
+  pr status <pr>              Show the recommendation, issue counts, CI, and summary
+  pr latest <pr>              Show ReviewBuddy's latest reply
 
-/** Widest issue text, even on a wide terminal. */
+Issues:
+  issue list [--all] [--pr <pr>]
+                              List open issues on pull requests that are not Done; --all
+                              includes resolved issues and Done
+  issue add --pr <pr> <text>  File an issue
+  issue close <number>        Mark an issue resolved
+
+<pr> is owner/repo#123, repo#123 (your repository), or 123 (in default_repo).
+Add --json to list, status <pr>, and latest for JSON. Commands that change something need
+ReviewBuddy to be running.`;
+
+/** Widest text, even on a wide terminal. */
 const MAX_WIDTH = 100;
 const MIN_WIDTH = 40;
 
@@ -35,10 +55,37 @@ export interface CliResult {
 /** What the CLI takes from its surroundings. */
 export interface CliEnvironment {
   paths: AppPaths;
+  /** Program and arguments that run the daemon. */
+  daemonCommand: string[];
   /** Terminal width; undefined when output is not a terminal. */
   columns?: number;
   /** The GitHub username `gh` is signed in as. */
   ghLogin?: (config: AppConfig) => Promise<string>;
+}
+
+const OPTIONS = {
+  all: { type: "boolean" },
+  json: { type: "boolean" },
+  pr: { type: "string" },
+} as const;
+
+/** What a command was given, after parsing. */
+interface Invocation {
+  env: CliEnvironment;
+  /** The positional argument, for commands that take one. */
+  argument: string;
+  all: boolean;
+  json: boolean;
+  pr?: string;
+  width: number;
+}
+
+interface Command {
+  options?: (keyof typeof OPTIONS)[];
+  /** What the one positional argument is, when the command takes one. */
+  argument?: string;
+  /** Returns the text to print. */
+  run: (call: Invocation) => Promise<string> | string;
 }
 
 async function ghLogin(config: AppConfig): Promise<string> {
@@ -51,8 +98,8 @@ async function ghLogin(config: AppConfig): Promise<string> {
   return stdout.trim();
 }
 
-/** Expands `--pr`, reading the config and asking `gh` only as far as the input needs. */
-async function prFromQuasiKey(input: string, env: CliEnvironment): Promise<string> {
+/** Expands a quasikey, reading the config and asking `gh` only as far as the input needs. */
+async function fullKey(input: string, env: CliEnvironment): Promise<string> {
   let config: AppConfig | undefined;
   const load = (): AppConfig => (config ??= new ConfigFile(env.paths.configFile).read());
   return resolveQuasiKey(input, {
@@ -74,6 +121,150 @@ async function prFromQuasiKey(input: string, env: CliEnvironment): Promise<strin
   });
 }
 
+/** Has the running service make a change, and returns its message. */
+async function change({ env }: Invocation, command: ServiceCommand): Promise<string> {
+  const result = await commandThroughApp(env.paths.databaseFile, command);
+  if (!result.ok) throw new Error(result.error);
+  return result.message;
+}
+
+function show<T>(call: Invocation, value: T, format: (value: T) => string): string {
+  return call.json ? JSON.stringify(value, null, 2) : format(value);
+}
+
+const COMMANDS: Record<string, Command> = {
+  start: {
+    run: async ({ env }) => {
+      if (!(await startDaemon(env.paths, env.daemonCommand))) return "ReviewBuddy is already running.";
+      const started = `Started. Log: ${daemonLogFile(env.paths)}`;
+      if (new ConfigFile(env.paths.configFile).read().autoApprove) return started;
+      return `${started}
+Auto mode is off, and nobody can approve requests without a window, so the agent cannot file issues
+or start extra reviewers. To allow that, set auto_approve = true under [agent] in
+${env.paths.configFile} and restart.`;
+    },
+  },
+  stop: {
+    run: async ({ env }) =>
+      (await stopRunningService(env.paths.databaseFile)) ? "Stopped." : "ReviewBuddy was not running.",
+  },
+  status: { run: ({ env }) => (isServiceRunning(env.paths.databaseFile) ? "Running" : "Stopped") },
+  "pr list": {
+    options: ["all", "json"],
+    run: (call) =>
+      show(call, listPrs(call.env.paths.databaseFile, call.all), (prs) => formatPrList(prs, call.all)),
+  },
+  "pr add": {
+    argument: "a pull request",
+    run: async (call) => {
+      // URLs go through whole, since one may name a stack.
+      const isUrl = /^https?:\/\//i.test(call.argument);
+      const pr = isUrl ? call.argument : await fullKey(call.argument, call.env);
+      return change(call, { type: "pr-add", pr });
+    },
+  },
+  "pr drop": {
+    argument: "a pull request",
+    run: async (call) => change(call, { type: "pr-drop", pr: await fullKey(call.argument, call.env) }),
+  },
+  "pr close": {
+    argument: "a pull request",
+    run: async (call) => change(call, { type: "pr-close", pr: await fullKey(call.argument, call.env) }),
+  },
+  "pr status": {
+    options: ["json"],
+    argument: "a pull request",
+    run: async (call) =>
+      show(call, prStatus(call.env.paths.databaseFile, await fullKey(call.argument, call.env)), (pr) =>
+        formatPrStatus(pr, call.width),
+      ),
+  },
+  "pr latest": {
+    options: ["json"],
+    argument: "a pull request",
+    run: async (call) => {
+      const key = await fullKey(call.argument, call.env);
+      return show(call, latestReply(call.env.paths.databaseFile, key), (reply) =>
+        formatLatest(key, reply, call.width),
+      );
+    },
+  },
+  "issue list": {
+    options: ["all", "json", "pr"],
+    run: async (call) => {
+      const pr = call.pr === undefined ? undefined : await fullKey(call.pr, call.env);
+      const options = { pr, all: call.all };
+      return show(call, listIssues(call.env.paths.databaseFile, options), (issues) =>
+        formatIssues(issues, options, call.width),
+      );
+    },
+  },
+  "issue add": {
+    options: ["pr"],
+    argument: "the issue text, in quotes",
+    run: async (call) => {
+      if (call.pr === undefined) throw new UsageError("issue add needs --pr");
+      if (!call.argument.trim()) throw new UsageError("issue add needs the issue text");
+      return change(call, {
+        type: "issue-add",
+        pr: await fullKey(call.pr, call.env),
+        body: call.argument,
+      });
+    },
+  },
+  "issue close": {
+    argument: "an issue number",
+    run: async (call) => {
+      const id = Number(/^#?(\d+)$/.exec(call.argument.trim())?.[1]);
+      if (!Number.isSafeInteger(id) || id < 1)
+        throw new UsageError(`not an issue number: ${call.argument}. \`review-buddy issue list\` shows them`);
+      return change(call, { type: "issue-close", id });
+    },
+  },
+};
+
+/** The command was typed wrong; its message is shown with the usage. */
+class UsageError extends Error {}
+
+function parse(argv: string[], env: CliEnvironment): { command: Command; call: Invocation } | "help" {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: { ...OPTIONS, help: { type: "boolean", short: "h" } },
+    });
+  } catch (error) {
+    throw new UsageError((error as Error).message, { cause: error });
+  }
+  const { values, positionals } = parsed;
+  if (values.help || !argv.length || positionals[0] === "help") return "help";
+  const words = Object.hasOwn(COMMANDS, positionals[0] ?? "") ? 1 : 2;
+  const name = positionals.slice(0, words).join(" ");
+  if (!Object.hasOwn(COMMANDS, name))
+    throw new UsageError(name ? `unknown command: ${name}` : "missing command");
+  const command = COMMANDS[name];
+  for (const option of Object.keys(OPTIONS) as (keyof typeof OPTIONS)[])
+    if (values[option] !== undefined && !command.options?.includes(option))
+      throw new UsageError(`${name} does not take --${option}`);
+  const rest = positionals.slice(words);
+  if (rest.length !== (command.argument ? 1 : 0))
+    throw new UsageError(
+      command.argument ? `${name} takes one argument: ${command.argument}` : `${name} takes no arguments`,
+    );
+  return {
+    command,
+    call: {
+      env,
+      argument: rest[0] ?? "",
+      all: values.all ?? false,
+      json: values.json ?? false,
+      pr: values.pr,
+      width: Math.max(MIN_WIDTH, Math.min(env.columns || MAX_WIDTH, MAX_WIDTH)),
+    },
+  };
+}
+
 /**
  * Runs one CLI command.
  *
@@ -82,40 +273,13 @@ async function prFromQuasiKey(input: string, env: CliEnvironment): Promise<strin
  * @returns What to print and the exit code; never rejects.
  */
 export async function runCli(argv: string[], env: CliEnvironment): Promise<CliResult> {
-  const usage = (problem: string): CliResult => ({
-    code: 2,
-    stdout: "",
-    stderr: `review-buddy: ${problem}\n\n${USAGE}\n`,
-  });
-  let args;
   try {
-    args = parseArgs({
-      args: argv,
-      allowPositionals: true,
-      options: {
-        all: { type: "boolean", default: false },
-        json: { type: "boolean", default: false },
-        pr: { type: "string" },
-        help: { type: "boolean", short: "h", default: false },
-      },
-    });
-  } catch (error) {
-    return usage((error as Error).message);
-  }
-  const { values, positionals } = args;
-  const command = positionals.join(" ");
-  if (values.help || command === "help" || argv.length === 0)
-    return { code: 0, stdout: USAGE + "\n", stderr: "" };
-  if (command !== "issue list") return usage(command ? `unknown command: ${command}` : "missing command");
-
-  try {
-    const pr = values.pr === undefined ? undefined : await prFromQuasiKey(values.pr, env);
-    const options = { pr, all: values.all };
-    const issues = listIssues(env.paths.databaseFile, options);
-    const width = Math.max(MIN_WIDTH, Math.min(env.columns || MAX_WIDTH, MAX_WIDTH));
-    const output = values.json ? JSON.stringify(issues, null, 2) : formatIssues(issues, options, width);
+    const parsed = parse(argv, env);
+    const output = parsed === "help" ? USAGE : await parsed.command.run(parsed.call);
     return { code: 0, stdout: output + "\n", stderr: "" };
   } catch (error) {
-    return { code: 1, stdout: "", stderr: `review-buddy: ${(error as Error).message}\n` };
+    const message = `review-buddy: ${(error as Error).message}\n`;
+    if (error instanceof UsageError) return { code: 2, stdout: "", stderr: `${message}\n${USAGE}\n` };
+    return { code: 1, stdout: "", stderr: message };
   }
 }

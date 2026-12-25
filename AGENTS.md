@@ -48,7 +48,7 @@ pnpm format      # prettier --write on src, tests, scripts
 - `bin/review-buddy-prod` installs, builds, and runs the production build (`pnpm start`).
 - `bin/review-buddy` is the CLI entry point, shipped in the app; its commands live in
   `src/main/cli/`. Given a command, the two scripts above run it through `review-buddy`: `-dev` from
-  the TypeScript sources (`scripts/runCli.mjs`), `-prod` after a build. Keep stdout to command
+  the TypeScript sources (`scripts/runSource.mjs`), `-prod` after a build. Keep stdout to command
   output (the app's `log.info` writes there).
 - `pnpm screenshots` builds and captures demo screenshots (`out/screenshots/`) in light and dark,
   including a tooltip, a message animating in, and the GitHub auth banner; look at them after UI
@@ -102,7 +102,8 @@ rsvg-convert -w 1024 -h 1024 assets/icon.svg -o assets/icon.png   # brew install
 
 - `src/main/`: Electron main process: config, SQLite state, `gh` client, poller, agents, turn queue.
   The system prompt is in `prompts/`. The CLI in `cli/` and the MCP server in `mcp/` run outside
-  Electron's app process.
+  Electron's app process, as does `daemon/`, which `review-buddy start` launches. Whatever the app and
+  daemon share to run a `ReviewService` goes in `serviceHost.ts`. Neither may import `electron`.
 - `src/preload/`: the validated IPC bridge exposed to the renderer.
 - `src/renderer/`: React UI and styles.
 - `src/shared/`: pure logic used by both sides (PR input parsing, sections, CI status, code refs).
@@ -112,6 +113,9 @@ rsvg-convert -w 1024 -h 1024 assets/icon.svg -o assets/icon.png   # brew install
 ## Conventions
 
 - TypeScript throughout; fully type function signatures. `lowerCamelCase.ts` files, `UpperCamelCase.tsx` for components.
+- One process per database runs the service, held by `reviewServiceLock.ts`. Everything else reads the
+  database read-only and sends changes to that process (`mcp/prIntake.ts`). Keep a reference to the
+  lock: a garbage-collected SQLite handle releases it.
 - The agent never posts to GitHub; it defaults to a read-only sandbox with no network.
 - Call `gh` only through `execFile` with an argument array, never a shell string.
 - The renderer is sandboxed with context isolation; validate every IPC argument in the main process.

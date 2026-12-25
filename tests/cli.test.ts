@@ -26,7 +26,7 @@ function addPr(repo: string, number: number, title = "A change"): string {
   return store.insertPr({ repo, number, author: "", title, url: "", state: "open" }).key;
 }
 
-const run = (...args: string[]) => runCli(args, { paths, ghLogin: async () => "Octo" });
+const run = (...args: string[]) => runCli(args, { paths, daemonCommand: [], ghLogin: async () => "Octo" });
 
 async function listed(...args: string[]): Promise<string[]> {
   const result = await run("issue", "list", "--json", ...args);
@@ -86,6 +86,36 @@ it("formats issues for reading and strips terminal control characters", async ()
   expect(lines).toContain("      " + "x ".repeat(60).trimEnd());
 });
 
+it("shows a PR's recommendation, issue counts, and latest reply", async () => {
+  const key = addPr("o/r", 1);
+  const classification = (recommendation: string, reason: string) =>
+    "```reviewbuddy-classification\n" +
+    JSON.stringify({ section: "needsReview", tag: "", recommendation, reason, summary: "" }) +
+    "\n```";
+  expect((await run("pr", "latest", "o/r#1")).stdout).toBe("No reply on o/r#1 yet.\n");
+  expect((await run("pr", "status", "o/r#1")).stdout).toMatch(/Recommendation: none yet/);
+
+  store.addMessage(key, "agent", "First look\n\n" + classification("reject", "Breaks billing."));
+  store.addMessage(key, "agent", "Answering your question.");
+  store.addMessage(key, "agent", "A specialist report", { reviewer: "DB" });
+  store.createIssue(key, "User", { body: "a", status: "open" });
+  store.createIssue(key, "User", { body: "b", status: "resolved" });
+  const status = JSON.parse((await run("pr", "status", "o/r#1", "--json")).stdout);
+  expect(status).toMatchObject({
+    recommendation: "reject",
+    reason: "Breaks billing.",
+    issues: { open: 1, closed: 1 },
+  });
+  expect((await run("pr", "latest", "o/r#1")).stdout).toMatch(/\n\nAnswering your question\.\n$/);
+
+  store.movePr(key, "done", 0);
+  expect((await run("pr", "list")).stdout).toBe("No tracked pull requests outside Done.\n");
+  expect((await run("pr", "list", "--all")).stdout).toMatch(
+    /^Done\n {2}o\/r#1 .*\n {6}Reject · 1 open issue\n/,
+  );
+  expect(await run("pr", "status", "o/r#2")).toMatchObject({ code: 1 });
+});
+
 it("says when there is nothing to list", async () => {
   expect((await run("issue", "list")).stdout).toBe("No open issues.\n");
   expect((await run("issue", "list", "--json")).stdout).toBe("[]\n");
@@ -104,6 +134,7 @@ it("prefers reviewer_login as your username, and reports a gh failure", async ()
   rmSync(paths.configFile);
   const result = await runCli(["issue", "list", "--pr", "tool#1"], {
     paths,
+    daemonCommand: [],
     ghLogin: async () => Promise.reject(new Error("signed out")),
   });
   expect(result.stderr).toContain("gh auth login");
@@ -111,8 +142,8 @@ it("prefers reviewer_login as your username, and reports a gh failure", async ()
 
 it("does not create a database that is missing", async () => {
   const missing = resolveAppPaths({ XDG_DATA_HOME: join(root, "none") }, root);
-  const result = await runCli(["issue", "list"], { paths: missing });
-  expect(result.stderr).toContain("Open ReviewBuddy once");
+  const result = await runCli(["issue", "list"], { paths: missing, daemonCommand: [] });
+  expect(result.stderr).toContain("No ReviewBuddy data");
 });
 
 it("reports wrong usage", async () => {
@@ -120,4 +151,9 @@ it("reports wrong usage", async () => {
   expect(await run("issue", "drop")).toMatchObject({ code: 2 });
   expect(await run("issue", "list", "--bogus")).toMatchObject({ code: 2 });
   expect(await run("issue", "list", "--pr")).toMatchObject({ code: 2 });
+  expect(await run("pr", "drop")).toMatchObject({ code: 2 });
+  expect(await run("pr", "drop", "1", "2")).toMatchObject({ code: 2 });
+  expect(await run("pr", "drop", "1", "--all")).toMatchObject({ code: 2 });
+  expect(await run("issue", "add", "No PR")).toMatchObject({ code: 2 });
+  expect(await run("issue", "close", "C-3")).toMatchObject({ code: 2 });
 });
