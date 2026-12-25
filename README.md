@@ -15,7 +15,7 @@ Requirements and scope: [docs/requirements.md](docs/requirements.md).
 
 Prerequisites: Node 22.12+ (developed on Node 26), pnpm 11, the
 [GitHub CLI](https://cli.github.com/) signed in (`gh auth login`, check with `gh auth status`), and
-for the real agent the [Codex CLI](#enabling-the-codex-agent) installed and signed in.
+for the real agent the [Codex CLI or Claude Code](#choosing-an-agent) installed and signed in.
 
 ### Run from source
 
@@ -54,15 +54,15 @@ are never logged, only their sizes, and tokens are redacted. An app opened from 
 visible log; to see it, run the binary from a terminal:
 `/Applications/ReviewBuddy.app/Contents/MacOS/ReviewBuddy`.
 
-The app reads your login shell's `PATH` at startup, so `gh`, `codex`, and other tools you
+The app reads your login shell's `PATH` at startup, so `gh`, `codex`, `claude`, and other tools you
 installed (for example with Homebrew or npm) are found even when you launch it from Finder or the
-Dock. The app does not include the Codex CLI; install it separately (see below).
+Dock. The app does not include an agent CLI; install one separately (see below).
 
 ## Using it
 
 - **+** adds a PR: a number (in `default_repo`), `owner/repo#123`, or a GitHub PR URL.
 - **New conversation** starts a private chat without a PR. Its title starts with the first line.
-  A Codex CLI with isolated tool support can summarize the first accepted message in the background.
+  The agent can summarize the first accepted message in the background.
 - The left pane groups PRs into categories. Drag rows to reorder them or move them between any two
   sections. Closed and merged PRs move to Done automatically and stop being polled.
 - The right pane is a conversation with the agent: first look, follow-ups, your questions, and an
@@ -142,7 +142,26 @@ ReviewBuddy follows XDG on every platform, so the app and command line share the
 
 Config keys are documented in [docs/config.md](docs/config.md).
 
-## Enabling the Codex agent
+## Choosing an agent
+
+ReviewBuddy reviews with either Codex or Claude, using the CLI you already have installed and signed in.
+Choose one under **Edit config → Agent → Platform**, or with `agent_platform`, and restart. To try the
+other for one background run, use `review-buddy start -X:agent_platform=claude`.
+
+After a switch, each conversation continues on the new agent with its saved messages. Codex and Claude have
+[different sandboxes](docs/config.md#sandbox-modes).
+
+### Claude
+
+1. Install [Claude Code](https://code.claude.com/docs/en/setup) 2.1.327 or later; check it with
+   `claude --version`.
+2. Run `claude` once and sign in.
+3. Set `agent_platform = "claude"`.
+4. On Linux, install `bubblewrap` and `socat`, which Claude's sandbox needs.
+
+Reviews use your Claude settings, permission rules, skills, plugins, and MCP servers.
+
+### Codex
 
 The Codex agent uses App Server from your installed Codex CLI. ReviewBuddy looks up
 `[codex] path` first, then `codex` on your login shell's `PATH`. It uses your normal Codex home
@@ -158,21 +177,24 @@ The Codex agent uses App Server from your installed Codex CLI. ReviewBuddy looks
 If ReviewBuddy cannot find `codex`, each agent turn fails with a note in the conversation saying
 so; install it or set `[codex] path` (find it with `which codex`) and restart ReviewBuddy.
 
+### Security
+
 **Prompt-injection risk:** the agent reads PR descriptions, comments, and patches written by other
-people, and text in them can try to instruct it. By default the sandbox permits local reads in the
-configured checkout and ReviewBuddy runtime, with network access off. ReviewBuddy puts the PR patch
-in the prompt. In-sandbox reads and searches run without prompting. ReviewBuddy automatically approves
+people, and text in them can try to instruct it. By default the agent can read the
+configured checkout and ReviewBuddy runtime, and its commands have no network access. ReviewBuddy puts the PR patch
+in the prompt. Reads and searches there run without prompting. On Codex, ReviewBuddy automatically approves
 read requests for enabled personal and plugin skills and files in their canonical skill directories.
-Other filesystem read requests go to the user in the requesting chat. Auto applies immediately to
+Other read requests go to you in the requesting chat, unless your
+own Claude settings already allow them. Auto applies immediately to
 new ReviewBuddy actions, such as filing issues and launching reviewers within the configured soft
-limit. Explicit `danger-full-access` disables the Codex sandbox.
+limit. Explicit `danger-full-access` disables the sandbox.
 
 To let the agent query GitHub itself, opt in with `sandbox_mode = "workspace-write"` and
 `network_access = true`. Also set `github_token` to a **read-only fine-grained token**, so the
 agent's `gh` calls use that token instead of your own login. Point `working_directory` at a
 dedicated checkout used only by ReviewBuddy, not your everyday working tree.
 
-ReviewBuddy starts App Server on the first turn. Development installs can use the npm Codex CLI
+For Codex, ReviewBuddy starts App Server on the first turn. Development installs can use the npm Codex CLI
 when Codex is absent from PATH. Failed turns show a warning in the PR conversation.
 Set `agent_platform = "fake"` to use canned replies.
 
@@ -221,8 +243,8 @@ Press **⌘O** to track a pull request, **⌘T** to start a conversation, and **
 Windows and Linux). **Settings → Hotkeys** lists the shortcuts.
 
 Filter by **mine** to see PRs you authored. Open **Settings → Prompts directory** to edit prompts.
-ReviewBuddy restores missing files on startup and keeps your changes. Codex automatically detects
-your personal skills.
+ReviewBuddy restores missing files on startup and keeps your changes. The agent also
+uses your personal skills.
 
 Use **Settings → Review agents** to add specialist reviewers. After the first look, ReviewBuddy
 chooses reviewers by trigger and incorporates their findings. You can also ask for a specialist in
@@ -230,8 +252,8 @@ chat, including a one-off review without configuring it first.
 
 Under **Edit config → Agent**, set the limits for specialist launches managed by ReviewBuddy. The soft limit (default 3)
 controls automatic first-look launches and how many chat launches Auto permits before asking.
-The hard limit (default 8) rejects additional launches. Before starting reviews, ReviewBuddy checks
-that Codex's native child tools are disabled so specialists go through these controls.
+The hard limit (default 8) rejects additional launches. Before starting reviews, ReviewBuddy makes
+sure the agent's own subagent tools are disabled so specialists go through these controls.
 
 Specialists in a turn share one patch. When a newer revision arrives, ReviewBuddy gives them
 60 seconds to finish and allows another 30 seconds for the main agent to wrap up. If chat triage

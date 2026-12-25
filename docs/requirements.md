@@ -37,8 +37,8 @@ Use the `gh` CLI for all GitHub access (no custom client). While running, poll e
 
 ## Agents
 
-- v1 uses only the **Codex agent**, built on the Codex SDK (`@openai/codex-sdk`), running on the user's account, so their skills/plugins are available. Call the SDK directly with no provider-neutral wrapper. It analyzes PRs and updates, writes summaries/notes, classifies sections, recommends which comment threads to close.
-- Put the agent behind a small internal interface (`runTurn(conversation, prompt)`) so tests can use a fake agent; the app must run and be testable with a fake agent when no Codex credentials exist.
+- The agent is **Codex or Claude**, one at a time, chosen with `agent_platform`. ReviewBuddy runs the user's own installed CLI through the vendor's SDK (`@openai/codex-sdk` or `@anthropic-ai/claude-agent-sdk`), so their account, skills, and plugins are available. Each platform keeps its own security model. The agent analyzes PRs and updates, writes summaries/notes, classifies sections, recommends which comment threads to close.
+- Put the agent behind a small internal interface (`ReviewAgent`) so the review loop does not depend on the platform and tests can use a fake agent; the app must run and be testable with a fake agent when no agent CLI is signed in.
 - JEV classification agent is v2; out of scope.
 - ReviewBuddy can propose configuration changes and lasting review guidance (memories) through `ProposeConfigChange`. Only explicit approval in Proposals applies a change.
 
@@ -113,4 +113,4 @@ Turns are short. When the poller sees a new commit/comment on a PR whose convers
 - With a fake agent and a stubbed `gh`, unit tests cover: PR input parsing, section move rules (closed/merged → Done), drag reorder persistence, pending-activity collapse/queue logic, config/XDG path resolution, theme mode resolution.
 - The UI renders in both light and dark, follows system when set to system, uses Cousine for mono and sans for body, and is visibly cyberpunk.
 - App launches in Electron and a screenshot of each theme is checked by the implementer.
-- README documents setup and how to enable the Codex agent; `docs/config.md` documents the config keys.
+- README documents setup and how to enable each agent; `docs/config.md` documents the config keys.
