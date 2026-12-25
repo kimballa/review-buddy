@@ -162,13 +162,13 @@ async function createService(paths: AppPaths): Promise<ReviewService | undefined
           name: "Migration Reviewer",
           trigger: "When the schema changes",
           instruction: "Check migrations for long locks.",
-          model: "",
-          reasoning: "",
+          codex: { model: "", reasoning: "" },
+          claude: { model: "", reasoning: "" },
         },
       ],
       pollIntervalSeconds: 15,
       theme: toThemePreference(process.env.REVIEWBUDDY_THEME ?? config.theme),
-      agent: { ...config.agent, kind: "fake" },
+      agentPlatform: "fake",
     };
     configFile.save(config);
   }
@@ -211,7 +211,7 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.saveSettings, async (event, revision: unknown, value: unknown) => {
     const window = requestWindow(event);
     if (!window) return { ok: false, error: "Invalid settings request." };
-    const authorizeExecutionChanges = async ({ tools, agent }: AppConfig): Promise<boolean> => {
+    const authorizeExecutionChanges = async ({ tools, codex, agent }: AppConfig): Promise<boolean> => {
       const network =
         agent.sandboxMode === "danger-full-access"
           ? "Unrestricted by the sandbox"
@@ -223,7 +223,7 @@ function registerIpc(service: ReviewService): void {
         message: "Save these executable paths and agent permissions?",
         detail: [
           `GitHub CLI: ${tools.ghPath ? JSON.stringify(tools.ghPath) : "Find gh on PATH"}`,
-          `Codex CLI: ${tools.codexPath ? JSON.stringify(tools.codexPath) : "Find codex on PATH"}`,
+          `Codex CLI: ${codex.path ? JSON.stringify(codex.path) : "Find codex on PATH"}`,
           `Sandbox mode: ${SANDBOX_LABELS[agent.sandboxMode]}`,
           `Shell network access: ${network}`,
           "",

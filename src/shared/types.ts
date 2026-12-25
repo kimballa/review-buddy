@@ -256,8 +256,8 @@ export interface ConfigView {
   listWidth: number;
   /** Seconds between GitHub polls. */
   pollIntervalSeconds: number;
-  /** Agent implementation in use. */
-  agentKind: "codex" | "fake";
+  /** Saved `agent_platform`, or `unknown` when the config could not be loaded. */
+  agentPlatform: AgentPlatform | "unknown";
   /** Absolute path of the TOML config file. */
   configPath: string;
   /** Absolute path of the SQLite state database. */
@@ -307,13 +307,22 @@ export type AddPrResult =
   | { ok: true; key: string; alreadyTracked?: true; added?: string[] }
   | { ok: false; error: string; added?: string[] };
 
+/** Program that runs agent turns: `codex`, `claude`, or `fake` for canned replies. */
+export type AgentPlatform = "codex" | "claude" | "fake";
+
+/** Model names and reasoning levels are specific to a platform. Blank values inherit. */
+export interface ReviewerModel {
+  model: string;
+  reasoning: string;
+}
+
 export interface Reviewer {
   repo: string;
   name: string;
   trigger: string;
   instruction: string;
-  model: string;
-  reasoning: string;
+  codex: ReviewerModel;
+  claude: ReviewerModel;
 }
 
 export interface IssueFields {

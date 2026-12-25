@@ -138,18 +138,18 @@ Config keys are documented in [docs/config.md](docs/config.md).
 ## Enabling the Codex agent
 
 The Codex agent uses App Server from your installed Codex CLI. ReviewBuddy looks up
-`[tools] codex_path` first, then `codex` on your login shell's `PATH`. It uses your normal Codex home
+`[codex] path` first, then `codex` on your login shell's `PATH`. It uses your normal Codex home
 (`~/.codex`), so it shares your login, config, skills, and plugins. Its threads are saved in
 `~/.codex/sessions`. To enable it:
 
 1. Install the Codex CLI (`npm install -g @openai/codex` or `brew install codex`) and keep it up
    to date; check it with `codex --version`.
 2. Run `codex login` once (check with `codex login status`).
-3. Keep `[agent] kind = "codex"` (the default).
+3. Keep `agent_platform = "codex"` (the default).
 4. Optionally set `working_directory` under `[repos."owner/repo"]` to a dedicated checkout of that repo.
 
 If ReviewBuddy cannot find `codex`, each agent turn fails with a note in the conversation saying
-so; install it or set `[tools] codex_path` (find it with `which codex`) and restart ReviewBuddy.
+so; install it or set `[codex] path` (find it with `which codex`) and restart ReviewBuddy.
 
 **Prompt-injection risk:** the agent reads PR descriptions, comments, and patches written by other
 people, and text in them can try to instruct it. By default the sandbox permits local reads in the
@@ -167,7 +167,7 @@ dedicated checkout used only by ReviewBuddy, not your everyday working tree.
 
 ReviewBuddy starts App Server on the first turn. Development installs can use the npm Codex CLI
 when Codex is absent from PATH. Failed turns show a warning in the PR conversation.
-Set `kind = "fake"` to use canned replies.
+Set `agent_platform = "fake"` to use canned replies.
 
 ## MCP setup
 

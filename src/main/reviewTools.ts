@@ -228,6 +228,8 @@ export function requestedReviewer(
   if (!configured && (!focus?.trim() || name.length > 80 || /^(User|ReviewBuddy)$/i.test(name)))
     throw new Error("Unknown reviewer. Provide a name and focus for a one-off review.");
   const instruction = [configured?.instruction, focus?.trim()].filter(Boolean).join("\n");
-  const selected = { ...(configured ?? { name, repo, trigger: "", model: "", reasoning: "" }), instruction };
+  const inherited = { model: "", reasoning: "" };
+  const oneOff: Reviewer = { name, repo, trigger: "", instruction, codex: inherited, claude: inherited };
+  const selected = { ...(configured ?? oneOff), instruction };
   return { selected, detail: focus ? name + "\n\n" + focus : name };
 }

@@ -30,7 +30,7 @@ export function checkToolPath(configured: string, key: string, home: string = ho
   const value: string = configured.trim();
   if (value === "") return { ok: true, path: undefined };
   const path: string = value === "~" || value.startsWith("~/") ? join(home, value.slice(1)) : value;
-  const problem: string = `[tools] ${key} = "${value}" in config.toml`;
+  const problem: string = `${key} = "${value}" in config.toml`;
   if (!isAbsolute(path)) return { ok: false, error: `${problem} must be an absolute path.` };
   try {
     if (!statSync(path).isFile()) return { ok: false, error: `${problem} is not a file.` };
@@ -81,15 +81,15 @@ export type CodexResolution =
     }
   | {
       ok: false;
-      /** Why the configured `codex_path` cannot be used. */
+      /** Why the configured path cannot be used. */
       error: string;
     };
 
 /**
- * Chooses the Codex CLI for the agent: `[tools] codex_path`, `codex` on PATH, or the npm launcher
+ * Chooses the Codex CLI for the agent: `[codex] path`, `codex` on PATH, or the npm launcher
  * installed with the SDK in a source checkout.
  *
- * @param configured `[tools] codex_path`; empty means "find it".
+ * @param configured `[codex] path`; empty means "find it".
  * @param pathEnv PATH value to search (the login-shell PATH once it is applied).
  * @param home Home directory used to expand `~/` in `configured`.
  * @returns The executable and its source, or an error when the configured path is unusable.
@@ -99,7 +99,7 @@ export function resolveCodexPath(
   pathEnv: string = process.env.PATH ?? "",
   home: string = homedir(),
 ): CodexResolution {
-  const check: ToolPathCheck = checkToolPath(configured, "codex_path", home);
+  const check: ToolPathCheck = checkToolPath(configured, "[codex] path", home);
   if (!check.ok) return check;
   if (check.path) return { ok: true, path: check.path, source: "config" };
   const found: string | undefined = findOnPath("codex", pathEnv);
@@ -124,4 +124,4 @@ function bundledCodexPath(): string | undefined {
 /** Turn error shown when no Codex CLI can be found. */
 export const CODEX_MISSING_MESSAGE: string =
   "the Codex CLI was not found. Install it (`npm install -g @openai/codex` or `brew install codex`) " +
-  "and run `codex login`, or set `[tools] codex_path` in config.toml to its full path.";
+  "and run `codex login`, or set `[codex] path` in config.toml to its full path.";

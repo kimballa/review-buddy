@@ -36,37 +36,41 @@ import {
 import type { AgentSandboxMode, RepositorySettings, SettingsFields, SettingsView } from "../shared/settings";
 import { isCursorPreference, toThemePreference } from "../shared/theme";
 import type {
+  AgentPlatform,
   ConfigProposal,
   CursorPreference,
   ProposableConfigKey,
   Reviewer,
+  ReviewerModel,
   ThemePreference,
 } from "../shared/types";
 import { log } from "./log";
 
-/** Agent settings from the `[agent]` table. */
-export interface AgentConfig {
-  /** `codex` uses the Codex SDK; `fake` uses canned replies (useful without credentials). */
-  kind: "codex" | "fake";
-  /** Codex model override; empty uses the Codex CLI default. */
+/** Settings from the `[codex]` or `[claude]` table. */
+export interface PlatformConfig {
+  /** Path to the CLI; empty finds it on PATH. Not yet validated. */
+  path: string;
+  /** Model override; empty uses the CLI default. */
   model: string;
-  /** Codex reasoning effort override; empty uses the Codex CLI default. */
+  /** Reasoning effort override; empty uses the CLI default. */
   reasoningEffort: string;
-  /** Codex sandbox mode for agent turns; `read-only` unless the user opts in to more. */
+}
+
+/** Settings from the `[agent]` table, which apply to whichever platform is active. */
+export interface AgentConfig {
+  /** Sandbox mode for agent turns; `read-only` unless the user opts in to more. */
   sandboxMode: AgentSandboxMode;
-  /** Opt-in network access for agent commands (e.g. `gh`); honored by Codex in `workspace-write`. */
+  /** Opt-in network access for agent commands (e.g. `gh`); honored in `workspace-write`. */
   networkAccess: boolean;
   /** Per-turn tool call limit. Omitted or null leaves tools uncapped. */
   maxToolCalls?: number | null;
-  /** Token passed to Codex as `GH_TOKEN` when non-empty; intended to be a read-only fine-grained token. */
+  /** Token passed to the agent as `GH_TOKEN` when non-empty; intended to be a read-only fine-grained token. */
   githubToken: string;
 }
 
 /** Saved settings that can be applied independently to each agent turn. */
-export type AgentTurnSettings = Pick<
-  AgentConfig,
-  "model" | "reasoningEffort" | "sandboxMode" | "networkAccess" | "maxToolCalls"
->;
+export type AgentTurnSettings = Partial<Pick<PlatformConfig, "model" | "reasoningEffort">> &
+  Pick<AgentConfig, "sandboxMode" | "networkAccess" | "maxToolCalls">;
 
 /** Window layout from the `[window]` table, kept together because the queue width is relative to the window. */
 export interface WindowConfig {
@@ -88,12 +92,14 @@ export interface WindowConfig {
 export interface ToolsConfig {
   /** Path to the `gh` binary; empty finds `gh` on PATH. Not yet validated. */
   ghPath: string;
-  /** Path to the `codex` binary; empty finds `codex` on PATH. Not yet validated. */
-  codexPath: string;
 }
 
 /** Parsed preferences with defaults applied. */
 export interface AppConfig {
+  /** Agent program to run. `unknown` when the config could not be loaded, which keeps the agent off. */
+  agentPlatform: AgentPlatform | "unknown";
+  codex: PlatformConfig;
+  claude: PlatformConfig;
   reviewAgents: Reviewer[];
   autoApprove: boolean;
   permissionPanelTimeout: number;
@@ -167,6 +173,9 @@ function reviewerLimits(
  */
 export function defaultConfig(): AppConfig {
   return {
+    agentPlatform: "codex",
+    codex: { path: "", model: "", reasoningEffort: "" },
+    claude: { path: "", model: "", reasoningEffort: "" },
     reviewAgents: [],
     autoApprove: false,
     permissionPanelTimeout: 120,
@@ -188,15 +197,12 @@ export function defaultConfig(): AppConfig {
     prefersReducedMotion: undefined,
     window: { listWidth: DEFAULT_LIST_WIDTH, maximized: false },
     agent: {
-      kind: "codex",
-      model: "",
-      reasoningEffort: "",
       sandboxMode: "read-only",
       networkAccess: false,
       maxToolCalls: null,
       githubToken: "",
     },
-    tools: { ghPath: "", codexPath: "" },
+    tools: { ghPath: "" },
   };
 }
 
@@ -220,12 +226,32 @@ function stringList(value: unknown): string[] {
     : [];
 }
 
+/** A config problem whose message is safe to show, since it holds nothing else from the file. */
+class ConfigValueError extends Error {}
+
+function parsePlatform(value: unknown, legacyKind: unknown): AgentPlatform {
+  if (value === undefined) return legacyKind === "fake" ? "fake" : "codex";
+  if (value === "codex" || value === "claude" || value === "fake") return value;
+  // Falling back to a default could send code to a provider the user did not choose.
+  throw new ConfigValueError('agent_platform must be "codex" or "claude".');
+}
+
+/** Reads a platform's table; `legacy` has the values of keys it replaced. */
+function parsePlatformConfig(value: unknown, legacy: Partial<PlatformConfig> = {}): PlatformConfig {
+  const { path, model, reasoning } = table(value);
+  return {
+    path: str(path, legacy.path ?? ""),
+    model: str(model, legacy.model ?? "").trim(),
+    reasoningEffort: str(reasoning, legacy.reasoningEffort ?? "").trim(),
+  };
+}
+
 /**
  * Parses TOML text into a configuration, falling back to defaults for missing or invalid keys.
  *
  * @param text TOML document.
  * @returns The configuration.
- * @throws Error when the text is not valid TOML.
+ * @throws Error when the text is not valid TOML or names an unknown agent platform.
  */
 export function parseConfig(text: string): AppConfig {
   const data: Record<string, unknown> = parse(text) as Record<string, unknown>;
@@ -257,6 +283,13 @@ export function parseConfig(text: string): AppConfig {
   const motion: unknown = data.prefers_reduced_motion;
   const listWidth: number | undefined = wholeNumber(window.list_width);
   return {
+    agentPlatform: parsePlatform(data.agent_platform, agent.kind),
+    codex: parsePlatformConfig(data.codex, {
+      path: str(tools.codex_path, ""),
+      model: str(data.model, str(agent.model, "")),
+      reasoningEffort: str(data.reasoning, str(agent.reasoning_effort, "")),
+    }),
+    claude: parsePlatformConfig(data.claude),
     reviewAgents: parseReviewers(data),
     autoApprove: agent.auto_approve === true,
     permissionPanelTimeout:
@@ -312,18 +345,12 @@ export function parseConfig(text: string): AppConfig {
       maximized: window.maximized === true,
     },
     agent: {
-      kind: agent.kind === "fake" ? "fake" : "codex",
-      model: str(data.model, str(agent.model, "")).trim(),
-      reasoningEffort: str(data.reasoning, str(agent.reasoning_effort, "")).trim(),
       sandboxMode: sandbox === "workspace-write" || sandbox === "danger-full-access" ? sandbox : "read-only",
       networkAccess: agent.network_access === true,
       maxToolCalls: toolCallLimit(agent.max_tool_calls),
       githubToken: str(agent.github_token, ""),
     },
-    tools: {
-      ghPath: str(tools.gh_path, ""),
-      codexPath: str(tools.codex_path, ""),
-    },
+    tools: { ghPath: str(tools.gh_path, "") },
   };
 }
 
@@ -337,6 +364,10 @@ function windowBoundsToml(window: WindowConfig): string {
     .filter((key) => window[key] !== undefined)
     .map((key) => `${key} = ${window[key]}\n`)
     .join("");
+}
+
+function platformToml({ path, model, reasoningEffort }: PlatformConfig): string {
+  return `path = ${tomlValue(path)}\nmodel = ${tomlValue(model)}\nreasoning = ${tomlValue(reasoningEffort)}`;
 }
 
 /**
@@ -359,9 +390,8 @@ export function renderConfig(config: AppConfig): string {
   return `# ReviewBuddy preferences. Hand-editable; ReviewBuddy rewrites this file when you change
 # preferences in the app or approve an agent config proposal.
 
-# Optional Codex overrides; empty strings use your Codex CLI defaults.
-model = ${tomlValue(config.agent.model)}
-reasoning = ${tomlValue(config.agent.reasoningEffort)}
+# Program that reviews PRs: "codex" (your Codex CLI and login) or "fake" (canned replies). Restart to apply.
+agent_platform = ${tomlValue(config.agentPlatform)}
 
 # Repository used when you add a bare PR number, e.g. "kimballa/review-buddy".
 default_repo = ${tomlValue(config.defaultRepo)}
@@ -376,7 +406,7 @@ show_done = ${config.showDone}
 # Seconds between GitHub polls of each PR in an active section (minimum 15).
 poll_interval_seconds = ${config.pollIntervalSeconds}
 # Days before Done or untracked PRs, and archived conversations, are permanently deleted,
-# along with their Codex threads.
+# along with their agent threads.
 # 0 (or "") keeps them forever.
 delete_after_days = ${config.deleteAfterDays}
 ${legacyPaths}
@@ -394,9 +424,16 @@ list_width = ${config.window.listWidth}
 # Delete them to reset; they are ignored when too small or mostly off the connected displays.
 ${windowBoundsToml(config.window)}maximized = ${config.window.maximized}
 
+# Settings for each agent platform. An empty path finds the CLI on your login shell's PATH, and needs a
+# restart to apply. Empty model and reasoning use the CLI's defaults.
+[codex]
+${platformToml(config.codex)}
+
+[claude]
+${platformToml(config.claude)}
+
+# Settings for whichever platform is active.
 [agent]
-# "codex" (Codex SDK, uses your ~/.codex login) or "fake" (canned replies, no credentials).
-kind = ${tomlValue(config.agent.kind)}
 # Approve eligible issue changes and reviewer launches automatically.
 auto_approve = ${config.autoApprove}
 # Seconds to wait for a permission decision before denying. Set to 0 to wait indefinitely.
@@ -413,7 +450,7 @@ max_patch_api_calls = ${config.maxPatchApiCalls}
 max_tool_calls = ${tomlValue(config.agent.maxToolCalls ?? "")}
 # Absolute parent directory for temporary patches. Empty uses the OS temp directory.
 patch_temp_directory = ${tomlValue(config.patchTempDirectory)}
-# Codex sandbox: "read-only" (default), "workspace-write", or "danger-full-access".
+# Agent sandbox: "read-only" (default), "workspace-write", or "danger-full-access".
 # ReviewBuddy fetches patches itself, so the agent needs neither writes nor network by default.
 sandbox_mode = ${tomlValue(config.agent.sandboxMode)}
 # Opt in to network for agent commands such as gh (takes effect with "workspace-write").
@@ -423,10 +460,9 @@ network_access = ${config.agent.networkAccess}
 github_token = ${tomlValue(config.agent.githubToken)}
 
 [tools]
-# Full paths to the gh and codex binaries. Empty finds them on your login shell's PATH (the Codex CLI
-# is not bundled with ReviewBuddy). Example: gh_path = "/opt/homebrew/bin/gh". Restart to apply.
+# Full path to the gh binary, e.g. "/opt/homebrew/bin/gh". Empty finds it on your login shell's PATH.
+# Restart to apply.
 gh_path = ${tomlValue(config.tools.ghPath)}
-codex_path = ${tomlValue(config.tools.codexPath)}
 ${[...repositories, renderReviewers(config.reviewAgents)].filter(Boolean).join("\n")}
 `;
 }
@@ -503,8 +539,11 @@ export function applyConfigChange(
             existing.name === candidate.name &&
             existing.trigger === candidate.trigger &&
             existing.instruction === candidate.instruction &&
-            existing.model === candidate.model &&
-            existing.reasoning === candidate.reasoning,
+            (["codex", "claude"] as const).every(
+              (platform) =>
+                existing[platform].model === candidate[platform].model &&
+                existing[platform].reasoning === candidate[platform].reasoning,
+            ),
         )
       )
         return config;
@@ -557,13 +596,13 @@ export function settingsView(config: AppConfig, trackedRepos: string[]): Setting
     reviewerSoftLimit: config.reviewerSoftLimit,
     reviewerHardLimit: config.reviewerHardLimit,
     reviewerLogin: config.reviewerLogin,
-    model: agent.model,
-    reasoningEffort: agent.reasoningEffort,
+    codexPath: config.codex.path,
+    codexModel: config.codex.model,
+    codexReasoningEffort: config.codex.reasoningEffort,
     sandboxMode: agent.sandboxMode,
     networkAccess: agent.networkAccess,
     hasGithubToken: !!agent.githubToken,
     ghPath: tools.ghPath,
-    codexPath: tools.codexPath,
     repositories,
     knownRepos: [...knownRepos].sort(),
   };
@@ -591,12 +630,12 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
     "reviewerSoftLimit",
     "reviewerHardLimit",
     "reviewerLogin",
-    "model",
-    "reasoningEffort",
+    "codexPath",
+    "codexModel",
+    "codexReasoningEffort",
     "sandboxMode",
     "networkAccess",
     "ghPath",
-    "codexPath",
   ];
   if (
     editable.some((key) => fields[key] !== undefined && current[key] !== expected[key]) ||
@@ -722,18 +761,22 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
     repositories,
     agent: {
       ...config.agent,
-      model: editedText("model", "Model", config.agent.model),
-      reasoningEffort: editedText("reasoningEffort", "Reasoning level", config.agent.reasoningEffort),
       sandboxMode: sandboxMode ?? config.agent.sandboxMode,
       networkAccess: networkAccess ?? config.agent.networkAccess,
       maxToolCalls:
         fields.maxToolCalls === undefined ? config.agent.maxToolCalls : toolCallLimit(fields.maxToolCalls),
       githubToken: editedText("githubToken", "GitHub token", config.agent.githubToken),
     },
-    tools: {
-      ghPath: editedText("ghPath", "gh path", config.tools.ghPath),
-      codexPath: editedText("codexPath", "Codex path", config.tools.codexPath),
+    codex: {
+      path: editedText("codexPath", "Codex path", config.codex.path),
+      model: editedText("codexModel", "Codex model", config.codex.model),
+      reasoningEffort: editedText(
+        "codexReasoningEffort",
+        "Codex reasoning level",
+        config.codex.reasoningEffort,
+      ),
     },
+    tools: { ghPath: editedText("ghPath", "gh path", config.tools.ghPath) },
   };
 }
 
@@ -741,7 +784,7 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
 export function executionSettings(config: AppConfig): string {
   return JSON.stringify([
     config.tools.ghPath,
-    config.tools.codexPath,
+    config.codex.path,
     config.agent.sandboxMode,
     config.agent.networkAccess,
   ]);
@@ -788,7 +831,8 @@ export class ConfigFile {
   /**
    * Loads the configuration, writing a commented default file when none exists.
    *
-   * @returns The configuration; defaults (with `loadError` set) when loading fails.
+   * @returns The configuration; defaults (with `loadError` set) when loading fails. A file that could
+   *   not be read leaves the platform `unknown`.
    */
   load(): AppConfig {
     try {
@@ -802,9 +846,10 @@ export class ConfigFile {
       log.info("config", `created default config ${this.path}`);
       return defaults;
     } catch (error: unknown) {
+      const agentPlatform = this.loadError ? "unknown" : "codex";
       this.loadError ||= `Could not create the config file at ${this.path}.`;
       log.error("config", `ignoring invalid config ${this.path}; using defaults and refusing to save`, error);
-      return defaultConfig();
+      return { ...defaultConfig(), agentPlatform };
     }
   }
 
@@ -831,9 +876,11 @@ export class ConfigFile {
     }
     try {
       return parseConfig(contents);
-    } catch {
+    } catch (error: unknown) {
       // TOML parser diagnostics can include literal values from the file.
-      this.loadError = `${this.path} is not valid TOML. Use Edit file to fix it before saving changes.`;
+      const problem = error instanceof ConfigValueError ? `: ${error.message}` : " is not valid TOML.";
+      this.loadError = `${this.path}${problem} Use Edit file to fix it before saving changes.`;
+      // eslint-disable-next-line preserve-caught-error -- The log prints causes, and this one can hold secrets.
       throw new Error(this.loadError);
     }
   }
@@ -900,10 +947,18 @@ export function validateReviewers(value: unknown): Reviewer[] {
     const key = repo + ":" + name;
     if (seen.has(key)) throw new Error("Duplicate reviewer in the same scope: " + name);
     seen.add(key);
-    const model = str(row.model, "").trim();
-    const reasoning = str(row.reasoning, "").trim();
-    return { repo, name, trigger, instruction, model, reasoning };
+    // `model` and `reasoning` directly on the reviewer predate the choice of platform.
+    const codex = reviewerModel(row.codex, row);
+    return { repo, name, trigger, instruction, codex, claude: reviewerModel(row.claude) };
   });
+}
+
+function reviewerModel(value: unknown, legacy: Record<string, unknown> = {}): ReviewerModel {
+  const { model, reasoning } = table(value);
+  return {
+    model: str(model, str(legacy.model, "")).trim(),
+    reasoning: str(reasoning, str(legacy.reasoning, "")).trim(),
+  };
 }
 
 function parseReviewers(data: Record<string, unknown>): Reviewer[] {
@@ -923,9 +978,15 @@ function parseReviewers(data: Record<string, unknown>): Reviewer[] {
 
 function renderReviewers(agents: Reviewer[]): string {
   return agents
-    .map(({ repo, ...reviewer }) => {
+    .map(({ repo, codex, claude, ...reviewer }) => {
       const prefix = repo ? 'repos."' + repo + '".' : "";
-      return "[[" + prefix + "review_agents]]\n" + stringify(reviewer);
+      const overrides = Object.entries({
+        "codex.model": codex.model,
+        "codex.reasoning": codex.reasoning,
+        "claude.model": claude.model,
+        "claude.reasoning": claude.reasoning,
+      }).flatMap(([key, value]) => (value ? [`${key} = ${tomlValue(value)}\n`] : []));
+      return "[[" + prefix + "review_agents]]\n" + stringify(reviewer) + overrides.join("");
     })
     .join("\n");
 }

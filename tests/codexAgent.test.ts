@@ -25,7 +25,7 @@ vi.mock("@openai/codex-sdk", () => ({
 
 it("inherits each model setting independently without changing later main turns", async () => {
   const config = parseConfig('model = "main"\nreasoning = "medium"');
-  const agent = new CodexAgent(config.agent, "runtime", process.execPath);
+  const agent = new CodexAgent({ ...config.agent, ...config.codex }, "runtime", process.execPath);
   const context = { prKey: "o/r#1", threadId: "", history: [] };
   const onReasoning = vi.fn();
   const reply = await agent.runTurn({ ...context, model: "other", reasoning: "", onReasoning }, "review");
@@ -74,5 +74,5 @@ it("explains how to enable tools when only the SDK fallback is available", async
       },
       "review",
     ),
-  ).rejects.toThrow(/App Server.*codex_path/);
+  ).rejects.toThrow(/App Server.*\[codex\] path/);
 });

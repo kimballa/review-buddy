@@ -200,10 +200,10 @@ function ConfigFields({
     key:
       | "defaultRepo"
       | "reviewerLogin"
-      | "model"
-      | "reasoningEffort"
-      | "ghPath"
       | "codexPath"
+      | "codexModel"
+      | "codexReasoningEffort"
+      | "ghPath"
       | "patchTempDirectory",
     label: string,
     placeholder: string,
@@ -379,15 +379,6 @@ function ConfigFields({
             />
           </label>
         ))}
-        {textInput("model", "Model", "Codex default")}
-        {textInput("reasoningEffort", "Reasoning level", "Codex default", {
-          list: "config-reasoning-levels",
-        })}
-        <datalist id="config-reasoning-levels">
-          {["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map((level) => (
-            <option key={level} value={level} />
-          ))}
-        </datalist>
         {(
           [
             ["patchPreviewBytes", "Max patch preview bytes"],
@@ -450,14 +441,26 @@ function ConfigFields({
         <small id="config-sandbox-help" className="config-wide sandbox-help">
           {SANDBOX_HELP[current.sandboxMode]}
         </small>
+        <small className="config-wide">Sandbox settings apply on the next agent turn.</small>
+      </Section>
+      <Section name="Codex">
+        {textInput("codexPath", "Codex path", "Find codex on PATH", { wide: true })}
+        {textInput("codexModel", "Model", "Codex default")}
+        {textInput("codexReasoningEffort", "Reasoning level", "Codex default", {
+          list: "config-codex-reasoning-levels",
+        })}
+        <datalist id="config-codex-reasoning-levels">
+          {["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map((level) => (
+            <option key={level} value={level} />
+          ))}
+        </datalist>
         <small className="config-wide">
-          Model, reasoning, and sandbox settings apply on the next agent turn.
+          Model and reasoning apply on the next agent turn. The path applies after restart.
         </small>
       </Section>
       <Section name="Tools">
         {textInput("ghPath", "gh path", "Find gh on PATH", { wide: true })}
-        {textInput("codexPath", "Codex path", "Find codex on PATH", { wide: true })}
-        <small className="config-wide">Tool paths apply after restart.</small>
+        <small className="config-wide">The gh path applies after restart.</small>
       </Section>
       <Section name="Repositories">
         <div className="config-wide config-repos">

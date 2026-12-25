@@ -88,7 +88,7 @@ describe("config TOML", () => {
     expect(parseConfig('cursor = "invalid"').cursor).toBe("bar");
     expect(config.pollIntervalSeconds).toBe(15);
     expect(config.repositories).toEqual({ "o/r": { personalCodePaths: ["a/"], workingDirectory: "" } });
-    expect(config.agent.kind).toBe("fake");
+    expect(config.agentPlatform).toBe("fake");
     expect(config.agent.sandboxMode).toBe("read-only");
     expect(config.agent.networkAccess).toBe(false);
     expect(config.prefersReducedMotion).toBeUndefined();
@@ -96,15 +96,33 @@ describe("config TOML", () => {
     expect(parseConfig("prefers_reduced_motion = false\n").prefersReducedMotion).toBe(false);
   });
 
-  it("prefers top-level model settings and preserves legacy defaults on save", () => {
-    const legacy = '[agent]\nmodel = "old"\nreasoning_effort = "low"\n';
-    expect(parseConfig(legacy).agent).toMatchObject({ model: "old", reasoningEffort: "low" });
-    const config = parseConfig('model = "main"\nreasoning = "medium"\n' + legacy);
-    expect(config.agent).toMatchObject({ model: "main", reasoningEffort: "medium" });
+  it("reads settings from before platforms existed as Codex settings and saves the new layout", () => {
+    const oldest = '[agent]\nmodel = "old"\nreasoning_effort = "low"\n[tools]\ncodex_path = "/bin/codex"\n';
+    expect(parseConfig(oldest).codex).toEqual({ path: "/bin/codex", model: "old", reasoningEffort: "low" });
+    const reviewer =
+      '[[review_agents]]\nname = "DB"\ntrigger = "always"\ninstruction = "x"\nmodel = "m"\nreasoning = "high"\n';
+    const config = parseConfig('model = "main"\nreasoning = "medium"\n' + oldest + reviewer);
+    expect(config).toMatchObject({
+      agentPlatform: "codex",
+      codex: { path: "/bin/codex", model: "main", reasoningEffort: "medium" },
+      claude: { path: "", model: "", reasoningEffort: "" },
+      reviewAgents: [{ codex: { model: "m", reasoning: "high" }, claude: { model: "", reasoning: "" } }],
+    });
     const rendered = renderConfig(config);
-    expect(rendered.split("[window]")[0]).toContain('model = "main"');
-    expect(rendered.split("[window]")[0]).toContain('reasoning = "medium"');
+    expect(rendered).not.toMatch(/codex_path|reasoning_effort|^kind/m);
     expect(parseConfig(rendered)).toEqual(config);
+  });
+
+  it("prefers a platform table over the keys it replaced, even when blank", () => {
+    const config = parseConfig('model = "old"\n[codex]\nmodel = ""\n[tools]\ncodex_path = "/old"\n');
+    expect(config.codex).toEqual({ path: "/old", model: "", reasoningEffort: "" });
+  });
+
+  it("rejects an unknown platform instead of choosing one", () => {
+    expect(parseConfig('agent_platform = "claude"').agentPlatform).toBe("claude");
+    for (const value of ['"cladue"', '""', "1"]) {
+      expect(() => parseConfig("agent_platform = " + value)).toThrow('must be "codex" or "claude"');
+    }
   });
 
   it("assigns legacy paths to the default repo and keeps unassigned paths for manual migration", () => {
@@ -154,7 +172,28 @@ describe("config TOML", () => {
         showDone: false,
         prefersReducedMotion: true,
         window: { listWidth: 300, width: 1400, height: 900, x: -20, y: 40, maximized: true },
-        tools: { ghPath: "/opt/homebrew/bin/gh", codexPath: "~/bin/codex" },
+        agentPlatform: "claude",
+        codex: { path: "~/bin/codex", model: "codex-model", reasoningEffort: "high" },
+        claude: { path: "/opt/claude", model: "claude-model", reasoningEffort: "max" },
+        reviewAgents: [
+          {
+            repo: "",
+            name: "Docs",
+            trigger: "always",
+            instruction: "Check docs.",
+            codex: { model: "", reasoning: "" },
+            claude: { model: "", reasoning: "" },
+          },
+          {
+            repo: "o/r",
+            name: "DB",
+            trigger: "always",
+            instruction: 'Check "locks".',
+            codex: { model: "codex-model", reasoning: "" },
+            claude: { model: "", reasoning: "low" },
+          },
+        ],
+        tools: { ghPath: "/opt/homebrew/bin/gh" },
       },
       "personal_code_paths",
       ["src/backend/", 'quote"d'],
@@ -201,10 +240,20 @@ describe("ConfigFile.update", () => {
     withFile((path: string) => {
       writeFileSync(path, 'default_repo = "o/r"\npersonal_code_paths = [\n');
       const file: ConfigFile = new ConfigFile(path);
-      expect(file.load()).toEqual(defaultConfig());
+      expect(file.load()).toEqual({ ...defaultConfig(), agentPlatform: "unknown" });
       expect(file.loadError).toContain("not valid TOML");
       expect(() => file.update((fresh) => ({ ...fresh, theme: "dark" }))).toThrow(/not valid TOML/);
       expect(readFileSync(path, "utf8")).toBe('default_repo = "o/r"\npersonal_code_paths = [\n');
+    });
+  });
+
+  it("keeps the agent off and names the key when the platform is misspelled", () => {
+    withFile((path) => {
+      writeFileSync(path, 'agent_platform = "cladue"\n');
+      const file = new ConfigFile(path);
+      expect(file.load().agentPlatform).toBe("unknown");
+      expect(file.loadError).toContain("agent_platform must be");
+      expect(() => file.update((fresh) => fresh)).toThrow("agent_platform must be");
     });
   });
 
@@ -254,7 +303,7 @@ describe("ConfigFile.update", () => {
       symlinkSync(target, path);
 
       const file = new ConfigFile(path);
-      expect(file.load()).toEqual(defaultConfig());
+      expect(file.load()).toEqual({ ...defaultConfig(), agentPlatform: "unknown" });
       expect(file.loadError).toContain("Could not read");
       expect(() => file.update((fresh) => ({ ...fresh, autoApprove: false }))).toThrow("Could not read");
       expect(() => file.save(defaultConfig())).toThrow("ends with a directory separator");
