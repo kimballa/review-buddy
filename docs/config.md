@@ -44,6 +44,15 @@ turn (for `[codex] path`). Restart ReviewBuddy after changing tool paths, the ag
 token. Model, reasoning, sandbox, and network changes made in **Edit config** apply on the next
 agent turn.
 
+## Overrides for one run
+
+`review-buddy start -X:key=value` changes a setting while that background process runs, without
+saving it. Name keys as in the table above, such as `-X:codex.model=...` or
+`-X:'repos."owner/repo".working_directory=/path'`. Everything after the first `=` is the value. Repeat
+`-X` for more settings. An unknown key or invalid value stops ReviewBuddy from starting.
+
+Review agents, `github_token` and `auto_approve` cannot be set this way.
+
 ## Repository settings
 
 Set paths you own or care about under the corresponding repository. ReviewBuddy uses them in that

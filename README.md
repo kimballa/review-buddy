@@ -108,6 +108,13 @@ In the background ReviewBuddy always works in Auto mode, whatever `auto_approve`
 is there to approve requests. What Auto mode would still ask about, such as reading files outside the
 sandbox or changing an issue you filed, is denied. The app keeps your own Auto setting.
 
+Add `-X:key=value`, as often as needed, to change a setting from [config.toml](docs/config.md) for that
+run only:
+
+```sh
+review-buddy start -X:codex.model=gpt-5.4 -X:agent.sandbox_mode=workspace-write
+```
+
 Restart after changing the config. The log is `daemon.log` beside the database.
 
 ### Finding the command

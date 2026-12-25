@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { ConfigFile } from "../config";
+import { applyOverrides, parseOverrides } from "../configOverrides";
 import { addLogSecret, log } from "../log";
 import { intakeHandlers, startPrIntake } from "../mcp/prIntake";
 import { resolveAppPaths } from "../paths";
@@ -63,7 +64,13 @@ async function main(): Promise<void> {
     const store = await Store.open(databaseFile);
     const files = prepareServiceFiles(paths, installation);
     const configFile = new ConfigFile(paths.configFile);
-    const config = configFile.load();
+    const overrides = parseOverrides(process.argv.slice(2));
+    const saved = configFile.load();
+    if (overrides.length) {
+      if (configFile.loadError) throw new Error(configFile.loadError);
+      log.info("config", `overridden for this run: ${overrides.map(({ key }) => key).join(", ")}`);
+    }
+    const config = applyOverrides(saved, overrides);
     addLogSecret(config.agent.githubToken);
     logToolPaths(config, installation.packaged);
     service = new ReviewService({
@@ -72,6 +79,7 @@ async function main(): Promise<void> {
       github: createGitHub(config),
       agent: createAgent(config, files),
       configFile,
+      configOverrides: overrides,
       config,
       databasePath: databaseFile,
       demo: false,

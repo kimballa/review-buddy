@@ -73,6 +73,8 @@ import {
   reviewersFor,
 } from "./config";
 import type { AppConfig, ConfigFile } from "./config";
+import { applyOverrides } from "./configOverrides";
+import type { ConfigOverride } from "./configOverrides";
 import { diffAnchor, GhCommentError, isDiffTooLarge, MAX_PR_DIFF_FILES } from "./github";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot, ReviewPatch } from "./github";
 import { elapsed, errorText, log } from "./log";
@@ -118,8 +120,10 @@ export interface ReviewServiceDeps {
   agent: ReviewAgent;
   /** Config file used to persist preference changes. */
   configFile: ConfigFile;
-  /** Configuration loaded at startup. */
+  /** Configuration loaded at startup, with any overrides applied. */
   config: AppConfig;
+  /** Settings changed for this run only. They are laid over the config file and never saved to it. */
+  configOverrides?: readonly ConfigOverride[];
   /** Database path shown in settings. */
   databasePath: string;
   promptsDir: string;
@@ -898,7 +902,7 @@ export class ReviewService {
     const { store, configFile, onChange } = this.deps;
     try {
       // Read the file so hand edits count, and an unreadable config deletes nothing.
-      const days: number = configFile.read().deleteAfterDays;
+      const days: number = this.withOverrides(configFile.read()).deleteAfterDays;
       const cutoff: number = this.now().getTime() - days * DAY_MS;
       let prs: number = 0;
       let chats: number = 0;
@@ -1664,6 +1668,10 @@ export class ReviewService {
     if (!result.ok) log.warn("window", `could not save the window size: ${result.error}`);
   }
 
+  private withOverrides(config: AppConfig): AppConfig {
+    return applyOverrides(config, this.deps.configOverrides ?? []);
+  }
+
   /**
    * Applies a change to the config file and logs it.
    *
@@ -1672,7 +1680,14 @@ export class ReviewService {
    */
   private updateConfig(change: (fresh: AppConfig) => AppConfig, what: string): SaveResult {
     try {
-      this.config = this.deps.configFile.update(change);
+      let effective: AppConfig | undefined;
+      this.deps.configFile.update((fresh) => {
+        const next = change(fresh);
+        // Before saving, so a change that conflicts with an override is not written.
+        effective = this.withOverrides(next);
+        return next;
+      });
+      if (effective) this.config = effective;
       log.info("config", `saved ${what}`);
       return { ok: true };
     } catch (error: unknown) {
