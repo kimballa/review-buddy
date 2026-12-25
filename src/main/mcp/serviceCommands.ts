@@ -16,11 +16,22 @@ export const commandSchema = z.discriminatedUnion("type", [
 ]);
 export type ServiceCommand = z.infer<typeof commandSchema>;
 
+const commandDataSchema = z.object({
+  /** False when there was nothing to do, such as closing an issue that is already closed. */
+  changed: z.boolean(),
+  /** The PR's key; absent when a stack was added. */
+  pr: z.string().optional(),
+  /** The issue's number, for the issue commands. */
+  issue: z.number().optional(),
+  /** How many PRs a stack added. */
+  added: z.number().optional(),
+});
+
 export const commandResultSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), message: z.string() }),
+  z.object({ ok: z.literal(true), message: z.string(), data: commandDataSchema }),
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
-/** What to tell the user. */
+/** What to tell the user, and the same as data for scripts. */
 export type CommandResult = z.infer<typeof commandResultSchema>;
 
 async function addPr(service: ReviewService, input: string): Promise<CommandResult> {
@@ -28,10 +39,17 @@ async function addPr(service: ReviewService, input: string): Promise<CommandResu
   if (!parsed.ok) return parsed;
   const result = parsed.stack ? await service.addPr(input) : await service.trackPr(parsed.ref);
   if (!result.ok) return result;
-  if (parsed.stack)
-    return { ok: true, message: `Added ${result.added ?? 0} new pull request(s) from the stack.` };
+  if (parsed.stack) {
+    const added = result.added ?? 0;
+    return {
+      ok: true,
+      message: `Added ${added} new pull request(s) from the stack.`,
+      data: { changed: added > 0, added },
+    };
+  }
   return {
     ok: true,
+    data: { changed: !result.alreadyTracked, pr: result.key },
     message: result.alreadyTracked
       ? `${result.key} is already tracked.`
       : `Added ${result.key}. ReviewBuddy is taking a first look.`,
@@ -48,7 +66,11 @@ export async function runServiceCommand(
     const result = service.closeIssue(command.id);
     if (!result.ok) return result;
     const state = result.alreadyClosed ? "is already closed" : "closed";
-    return { ok: true, message: `Issue #${command.id} on ${result.key} ${state}.` };
+    return {
+      ok: true,
+      message: `Issue #${command.id} on ${result.key} ${state}.`,
+      data: { changed: !result.alreadyClosed, pr: result.key, issue: command.id },
+    };
   }
 
   const parsed = parsePrInput(command.pr, "");
@@ -59,18 +81,30 @@ export async function runServiceCommand(
   switch (command.type) {
     case "pr-drop":
       service.stopTracking(key);
-      return { ok: true, message: `Stopped tracking ${key}.` };
+      return { ok: true, message: `Stopped tracking ${key}.`, data: { changed: true, pr: key } };
     case "pr-close":
       if (tracked.section === "done")
-        return { ok: true, message: `${key} is already in ${SECTION_TITLES.done}.` };
+        return {
+          ok: true,
+          message: `${key} is already in ${SECTION_TITLES.done}.`,
+          data: { changed: false, pr: key },
+        };
       service.movePr(key, "done", 0);
-      return { ok: true, message: `Moved ${key} to ${SECTION_TITLES.done}.` };
+      return {
+        ok: true,
+        message: `Moved ${key} to ${SECTION_TITLES.done}.`,
+        data: { changed: true, pr: key },
+      };
     case "issue-add": {
       const known = new Set(service.issues(key).map(({ id }) => id));
       const saved = service.saveIssue(key, { body: command.body });
       if (!saved.ok) return saved;
       const added = service.issues(key).find(({ id }) => !known.has(id));
-      return { ok: true, message: `Added issue #${added?.id} to ${key}.` };
+      return {
+        ok: true,
+        message: `Added issue #${added?.id} to ${key}.`,
+        data: { changed: true, pr: key, issue: added?.id },
+      };
     }
   }
 }

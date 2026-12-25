@@ -3506,7 +3506,9 @@ it("carries out CLI commands through the running service", async () => {
     const { stdout, stderr } = await runCli(argv, { paths, daemonCommand: [] });
     return stdout + stderr;
   };
+  const json = async (...argv: string[]): Promise<unknown> => JSON.parse(await run(...argv, "--json"));
   expect(await run("pr", "add", "7")).toMatch(/not running.*review-buddy start/);
+  expect(await json("pr", "add", "7")).toEqual({ error: expect.stringMatching(/not running/) });
   const stopIntake = await startPrIntake(paths.databaseFile, intakeHandlers(service));
   try {
     expect(await run("pr", "add", "7")).toBe("Added o/r#7. ReviewBuddy is taking a first look.\n");
@@ -3529,6 +3531,18 @@ it("carries out CLI commands through the running service", async () => {
     expect(store.getPr("o/r#8")?.section).toBe("done");
     expect(await run("pr", "drop", "9")).toBe("Stopped tracking o/r#9.\n");
     expect(await run("pr", "drop", "9")).toMatch(/o\/r#9 is not tracked/);
+
+    const added = await json("issue", "add", "--pr", "7", "Second");
+    const issue = service.issues("o/r#7").find(({ body }) => body === "Second")!.id;
+    expect(added).toEqual({ changed: true, pr: "o/r#7", issue });
+    expect(await json("issue", "close", `${issue}`)).toEqual({ changed: true, pr: "o/r#7", issue });
+    expect(await json("issue", "close", `${issue}`)).toEqual({ changed: false, pr: "o/r#7", issue });
+    expect(await json("pr", "add", "7")).toEqual({ changed: false, pr: "o/r#7" });
+    // PR 9 was dropped above; 7 and 8 are still tracked.
+    expect(await json("pr", "add", "https://github.com/o/r/stack/42")).toEqual({ changed: true, added: 1 });
+    expect(await json("pr", "close", "8")).toEqual({ changed: false, pr: "o/r#8" });
+    expect(await json("pr", "close", "9")).toEqual({ changed: true, pr: "o/r#9" });
+    expect(await json("pr", "drop", "9")).toEqual({ changed: true, pr: "o/r#9" });
   } finally {
     stopIntake();
     service.close();

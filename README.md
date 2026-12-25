@@ -103,7 +103,8 @@ review-buddy pr list --all --json          # every tracked PR, including Done, a
 
 Name a PR as `owner/repo#123`, `repo#123` (owned by you), or `123` (in `default_repo`). Commands
 that only read work at any time; the others need ReviewBuddy to be running, as the app or in the
-background.
+background. Every command takes `--json`; when one fails, it prints `{"error": "..."}` and exits
+nonzero.
 
 ### Running in the background
 

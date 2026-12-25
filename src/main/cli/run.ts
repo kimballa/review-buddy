@@ -37,8 +37,8 @@ Issues:
   issue close <number>        Mark an issue resolved
 
 <pr> is owner/repo#123, repo#123 (your repository), or 123 (in default_repo).
-Add --json to list, status <pr>, and latest for JSON. Commands that change something need
-ReviewBuddy to be running.`;
+Add --json to any command for JSON; a failure prints {"error": "..."} and still exits nonzero.
+Commands that change something need ReviewBuddy to be running.`;
 
 /** Widest text, even on a wide terminal. */
 const MAX_WIDTH = 100;
@@ -81,7 +81,8 @@ interface Invocation {
 }
 
 interface Command {
-  options?: (keyof typeof OPTIONS)[];
+  /** Options it takes besides --json, which every command takes. */
+  options?: Exclude<keyof typeof OPTIONS, "json">[];
   /** What the one positional argument is, when the command takes one. */
   argument?: string;
   /** Returns the text to print. */
@@ -121,11 +122,11 @@ async function fullKey(input: string, env: CliEnvironment): Promise<string> {
   });
 }
 
-/** Has the running service make a change, and returns its message. */
-async function change({ env }: Invocation, command: ServiceCommand): Promise<string> {
-  const result = await commandThroughApp(env.paths.databaseFile, command);
+/** Has the running service make a change, and returns the outcome to print. */
+async function change(call: Invocation, command: ServiceCommand): Promise<string> {
+  const result = await commandThroughApp(call.env.paths.databaseFile, command);
   if (!result.ok) throw new Error(result.error);
-  return result.message;
+  return show(call, result.data, () => result.message);
 }
 
 function show<T>(call: Invocation, value: T, format: (value: T) => string): string {
@@ -134,18 +135,32 @@ function show<T>(call: Invocation, value: T, format: (value: T) => string): stri
 
 const COMMANDS: Record<string, Command> = {
   start: {
-    run: async ({ env }) =>
-      (await startDaemon(env.paths, env.daemonCommand))
-        ? `Started. Log: ${daemonLogFile(env.paths)}`
-        : "ReviewBuddy is already running.",
+    run: async (call) => {
+      const { paths, daemonCommand } = call.env;
+      const changed = await startDaemon(paths, daemonCommand);
+      // The app, which may be what is already running, does not write this log.
+      const log = changed ? { log: daemonLogFile(paths) } : {};
+      return show(call, { status: "running", changed, ...log }, () =>
+        changed ? `Started. Log: ${log.log}` : "ReviewBuddy is already running.",
+      );
+    },
   },
   stop: {
-    run: async ({ env }) =>
-      (await stopRunningService(env.paths.databaseFile)) ? "Stopped." : "ReviewBuddy was not running.",
+    run: async (call) => {
+      const changed = await stopRunningService(call.env.paths.databaseFile);
+      return show(call, { status: "stopped", changed }, () =>
+        changed ? "Stopped." : "ReviewBuddy was not running.",
+      );
+    },
   },
-  status: { run: ({ env }) => (isServiceRunning(env.paths.databaseFile) ? "Running" : "Stopped") },
+  status: {
+    run: (call) => {
+      const running = isServiceRunning(call.env.paths.databaseFile);
+      return show(call, { status: running ? "running" : "stopped" }, () => (running ? "Running" : "Stopped"));
+    },
+  },
   "pr list": {
-    options: ["all", "json"],
+    options: ["all"],
     run: (call) =>
       show(call, listPrs(call.env.paths.databaseFile, call.all), (prs) => formatPrList(prs, call.all)),
   },
@@ -167,7 +182,6 @@ const COMMANDS: Record<string, Command> = {
     run: async (call) => change(call, { type: "pr-close", pr: await fullKey(call.argument, call.env) }),
   },
   "pr status": {
-    options: ["json"],
     argument: "a pull request",
     run: async (call) =>
       show(call, prStatus(call.env.paths.databaseFile, await fullKey(call.argument, call.env)), (pr) =>
@@ -175,7 +189,6 @@ const COMMANDS: Record<string, Command> = {
       ),
   },
   "pr latest": {
-    options: ["json"],
     argument: "a pull request",
     run: async (call) => {
       const key = await fullKey(call.argument, call.env);
@@ -185,7 +198,7 @@ const COMMANDS: Record<string, Command> = {
     },
   },
   "issue list": {
-    options: ["all", "json", "pr"],
+    options: ["all", "pr"],
     run: async (call) => {
       const pr = call.pr === undefined ? undefined : await fullKey(call.pr, call.env);
       const options = { pr, all: call.all };
@@ -239,7 +252,7 @@ function parse(argv: string[], env: CliEnvironment): { command: Command; call: I
   if (!Object.hasOwn(COMMANDS, name))
     throw new UsageError(name ? `unknown command: ${name}` : "missing command");
   const command = COMMANDS[name];
-  for (const option of Object.keys(OPTIONS) as (keyof typeof OPTIONS)[])
+  for (const option of ["all", "pr"] as const)
     if (values[option] !== undefined && !command.options?.includes(option))
       throw new UsageError(`${name} does not take --${option}`);
   const rest = positionals.slice(words);
@@ -273,8 +286,17 @@ export async function runCli(argv: string[], env: CliEnvironment): Promise<CliRe
     const output = parsed === "help" ? USAGE : await parsed.command.run(parsed.call);
     return { code: 0, stdout: output + "\n", stderr: "" };
   } catch (error) {
+    const wrongUsage = error instanceof UsageError;
+    const code = wrongUsage ? 2 : 1;
+    // Read from argv, since the error may be that it could not be parsed.
+    const end = argv.indexOf("--");
+    if (argv.slice(0, end < 0 ? undefined : end).includes("--json"))
+      return {
+        code,
+        stdout: JSON.stringify({ error: (error as Error).message }, null, 2) + "\n",
+        stderr: "",
+      };
     const message = `review-buddy: ${(error as Error).message}\n`;
-    if (error instanceof UsageError) return { code: 2, stdout: "", stderr: `${message}\n${USAGE}\n` };
-    return { code: 1, stdout: "", stderr: message };
+    return { code, stdout: "", stderr: wrongUsage ? `${message}\n${USAGE}\n` : message };
   }
 }

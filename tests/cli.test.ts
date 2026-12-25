@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { runCli } from "../src/main/cli/run";
 import { resolveAppPaths } from "../src/main/paths";
 import type { AppPaths } from "../src/main/paths";
+import { lockReviewService } from "../src/main/reviewServiceLock";
 import { Store } from "../src/main/store";
 
 let root: string;
@@ -114,6 +115,29 @@ it("shows a PR's recommendation, issue counts, and latest reply", async () => {
     /^Done\n {2}o\/r#1 .*\n {6}Reject · 1 open issue\n/,
   );
   expect(await run("pr", "status", "o/r#2")).toMatchObject({ code: 1 });
+});
+
+it("reports service state and errors as JSON", async () => {
+  const json = async (...args: string[]) => {
+    const { code, stdout, stderr } = await run(...args, "--json");
+    expect(stderr).toBe("");
+    return { code, output: JSON.parse(stdout) };
+  };
+  expect(await json("status")).toEqual({ code: 0, output: { status: "stopped" } });
+  expect(await json("stop")).toEqual({ code: 0, output: { status: "stopped", changed: false } });
+  const lock = lockReviewService(paths.databaseFile)!;
+  expect(await json("status")).toEqual({ code: 0, output: { status: "running" } });
+  expect(await json("start")).toEqual({ code: 0, output: { status: "running", changed: false } });
+  lock.close();
+  expect(await json("pr", "status", "o/r#1")).toEqual({
+    code: 1,
+    output: { error: "o/r#1 is not tracked in ReviewBuddy." },
+  });
+  expect(await json("pr", "drop")).toMatchObject({
+    code: 2,
+    output: { error: expect.stringMatching(/one argument/) },
+  });
+  expect(await json("status", "--nope")).toMatchObject({ code: 2 });
 });
 
 it("says when there is nothing to list", async () => {
