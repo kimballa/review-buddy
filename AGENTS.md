@@ -65,9 +65,9 @@ the work done. Use the first row that matches:
 | --- | --- | --- |
 | Claude Code cloud | `CLAUDE_CODE_REMOTE=true` | a daemon running Claude Sonnet |
 | OpenAI Codex cloud | `CODEX_PROXY_CERT` is set | a daemon running Codex with Sol |
-| Local Mac | `uname -s` is `Darwin` and the `reviewbuddy` MCP server is available | MCP |
+| Elsewhere | the `reviewbuddy` MCP server is available | MCP |
 
-Anywhere else, skip the review and say so.
+If no row matches, skip the review and say so.
 
 ### Cloud
 
@@ -92,7 +92,7 @@ bin/review-buddy stop                    # when finished, if you started it
 Known limit: Claude Code cloud's GitHub proxy refuses GraphQL, which ReviewBuddy uses to fetch PRs, so
 `pr add` fails there until ReviewBuddy can fetch without it.
 
-### Local Mac
+### MCP
 
 Call `add_pr`, then wait until `latest_analysis` is no longer in progress and `list_subagents` shows
 no pending reviewers. Read `list_issues` with `openOnly`.
