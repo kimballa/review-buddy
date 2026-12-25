@@ -60,6 +60,8 @@ it("resolves user mentions once per turn without activating code or untrusted is
   const result = resolveChatSkills(
     ["/audit " + literal, issueDiscussion(issue, "/setup, then /audit."), "\n```\n/ignored"],
     findSkills([join(dir, "bundled")]),
+    undefined,
+    (skill) => "$" + skill,
   );
   expect(result.skills).toEqual([
     { name: "audit", path },

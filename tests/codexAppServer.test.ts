@@ -101,7 +101,7 @@ it.each([0, 2])("applies a tool call limit of %i without resuming an isolated tu
         prKey: "o/r#7",
         threadId: limit === 0 ? "previous-thread" : "",
         history: [],
-        tools: { specs: [{ name: "ListIssues" }], call },
+        tools: { specs: [{ name: "ListIssues", description: "", inputSchema: {} }], call },
       },
       "Review this patch.",
     );
@@ -673,7 +673,10 @@ it("registers dynamic tools and limits calls to the active turn", async () => {
         prKey: "o/r#7",
         threadId: "",
         history: [],
-        tools: { specs: [{ name: "ListIssues" }], call: async () => [++calls] },
+        tools: {
+          specs: [{ name: "ListIssues", description: "", inputSchema: {} }],
+          call: async () => [++calls],
+        },
       },
       "review",
     );

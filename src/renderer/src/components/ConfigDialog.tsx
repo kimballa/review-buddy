@@ -104,7 +104,7 @@ function RetentionField({
       await flush();
       const result = await window.reviewBuddy.deleteOldConversations();
       if (!result.ok) setNotice({ kind: "error", message: result.error });
-      else if (!result.prs && !result.chats && !result.codexThreadsLeft) {
+      else if (!result.prs && !result.chats && !result.threadsLeft) {
         setNotice({ kind: "info", message: "Nothing to delete." });
       } else {
         const counts = [
@@ -113,8 +113,8 @@ function RetentionField({
         ].filter(Boolean);
         const deleted = counts.length ? `Deleted ${counts.join(" and ")}. ` : "";
         setNotice(
-          result.codexThreadsLeft
-            ? { kind: "error", message: `${deleted}Some Codex threads could not be deleted yet.` }
+          result.threadsLeft
+            ? { kind: "error", message: `${deleted}Some agent threads could not be deleted yet.` }
             : { kind: "success", message: deleted.trim() },
         );
       }

@@ -53,11 +53,15 @@ export function findSkills(roots: readonly string[]): SkillIndex {
 
 export class UnavailableSkillError extends Error {}
 
-/** Resolve only this turn's user prose, before adding history, templates or PR data. */
+/**
+ * Resolves only this turn's user prose, before adding history, templates or PR data. `mention` writes a
+ * skill's name the way the agent expects it.
+ */
 export function resolveChatSkills(
   messages: string[],
   files: SkillIndex,
   known: ReadonlySet<string> = new Set(files.keys()),
+  mention: (skill: string) => string = (skill) => "/" + skill,
 ): { messages: string[]; skills: { name: string; path: string }[] } {
   if (!messages.some((message) => message.includes("/"))) return { messages, skills: [] };
 
@@ -68,9 +72,9 @@ export function resolveChatSkills(
     let cursor = 0;
     for (const { skill, index, text } of slashInvocations(feedback, known)) {
       const path = files.get(skill);
-      if (!path) throw new UnavailableSkillError("Skill /" + skill + " is disabled or unavailable in Codex.");
+      if (!path) throw new UnavailableSkillError("Skill /" + skill + " is disabled or unavailable.");
       selected.set(skill, path);
-      output += feedback.slice(cursor, index) + "$" + skill;
+      output += feedback.slice(cursor, index) + mention(skill);
       cursor = index + text.length;
     }
     return output + feedback.slice(cursor);

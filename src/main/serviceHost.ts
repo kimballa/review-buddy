@@ -65,11 +65,13 @@ export function createAgent(config: AppConfig, { runtime, packagedRuntime }: Ser
   if (agentPlatform === "fake") return new FakeAgent();
   if (agentPlatform === "unknown") {
     return new UnavailableAgent(
+      agentPlatform,
       "Agent turns are off because ReviewBuddy could not load its config file. Fix the file and restart.",
     );
   }
   if (agentPlatform === "claude") {
     return new UnavailableAgent(
+      agentPlatform,
       'ReviewBuddy cannot run Claude yet. Set `agent_platform = "codex"` in config.toml and restart.',
     );
   }
