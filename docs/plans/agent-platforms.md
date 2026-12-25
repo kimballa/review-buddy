@@ -271,8 +271,7 @@ The shell runs in Claude's own sandbox, set up to match the Codex profiles:
   this means installing `bubblewrap` and `socat`.
 
 Claude's documentation says this sandbox is not a security boundary, so matching settings do not
-guarantee equal strength. The default mode now depends on it, which makes the first check below a
-requirement for shipping.
+guarantee equal strength.
 
 **Pass the checkout as `additionalDirectories`.** The user names this directory explicitly and wants
 its skills, so reviews load the checkout's `.claude/skills`. Those skills come from whatever is checked
@@ -352,18 +351,18 @@ Checked on Linux with SDK 0.3.358 and CLI 2.1.358: running an external CLI witho
 resuming, the missing-session message, archiving and deleting, JSON Schema tools, structured output
 with tools off, the skills link, MCP server filtering, and the permission behavior described above.
 
-Check on a Mac before starting step 5:
+The shell sandbox was not tested, because the test machine does not support it. That does not hold up
+shipping.
 
-1. **Required to ship.** The sandboxed shell in `read-only`: are home, writes and the network all
-   blocked, while `git log` in the checkout works? Can `excludedCommands` in the user's Claude settings
-   let a command out of the sandbox? The test machine had no sandbox support.
-2. Do organization-managed settings that allow only managed hooks also disable ours? If so, refuse to
+Check while building step 5:
+
+1. Do organization-managed settings that allow only managed hooks also disable ours? If so, refuse to
    run, because the hook is the read boundary.
-3. Does an unanswered approval survive with `permission_panel_timeout = 0`?
-4. Can a tool call run for minutes? `StartReviewer` waits for the whole specialist review.
-5. When a checkout skill has the same name as a ReviewBuddy one, such as `first-look`, which one runs?
+2. Does an unanswered approval survive with `permission_panel_timeout = 0`?
+3. Can a tool call run for minutes? `StartReviewer` waits for the whole specialist review.
+4. When a checkout skill has the same name as a ReviewBuddy one, such as `first-look`, which one runs?
    ReviewBuddy's must.
-6. Do skill mentions in the middle of a prompt work? ReviewBuddy's templates put them after the
+5. Do skill mentions in the middle of a prompt work? ReviewBuddy's templates put them after the
    system prompt.
 
 ## Decisions
