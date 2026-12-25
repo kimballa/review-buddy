@@ -128,13 +128,10 @@ export function serviceOwner(databaseFile: string): ServiceOwner | undefined {
  * @returns False when none runs, or it is not ready in time.
  */
 export async function serviceReady(databaseFile: string, timeoutMs: number): Promise<boolean> {
-  const start = Date.now();
+  const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const owner = serviceOwner(databaseFile);
-    if (owner?.ready) return true;
-    const waited = Date.now() - start;
-    // A version that does not record itself never will.
-    if (!isServiceRunning(databaseFile) || waited >= timeoutMs || (!owner && waited >= 1000)) return false;
+    if (serviceOwner(databaseFile)?.ready) return true;
+    if (!isServiceRunning(databaseFile) || Date.now() >= deadline) return false;
     await delay(50);
   }
 }

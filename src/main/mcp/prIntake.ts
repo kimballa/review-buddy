@@ -139,7 +139,6 @@ export async function addPrThroughApp(databaseFile: string, input: string): Prom
  * Ask before reading the database, so a turn that ends in between is not reported as an older reply.
  */
 export async function isTurnUnderWay(databaseFile: string, pr: string): Promise<boolean | undefined> {
-  // Undefined also covers a service too old to answer.
   if (!(await serviceReady(databaseFile, 3_000))) return undefined;
   const result = await commandThroughApp(databaseFile, { type: "pr-activity", pr }, 10_000);
   if (!result.ok) throw new Error(result.error);
@@ -170,9 +169,6 @@ export async function commandThroughApp(
   });
 }
 
-/** The running service does not know this request. */
-class OtherVersionError extends Error {}
-
 async function callApp<T>(
   databaseFile: string,
   path: string,
@@ -186,7 +182,6 @@ async function callApp<T>(
     const endpoint = endpointSchema.parse(JSON.parse(readFileSync(databaseFile + ".mcp", "utf8")));
     return schema.parse(JSON.parse(await post(endpoint, path, body, signal)));
   } catch (error) {
-    if (error instanceof OtherVersionError) throw error;
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ECONNREFUSED")
       throw new Error(
@@ -220,9 +215,7 @@ function post(
         signal,
       },
       (res) => {
-        if (res.statusCode === 404)
-          reject(new OtherVersionError("A different version of ReviewBuddy is running. Restart it."));
-        else if (res.statusCode !== 200) reject(new Error("ReviewBuddy rejected the request."));
+        if (res.statusCode !== 200) reject(new Error("ReviewBuddy rejected the request."));
         else readBody(res).then(resolve, reject);
       },
     );
