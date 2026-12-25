@@ -3,9 +3,9 @@
 
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { resolveClaudePath, resolveCodexPath } from "../src/core/toolPaths";
+import { isCodexInstalled, resolveClaudePath, resolveCodexPath } from "../src/core/toolPaths";
 
 let dir: string;
 
@@ -21,6 +21,17 @@ beforeEach(() => {
 });
 
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+it("does not count the Codex CLI that package scripts put on PATH as installed", () => {
+  const scripts = join(dir, "node_modules", ".bin");
+  mkdirSync(scripts, { recursive: true });
+  const bundled = executable(join(scripts, "codex"));
+  const pathEnv = [join(dir, "bin"), scripts].join(delimiter);
+  expect(isCodexInstalled("", pathEnv)).toBe(false);
+  expect(isCodexInstalled(bundled, pathEnv)).toBe(true);
+  executable(join(dir, "bin", "codex"));
+  expect(isCodexInstalled("", pathEnv)).toBe(true);
+});
 
 describe("resolveCodexPath", () => {
   it("prefers the configured path over PATH", () => {
