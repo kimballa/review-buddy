@@ -357,7 +357,13 @@ export function parseConfig(document: string, base?: AppConfig): AppConfig {
     claude: platformSettings(data.claude),
     githubAdapter:
       data.github_adapter === undefined ? undefined : checked(() => parseGitHubAdapter(data.github_adapter)),
-    reviewAgents: reviewers?.length ? reviewers : undefined,
+    // One list here, but a file replaces only the scopes (global or a repository) that it lists.
+    reviewAgents: reviewers?.length
+      ? [
+          ...below.reviewAgents.filter(({ repo }) => !reviewers.some((reviewer) => reviewer.repo === repo)),
+          ...reviewers,
+        ]
+      : undefined,
     autoApprove: flag(agent.auto_approve),
     permissionPanelTimeout:
       typeof timeout === "number" && Number.isInteger(timeout) && timeout >= 0 && timeout <= 2_147_483
