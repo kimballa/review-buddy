@@ -3466,31 +3466,31 @@ it("uses elapsed time for permission decisions when the system clock changes", a
   }
 });
 
-it("denies approvals at once without a window, and leaves a notice for the app", async () => {
+it("works in Auto mode without a window, and denies at once what Auto would ask about", async () => {
   const store = await Store.open(":memory:");
-  // 0 waits forever in the app, which would hang a daemon's turn.
-  new ConfigFile(join(dir, "config.toml")).update((config) => ({ ...config, permissionPanelTimeout: 0 }));
+  const file = new ConfigFile(join(dir, "config.toml"));
+  // A timeout of 0 waits forever in the app, which would hang a daemon's turn.
+  file.update((config) => ({ ...config, autoApprove: false, permissionPanelTimeout: 0 }));
   const service = makeService(store, agent, true);
   const key = "o/r#7";
   await service.addPr("7");
   await service.turns.whenIdle(key);
   let denial: string | undefined;
-  agent.runTurn = async ({ threadId, tools }) => {
-    await tools!.call("CreateIssue", { body: "Finding" }).catch((error: Error) => (denial = error.message));
+  agent.runTurn = async ({ threadId, tools, onReadApproval }) => {
+    await tools!.call("CreateIssue", { body: "Finding" });
+    await onReadApproval!(new AbortController().signal, ["/external/notes"], "Context").catch(
+      (error: Error) => (denial = error.message),
+    );
     return { threadId, text: "Continued" };
   };
   try {
     service.sendMessage(key, "File a finding");
     await service.turns.whenIdle(key);
+    expect(service.issues(key)).toMatchObject([{ body: "Finding" }]);
     expect(denial).toMatch(/without a window/);
-    expect(service.issues(key)).toEqual([]);
     expect(service.snapshot().permissions).toEqual([]);
     expect(service.snapshot().unseenPermissionTimeouts).toMatchObject([{ key }]);
-
-    service.setAutoApprove(true);
-    service.sendMessage(key, "File it now");
-    await service.turns.whenIdle(key);
-    expect(service.issues(key)).toMatchObject([{ body: "Finding" }]);
+    expect(file.read().autoApprove).toBe(false);
   } finally {
     service.close();
     store.close();

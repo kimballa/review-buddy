@@ -126,7 +126,7 @@ export interface ReviewServiceDeps {
   packaged?: boolean;
   /** Directory holding the built `mcp/mcp.js` that SetupMcp registers. */
   mainDir: string;
-  /** True in the daemon, which has nobody to ask for permission. */
+  /** True in the daemon: runs in Auto mode, and denies what Auto would still ask about. */
   headless?: boolean;
   /** True in demo mode. */
   demo: boolean;
@@ -231,7 +231,8 @@ export class ReviewService {
     this.deps = deps;
     this.patchFiles = new PatchFiles(deps.store);
     this.config = deps.config;
-    this.autoApprove = deps.config.autoApprove;
+    // Without a window nobody can approve, so the daemon runs in Auto. The saved setting is the app's.
+    this.autoApprove = deps.headless || deps.config.autoApprove;
     this.now = deps.now ?? (() => new Date());
     this.queue = new TurnQueue(
       (key: string, job: TurnJob) => this.runTurn(key, job),

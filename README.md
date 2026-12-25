@@ -112,8 +112,10 @@ as the app does, using the same config and database. `review-buddy status` print
 `Stopped`, and `review-buddy stop` stops it, or quits the app if that is what is running. Only one of
 the two runs at a time: opening the app offers to stop the background one and take over.
 
-Without a window nobody can approve the agent's requests, so they are denied. Unless Auto mode is on
-(`auto_approve = true` under `[agent]`), that includes filing issues and starting extra reviewers.
+In the background ReviewBuddy always works in Auto mode, whatever `auto_approve` says, because nobody
+is there to approve requests. What Auto mode would still ask about, such as reading files outside the
+sandbox or changing an issue you filed, is denied. The app keeps your own Auto setting.
+
 Restart after changing the config. The log is `daemon.log` beside the database.
 
 ### Finding the command

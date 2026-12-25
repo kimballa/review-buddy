@@ -134,15 +134,10 @@ function show<T>(call: Invocation, value: T, format: (value: T) => string): stri
 
 const COMMANDS: Record<string, Command> = {
   start: {
-    run: async ({ env }) => {
-      if (!(await startDaemon(env.paths, env.daemonCommand))) return "ReviewBuddy is already running.";
-      const started = `Started. Log: ${daemonLogFile(env.paths)}`;
-      if (new ConfigFile(env.paths.configFile).read().autoApprove) return started;
-      return `${started}
-Auto mode is off, and nobody can approve requests without a window, so the agent cannot file issues
-or start extra reviewers. To allow that, set auto_approve = true under [agent] in
-${env.paths.configFile} and restart.`;
-    },
+    run: async ({ env }) =>
+      (await startDaemon(env.paths, env.daemonCommand))
+        ? `Started. Log: ${daemonLogFile(env.paths)}`
+        : "ReviewBuddy is already running.",
   },
   stop: {
     run: async ({ env }) =>
