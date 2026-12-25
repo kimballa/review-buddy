@@ -6,11 +6,11 @@ Status: proposed, Dec 25, 2026
 
 ReviewBuddy's review loop should not know which agent it drives. The user picks one platform, Codex
 or Claude, and ReviewBuddy runs that vendor's own unmodified CLI from the user's machine through the
-vendor's SDK. Only one platform is active at a time, and switching needs a restart.
+vendor's SDK. Only one platform runs reviews at a time, and switching needs a restart.
 
 This plan also adds `-X:key=value`, which overrides config for one run.
 
-Out of scope: running both platforms at once, moving a conversation's native history between them,
+Out of scope: reviewing with both platforms at once, converting native threads from one to the other,
 and bundling either CLI.
 
 ## Where things stand
@@ -134,7 +134,7 @@ ReviewService ── ReviewAgent ─┬─ CodexAgent ── Codex SDK / App Ser
 ```
 
 - Add `platform: "codex" | "claude" | "fake"`. Messages use `name`, never a literal "Codex".
-- Move `platforms.ts` in front of construction: a small table giving each platform's label, path
+- Add `platforms.ts`, a small table giving each platform's label, path
   lookup, install and sign-in help, skill folders and agent factory. `serviceHost.ts`, `mcpSetup.ts`
   and the settings dialog read it.
 - Give errors neutral text, and let the adapter supply its own recovery hint, such as the
@@ -156,17 +156,69 @@ One migration, following `.claude/skills/database-rules/SKILL.md`:
   `agent_codex_thread_id`, `reviewers.codex_thread_id` and `in_codex`.
 - Add `platform` to the thread and pending-delete tables. Existing rows are `codex`.
 
-`getAgentThreadId` returns a thread only when its platform matches the running one. That handles
-switching without extra state:
+- Add `superseded_at` to the thread table, and `history_after_message_id` (a reference to `messages`)
+  to `conversations`. The next section explains both.
 
-- **Codex to Claude:** no matching thread, so the next turn starts a new one from the stored history.
-  First looks and follow-ups already resend the whole PR when there is no thread.
-- **Back to Codex, with Claude turns in between:** the conversation now points at the Claude thread,
-  so Codex starts fresh and does not resume a thread that missed those turns.
-- **Back with nothing in between:** the original Codex thread is still current and resumes.
+## Switching platforms
 
-Archive and delete queries also filter by platform. Work for the inactive platform stays queued until
-the user switches back. "Delete old conversations" should say that it is waiting, not that it failed.
+### Can a conversation move to the other platform?
+
+**The native thread cannot, but the conversation carries on.** ReviewBuddy keeps its own copy of the
+messages, issues and reports, so nothing disappears from the app.
+
+`getAgentThreadId` returns a thread only when its platform matches the running one. After a switch:
+
+1. Nothing happens to a PR until its next turn. There is no bulk conversion and no burst of usage.
+2. That turn finds no matching thread and starts a new one on the new platform. It receives the saved
+   user and agent messages and the whole PR. The code already does this whenever a thread is missing.
+3. The chat shows "Continued on Claude with the saved conversation."
+
+The new agent does not get the old one's tool output, reasoning or cached file reads. It may reread
+code, and the first turn on each PR costs more.
+
+Switching back works the same way. If a PR had no turns in between, its original thread is still
+current and resumes. Otherwise it starts another new thread, because the old one missed those turns.
+
+### Resetting a PR
+
+**Reset conversation** in the PR menu starts over, on either platform, whether or not you switched. It
+is for when the saved history itself is unhelpful. After a confirmation it:
+
+1. Supersedes every agent thread the PR has.
+2. Sets `history_after_message_id` to the newest message. Earlier messages stay visible above a
+   "Conversation reset" divider, but are never sent to an agent again. That includes the old
+   specialist reports, which `runAgent` adds separately.
+3. Clears `lastReviewedSha` and any paused, queued or retry state, then runs a new first look.
+
+Issues, tags, section and memories stay. The agent can still read issues through `ListIssues`, so it
+does not file them again. Reset is unavailable while a turn is running; stop the turn first. Standalone
+chats do not need it, since a new chat does the same.
+
+### What happens to threads on the old platform?
+
+**One rule: when a conversation stops using a thread, ReviewBuddy archives it, then deletes it along
+with the conversation.** This is what Done PRs get today, applied sooner.
+
+| Event | Old threads |
+| --- | --- |
+| First successful turn on the new platform | All of that conversation's old-platform threads, specialists included, are superseded and archived |
+| Reset | All of the PR's threads are superseded and archived |
+| PR moved to Done | Archived, whichever platform they are on |
+| `delete_after_days` passes | Deleted, whichever platform they are on |
+| Switched, but the PR has had no turn since | Kept, since switching back would resume them |
+
+Archiving waits for the first *successful* turn, so a new platform that is not signed in cannot retire
+working threads. Superseded threads stay archived when a PR comes back from Done. Deletion is not
+immediate because `-X:agent_platform=claude` may be a one-day trial.
+
+**Cleanup reaches the inactive platform.** Only the active platform runs turns, but archive and delete
+requests go to whichever platform owns the thread. ReviewBuddy opens that adapter only when it has
+such work and closes it afterwards. It never sends a prompt through it. For Claude this only touches
+local files. For Codex it briefly starts App Server.
+
+If the old CLI has been uninstalled, the work stays queued and is retried at each start. "Delete old
+conversations" reports how many threads are waiting and for which platform. With
+`delete_after_days = 0`, archived threads are kept forever, as they are now.
 
 ## The Claude adapter
 
@@ -260,15 +312,20 @@ Each step is one PR that leaves the app working.
 1. **Config layout.** New sections and compatibility reads. Codex only, no dropdown yet.
 2. **`-X` and launching.** Independent of Claude and useful at once.
 3. **Facade and migration.** Neutral names and platform-tagged threads, with no behavior change.
-4. **Claude adapter.** Adapter, hook, dropdown and the Claude section in Settings.
-5. **Packaging and docs.** Exclusions, README, `docs/config.md` and `docs/requirements.md`, which
+4. **Reset and supersede.** The reset action, and archiving of superseded threads. Useful with Codex
+   alone.
+5. **Claude adapter.** Adapter, hook, dropdown, the Claude section in Settings, and cleanup on the
+   inactive platform.
+6. **Packaging and docs.** Exclusions, README, `docs/config.md` and `docs/requirements.md`, which
    currently says to call Codex "with no provider-neutral wrapper".
 
 ### Tests
 
 - **Config:** old files load as Codex settings and survive a round trip; a bad platform is an error.
 - **`-X`:** parsing, rejection, and that no save ever writes an override to disk.
-- **Store:** the migration, and all three switching cases above.
+- **Switching:** the migration; moving, moving back with and without turns in between; a failed first
+  turn that must not archive anything; cleanup with the old CLI missing.
+- **Reset:** no earlier message or report reaches a prompt, and issues survive.
 - **Shared contract:** one suite run against both adapters with scripted CLIs, covering resume,
   missing threads, cancellation, tool limits, approval timeouts and structured output.
 - **Claude hook:** symlink escapes, `..` paths, permissive user settings, and a hook that throws.
@@ -279,7 +336,7 @@ Checked on Linux with SDK 0.3.358 and CLI 2.1.358: running an external CLI witho
 resuming, the missing-session message, archiving and deleting, JSON Schema tools, structured output
 with tools off, the skills link, and the permission behavior described above.
 
-Check on a Mac before starting step 4:
+Check on a Mac before starting step 5:
 
 1. The sandboxed shell: does hiding home while allowing the checkout hold, and do `git` and `gh` still
    run? The test machine had no sandbox support. If it does not hold, ship `read-only` first.
@@ -297,3 +354,4 @@ Check on a Mac before starting step 4:
 2. **The user's other MCP servers stay out of Claude reviews.** Recommended, since they can reach the
    network. Codex reviews do load them today.
 3. **`review-buddy` with no arguments opens the app** instead of printing help.
+4. **Reset runs a new first look right away.** Recommended. The alternative is to wait for a message.
