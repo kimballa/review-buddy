@@ -1,7 +1,7 @@
 // `-X:key=value` arguments: values are typed by the setting they change, mistakes are errors rather
 // than defaults, and secrets are refused.
 
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -60,7 +60,9 @@ it("lays a config file, with any of its settings, over the config and under -X",
       'cursor = "block"\n[claude]\nmodel = "opus"\n[agent]\ngithub_token = "t"\nauto_approve = true\n' +
         '[repos."O/R"]\nworking_directory = "/w"\n[[review_agents]]\nname = "DB"\ntrigger = "always"\ninstruction = "x"\n',
     );
+    chmodSync(file, 0o644);
     const config = overlayConfig(original, file, parseOverrides(["-X:claude.model=sonnet"]));
+    expect(statSync(file).mode & 0o777).toBe(0o644);
     expect(config).toMatchObject({
       theme: "dark",
       cursor: "block",

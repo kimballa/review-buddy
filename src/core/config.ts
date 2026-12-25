@@ -863,9 +863,7 @@ export function executionSettings(config: AppConfig): string {
 }
 
 function restrictConfigPermissions(fd: number): void {
-  const stats = fstatSync(fd);
-  // A directory named by mistake would become unusable.
-  if (stats.isFile() && stats.mode & 0o077) fchmodSync(fd, 0o600);
+  if (fstatSync(fd).mode & 0o077) fchmodSync(fd, 0o600);
 }
 
 /** Finds the file behind the links, including a target that has yet to be created. */
@@ -949,7 +947,8 @@ export class ConfigFile {
       if (!resolved.exists) return undefined;
       const fd = openSync(resolved.path, "r");
       try {
-        restrictConfigPermissions(fd);
+        // A file laid over a base is someone else's, only to be read.
+        if (!base) restrictConfigPermissions(fd);
         contents = readFileSync(fd, "utf8");
       } finally {
         closeSync(fd);
