@@ -33,7 +33,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentPlatform } from "../src/shared/types";
 import type { AgentConversation, AgentReply, ReviewAgent } from "../src/main/agents/agent";
 import {
   ReviewStopTimeoutError,
@@ -229,17 +228,17 @@ function makeService(
   reviewAgent: ReviewAgent = agent,
   headless = false,
   overrides: string[] = [],
-  openAgent?: (platform: AgentPlatform) => ReviewAgent,
+  inactiveAgents: ReviewAgent[] = [],
 ): ReviewService {
   seedPrompts(dir);
   const configFile = new ConfigFile(join(dir, "config.toml"));
   return new ReviewService({
     promptsDir: dir,
-    skillRoots: [join(dir, "skills")],
+    personalSkillRoots: [join(dir, "skills")],
     store,
     github: new GhCliClient(stubGh),
     agent: reviewAgent,
-    openAgent,
+    inactiveAgents,
     configFile,
     config: applyOverrides(configFile.load(), parseOverrides(overrides)),
     configOverrides: parseOverrides(overrides),
@@ -3858,8 +3857,7 @@ it("cleans up threads of the platform that is not running, and keeps those whose
   agent.platform = "claude";
   agent.setThreadArchived = vi.fn(async () => undefined);
   agent.deleteThread = vi.fn(async () => undefined);
-  const openAgent = vi.fn(() => inactive);
-  const service = makeService(store, agent, false, [], openAgent);
+  const service = makeService(store, agent, false, [], [inactive]);
   const key = service.newChat();
   store.rememberThread(key, { platform: "codex", id: "codex-thread" });
   store.rememberThread(key, { platform: "claude", id: "claude-thread" });
@@ -4442,6 +4440,31 @@ it("invokes slash skills only for the requesting chat turn and preserves the ori
   } finally {
     store.close();
   }
+});
+
+it("puts the skills into the prompt when tools are off", async () => {
+  const store = await Store.open(":memory:");
+  const configFile = new ConfigFile(join(dir, "config.toml"));
+  const config = configFile.load();
+  configFile.save({ ...config, agent: { ...config.agent, maxToolCalls: 0 } });
+  for (const [name, text] of [
+    ["audit", "Check boundaries. Apply [depth](../depth/SKILL.md) and [gone](../gone/SKILL.md)."],
+    ["depth", "Read closely. See [audit](../audit/SKILL.md)."],
+    ["other", "Unrelated."],
+  ]) {
+    mkdirSync(join(dir, "skills", name), { recursive: true });
+    writeFileSync(join(dir, "skills", name, "SKILL.md"), text);
+  }
+  const service = makeService(store);
+  const key = service.newChat();
+  service.sendMessage(key, "Please /audit");
+  await service.turns.whenIdle(key);
+  const prompt = agent.prompts.at(-1)!;
+  expect(prompt.match(/Check boundaries\./g)).toHaveLength(1);
+  expect(prompt).toContain("Read closely.");
+  expect(prompt).not.toContain("Unrelated.");
+  service.close();
+  store.close();
 });
 
 it("lists effective reviewer scopes and progressively discloses prompts in standalone and PR chat", async () => {

@@ -10,16 +10,15 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cp, mkdtemp, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { AgentConfig, AgentTurnSettings } from "../config";
 import { errorText, log } from "../log";
-import { findSkills } from "../skillFiles";
+import type { SkillIndex } from "../skillFiles";
 import { limitToolPayload, renderToolPreview } from "../toolPayload";
 import { resolveClaudePath } from "../toolPaths";
-import { ReviewStopTimeoutError, ReviewThreadResumeError, USER_STOPPED_TURN } from "./agent";
+import { ReviewThreadResumeError } from "./agent";
 import type { AgentConversation, AgentReply, ReviewAgent } from "./agent";
 import { resolveCheckout } from "./checkout";
 import { claudeOptions, SKILL_PLUGIN, TOOL_SERVER } from "./claudeOptions";
@@ -27,7 +26,7 @@ import { withHistory } from "./history";
 
 type ClaudeSdk = Pick<
   typeof import("@anthropic-ai/claude-agent-sdk"),
-  "query" | "getSessionInfo" | "archiveSession" | "unarchiveSession" | "deleteSession"
+  "query" | "archiveSession" | "unarchiveSession" | "deleteSession"
 >;
 type ClaudeSettings = AgentConfig & AgentTurnSettings;
 type Effort = Options["effort"];
@@ -35,7 +34,6 @@ type Effort = Options["effort"];
 /** First version that takes its settings privately, instead of on the command line. */
 const MINIMUM_VERSION = [2, 1, 327];
 const VERSION_TIMEOUT_MS = 20_000;
-const STOP_DEADLINE_MS = 10_000;
 const MISSING_SESSION = /No conversation found with session ID|not found in any project directory/;
 
 const run = promisify(execFile);
@@ -60,8 +58,6 @@ function toolDescription(tool: string): string {
   const name = tool.startsWith("mcp__") ? tool.split("__").slice(2).join("__") : tool;
   return /^[\w.-]{1,120}$/.test(name) ? `Calling ${name}.` : "Calling a tool.";
 }
-
-const READ_TOOLS = new Set(["Read", "Grep", "Glob"]);
 
 /** Calls that Claude makes for its own bookkeeping, which neither count nor show. */
 const INTERNAL_TOOLS = new Set(["ToolSearch", "StructuredOutput"]);
@@ -101,7 +97,6 @@ export class ClaudeAgent implements ReviewAgent {
   private sdk: Promise<ClaudeSdk> | undefined;
   private checked: string | undefined;
   private readonly turns = new Set<AbortController>();
-  private readonly builtInSkills: ReadonlySet<string>;
 
   /**
    * Creates the agent without loading the SDK, which is imported on the first turn.
@@ -109,16 +104,16 @@ export class ClaudeAgent implements ReviewAgent {
    * @param config Agent settings, with the Claude model settings to use when a turn has none of its own.
    * @param runtimeDirectory ReviewBuddy's runtime, which holds its skills.
    * @param claudePath `[claude] path` from the config, or empty to find `claude` on PATH.
+   * @param builtInSkills ReviewBuddy's own skills, which the runtime's plugin provides.
    * @param loadSdk Imports the SDK.
    */
   constructor(
     private readonly config: ClaudeSettings,
     private readonly runtimeDirectory: string,
-    private readonly claudePath: string = "",
+    private readonly claudePath: string,
+    private readonly builtInSkills: SkillIndex,
     private readonly loadSdk: () => Promise<ClaudeSdk> = () => import("@anthropic-ai/claude-agent-sdk"),
-  ) {
-    this.builtInSkills = new Set(findSkills([join(runtimeDirectory, ".agents", "skills")]).keys());
-  }
+  ) {}
 
   mentionSkill(name: string): string {
     return this.builtInSkills.has(name) ? `/${SKILL_PLUGIN}:${name}` : `/${name}`;
@@ -164,7 +159,7 @@ export class ClaudeAgent implements ReviewAgent {
     const limit = settings.maxToolCalls;
     const model = conversation.model || settings.model;
     const effort = conversation.reasoning || settings.reasoningEffort;
-    const options: Options = {
+    const options = {
       ...(await this.baseOptions()),
       ...(model && { model }),
       ...(effort && { effort: effort as Effort }),
@@ -182,7 +177,7 @@ export class ClaudeAgent implements ReviewAgent {
           },
         },
       }),
-    };
+    } satisfies Options;
     if (limit === 0) {
       const { text } = await this.query(
         withHistory(conversation, prompt) +
@@ -194,11 +189,7 @@ export class ClaudeAgent implements ReviewAgent {
     }
 
     const { threadId } = conversation;
-    if (threadId) {
-      await conversation.beforeResumeThread?.(threadId);
-      if (!(await (await this.client()).getSessionInfo(threadId)))
-        throw new ReviewThreadResumeError("missing", threadId, this.name);
-    }
+    if (threadId) await conversation.beforeResumeThread?.(threadId);
     const { workingDirectory, patchDirectories = [], tools } = conversation;
     const checkout = workingDirectory && (await resolveCheckout(workingDirectory, this.runtimeDirectory));
     const personal = (conversation.skills ?? []).filter(({ name }) => !this.builtInSkills.has(name));
@@ -213,30 +204,19 @@ export class ClaudeAgent implements ReviewAgent {
           personal.map(({ name, path }) => `/${name} (${path})`).join(", ")
         : "",
     ];
-    // Claude's shell can write to its working directory even in read-only mode, so that mode gets a copy.
-    const copy =
-      settings.sandboxMode === "read-only"
-        ? await realpath(await mkdtemp(join(tmpdir(), "ReviewBuddy-turn-")))
-        : undefined;
-    const workspace = copy ?? (await realpath(this.runtimeDirectory));
-    try {
-      if (copy) await cp(this.runtimeDirectory, copy, { recursive: true });
-      return await this.query(
-        input.filter(Boolean).join("\n\n"),
-        {
-          ...options,
-          ...claudeOptions(settings, workspace, [...(checkout ? [checkout] : []), ...patchDirectories]),
-          plugins: [{ type: "local", path: this.runtimeDirectory }],
-          canUseTool: this.permissionPrompt(conversation),
-          ...(tools?.specs.length && { mcpServers: { [TOOL_SERVER]: toolServer(tools) } }),
-          ...(threadId ? { resume: threadId } : { sessionId: randomUUID() }),
-        },
-        conversation,
-        limit,
-      );
-    } finally {
-      if (copy) await rm(copy, { recursive: true, force: true });
-    }
+    return this.query(
+      input.filter(Boolean).join("\n\n"),
+      {
+        ...options,
+        ...claudeOptions(settings, options.cwd, [...(checkout ? [checkout] : []), ...patchDirectories]),
+        plugins: [{ type: "local", path: options.cwd }],
+        canUseTool: this.permissionPrompt(conversation),
+        ...(tools?.specs.length && { mcpServers: { [TOOL_SERVER]: toolServer(tools) } }),
+        ...(threadId ? { resume: threadId } : { sessionId: randomUUID() }),
+      },
+      conversation,
+      limit,
+    );
   }
 
   private client(): Promise<ClaudeSdk> {
@@ -248,7 +228,7 @@ export class ClaudeAgent implements ReviewAgent {
   }
 
   /** Options for every process, once the CLI is known to be usable. */
-  private async baseOptions(): Promise<Options> {
+  private async baseOptions(): Promise<Options & { cwd: string }> {
     // Resolved per turn, so a CLI installed while the app runs is picked up.
     const claude = resolveClaudePath(this.claudePath);
     if (!claude.ok) throw new Error(claude.error);
@@ -273,33 +253,25 @@ export class ClaudeAgent implements ReviewAgent {
     };
   }
 
-  /** Shows Claude's own permission prompts as ReviewBuddy's approval cards. */
-  private permissionPrompt({
-    onReadApproval,
-    onToolApproval,
-    onTool,
-    signal: turn,
-  }: AgentConversation): CanUseTool {
-    return async (tool, input, { signal: prompt, blockedPath, description, suggestions }) => {
-      const signal = turn ? AbortSignal.any([turn, prompt]) : prompt;
-      const path = blockedPath ?? input.file_path ?? input.path;
-      const reads = READ_TOOLS.has(tool) && typeof path === "string";
-      onTool?.(reads ? "Requested filesystem read access." : `Requested permission for ${tool}.`);
+  /**
+   * Shows Claude's own permission prompts as ReviewBuddy's approval cards. Each approval covers one call.
+   * The rules Claude suggests for the session cover whole folders, which the card would not show.
+   */
+  private permissionPrompt({ onToolApproval, onTool, signal: turn }: AgentConversation): CanUseTool {
+    return async (tool, input, { signal: prompt, description }) => {
+      onTool?.(`Requested permission for ${tool}.`);
       try {
-        if (reads && onReadApproval) await onReadApproval(signal, [path], "");
-        else if (!reads && onToolApproval)
-          await onToolApproval(
-            signal,
-            tool,
-            [description, renderToolPreview(input)].filter(Boolean).join("\n\n"),
-          );
-        else throw new Error("ReviewBuddy cannot ask for this permission here. Do not retry.");
+        if (!onToolApproval)
+          throw new Error("ReviewBuddy cannot ask for this permission here. Do not retry.");
+        await onToolApproval(
+          turn ? AbortSignal.any([turn, prompt]) : prompt,
+          tool,
+          [description, renderToolPreview(input)].filter(Boolean).join("\n\n"),
+        );
+        return { behavior: "allow" };
       } catch (error: unknown) {
         return { behavior: "deny", message: errorText(error) };
       }
-      // Reads are approved for the turn, which is as long as Claude's session rules last.
-      const forTurn = suggestions?.filter(({ destination }) => destination === "session");
-      return { behavior: "allow", ...(reads && forTurn?.length && { updatedPermissions: forTurn }) };
     };
   }
 
@@ -312,20 +284,11 @@ export class ClaudeAgent implements ReviewAgent {
   ): Promise<AgentReply> {
     const sdk = await this.client();
     const { signal, onThread, onTool, onReasoning, onChatDelivery } = conversation;
+    signal?.throwIfAborted();
     const controller = new AbortController();
-    const budget = new AbortController();
+    const abort = (): void => controller.abort(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
     let calls = 0;
-    const stop = signal ? AbortSignal.any([signal, budget.signal]) : budget.signal;
-    stop.throwIfAborted();
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    let abort = (): void => undefined;
-    const stuck = new Promise<never>((_, reject) => {
-      abort = () => {
-        controller.abort(stop.reason);
-        deadline = setTimeout(() => reject(new ReviewStopTimeoutError(this.name)), STOP_DEADLINE_MS);
-      };
-    });
-    stop.addEventListener("abort", abort, { once: true });
     this.turns.add(controller);
     const running = new Map<string, { description: string; input: string }>();
     let sessionId = "";
@@ -343,7 +306,9 @@ export class ClaudeAgent implements ReviewAgent {
           if (block.type === "thinking") onReasoning?.(block.thinking);
           if (block.type !== "tool_use" || INTERNAL_TOOLS.has(block.name)) continue;
           if (maxToolCalls != null && ++calls > maxToolCalls) {
-            budget.abort(new Error(`Agent reached the tool call limit of ${maxToolCalls} for this turn.`));
+            controller.abort(
+              new Error(`Agent reached the tool call limit of ${maxToolCalls} for this turn.`),
+            );
             return;
           }
           const description = toolDescription(block.name);
@@ -379,20 +344,16 @@ export class ClaudeAgent implements ReviewAgent {
       }
     };
 
-    const consume = async (): Promise<void> => {
-      for await (const message of sdk.query({ prompt, options: { ...options, abortController: controller } }))
-        receive(message);
-    };
-
     try {
       onChatDelivery?.("dispatching");
-      await Promise.race([consume(), stuck]);
-      stop.throwIfAborted();
+      // Aborting makes the SDK end the process, by force if it has to, and then this stream.
+      for await (const message of sdk.query({ prompt, options: { ...options, abortController: controller } }))
+        receive(message);
+      controller.signal.throwIfAborted();
       if (!reply) throw new Error("Claude ended without a reply.");
       return reply;
     } catch (error: unknown) {
-      if (error instanceof ReviewStopTimeoutError && signal?.reason === USER_STOPPED_TURN) throw error;
-      stop.throwIfAborted();
+      controller.signal.throwIfAborted();
       if (options.resume && MISSING_SESSION.test(errorText(error))) {
         onChatDelivery?.("pending");
         throw new ReviewThreadResumeError("missing", options.resume, this.name);
@@ -401,8 +362,7 @@ export class ClaudeAgent implements ReviewAgent {
       if (!sessionId) onChatDelivery?.("pending");
       throw error;
     } finally {
-      clearTimeout(deadline);
-      stop.removeEventListener("abort", abort);
+      signal?.removeEventListener("abort", abort);
       this.turns.delete(controller);
       // Ends the process when the turn failed for a reason of ReviewBuddy's own.
       if (!reply) controller.abort();
@@ -410,10 +370,10 @@ export class ClaudeAgent implements ReviewAgent {
   }
 }
 
-/** A process that only answers, and leaves no saved session behind. */
+/** A process that only answers, and leaves no saved session. The user's settings may say how to reach Claude. */
 const NO_TOOLS = {
   tools: [],
-  settingSources: [],
+  settingSources: ["user"],
   strictMcpConfig: true,
   persistSession: false,
   settings: { autoMemoryEnabled: false },

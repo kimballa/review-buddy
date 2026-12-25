@@ -1,7 +1,7 @@
 // Claude adapter: how a review turn becomes one `claude` process, using a stand-in for the SDK.
 
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import type { AgentConversation } from "../src/main/agents/agent";
 import { ClaudeAgent } from "../src/main/agents/claudeAgent";
 import { claudeOptions } from "../src/main/agents/claudeOptions";
 import { defaultConfig } from "../src/main/config";
+import { findSkills } from "../src/main/skillFiles";
 
 type Query = { prompt: string; options: Options };
 type Script = (query: Query) => AsyncGenerator<unknown>;
@@ -43,6 +44,7 @@ function makeAgent(overrides: Partial<typeof settings> = {}, version = "2.1.358"
   const path = join(dir, "claude");
   writeFileSync(path, `#!/bin/sh\necho "${version} (Claude Code)"\n`);
   chmodSync(path, 0o755);
+  const skills = findSkills([join(runtime, ".agents", "skills")]);
   const known = (id: string): void => {
     if (!sessions.has(id)) throw new Error(`Session ${id} not found in any project directory`);
   };
@@ -51,7 +53,6 @@ function makeAgent(overrides: Partial<typeof settings> = {}, version = "2.1.358"
       queries.push(query);
       return script(query) as AsyncGenerator<SDKMessage>;
     },
-    getSessionInfo: async (id: string) => (sessions.has(id) ? { sessionId: id } : undefined),
     archiveSession: async (id: string) => known(id),
     unarchiveSession: async (id: string) => known(id),
     deleteSession: async (id: string) => {
@@ -59,55 +60,24 @@ function makeAgent(overrides: Partial<typeof settings> = {}, version = "2.1.358"
       sessions.delete(id);
     },
   };
-  return new ClaudeAgent({ ...settings, ...overrides }, runtime, path, async () => sdk as never);
+  return new ClaudeAgent({ ...settings, ...overrides }, runtime, path, skills, async () => sdk as never);
 }
 
 function toolUse(id: string, name = "Bash"): unknown {
   return { type: "assistant", message: { content: [{ type: "tool_use", id, name, input: {} }] } };
 }
 
-it("runs a read-only turn in a copy of the runtime that is gone afterwards", async () => {
-  let workspace = "";
-  script = async function* ({ options }) {
-    workspace = options.cwd!;
-    expect(existsSync(join(workspace, ".agents", "skills", "first-look", "SKILL.md"))).toBe(true);
-    writeFileSync(join(workspace, "scratch"), "");
-    yield init;
-    yield done;
-  };
+it("runs a turn in the runtime and reports its session", async () => {
   const onThread = vi.fn();
-  const reply = await makeAgent({ sandboxMode: "read-only" }).runTurn(
-    { ...conversation, onThread },
-    "Review",
-  );
+  const reply = await makeAgent().runTurn({ ...conversation, onThread }, "Review");
   expect(reply).toEqual({ text: "Looks good", threadId: "session-1" });
   expect(onThread).toHaveBeenCalledWith("session-1");
-  expect(workspace).not.toBe(runtime);
-  expect(existsSync(workspace)).toBe(false);
-  expect(existsSync(join(runtime, "scratch"))).toBe(false);
-
-  script = async function* () {
-    yield init;
-    throw new Error("Claude crashed");
-  };
-  await expect(makeAgent({ sandboxMode: "read-only" }).runTurn(conversation, "Review")).rejects.toThrow(
-    "Claude crashed",
-  );
-  expect(existsSync(queries[1].options.cwd!)).toBe(false);
+  expect(queries[0].options.cwd).toBe(runtime);
 });
-
-it.each(["workspace-write", "danger-full-access"] as const)(
-  "works in the runtime itself in %s, so written files last",
-  async (sandboxMode) => {
-    await makeAgent({ sandboxMode }).runTurn(conversation, "Review");
-    expect(queries[0].options.cwd).toBe(runtime);
-    expect(existsSync(runtime)).toBe(true);
-  },
-);
 
 it("maps each sandbox mode onto Claude's own tools and sandbox", () => {
   const options = (sandboxMode: typeof settings.sandboxMode, networkAccess = false): Partial<Options> =>
-    claudeOptions({ ...settings, sandboxMode, networkAccess }, "/work", ["/checkout"]);
+    claudeOptions({ ...settings, sandboxMode, networkAccess }, "/runtime", ["/checkout"]);
   const readOnly = options("read-only", true);
   expect(readOnly.tools).not.toEqual(expect.arrayContaining(["Edit"]));
   expect(readOnly.tools).not.toEqual(expect.arrayContaining(["Write"]));
@@ -116,14 +86,14 @@ it("maps each sandbox mode onto Claude's own tools and sandbox", () => {
     failIfUnavailable: true,
     allowUnsandboxedCommands: false,
     network: { strictAllowlist: true },
-    filesystem: { denyRead: ["~/"], denyWrite: ["/checkout"] },
+    filesystem: { denyRead: ["~/"], denyWrite: ["/runtime", "/checkout"] },
   });
-  expect(readOnly.sandbox!.filesystem!.allowRead).toEqual(expect.arrayContaining(["/work", "/checkout"]));
+  expect(readOnly.sandbox!.filesystem!.allowRead).toEqual(expect.arrayContaining(["/runtime", "/checkout"]));
 
   const write = options("workspace-write", true);
   expect(write.tools).toEqual(expect.arrayContaining(["Edit", "Write"]));
   expect(write.settings).toMatchObject({
-    permissions: { allow: expect.arrayContaining(["Edit(//work/**)"]) },
+    permissions: { allow: expect.arrayContaining(["Edit(//runtime/**)"]) },
   });
   expect(write.sandbox).toMatchObject({
     network: { allowedDomains: ["*"] },
@@ -136,17 +106,27 @@ it("maps each sandbox mode onto Claude's own tools and sandbox", () => {
   });
 });
 
-it("resumes a session, and reports one that is missing before sending anything", async () => {
+it("resumes a session, and reports one that is missing", async () => {
   sessions.add("session-1");
   const agent = makeAgent();
   const history = [{ role: "user" as const, body: "Earlier question" }] as AgentConversation["history"];
   await agent.runTurn({ ...conversation, threadId: "session-1", history }, "Next");
   expect(queries[0].options.resume).toBe("session-1");
   expect(queries[0].prompt).not.toContain("Earlier question");
-  await expect(agent.runTurn({ ...conversation, threadId: "gone" }, "Next")).rejects.toMatchObject({
-    reason: "missing",
-  });
-  expect(queries).toHaveLength(1);
+
+  script = async function* () {
+    yield {
+      ...done,
+      subtype: "error_during_execution",
+      is_error: true,
+      errors: ["No conversation found with session ID: gone"],
+    };
+  };
+  const onChatDelivery = vi.fn();
+  await expect(
+    agent.runTurn({ ...conversation, threadId: "gone", onChatDelivery }, "Next"),
+  ).rejects.toMatchObject({ reason: "missing", threadId: "gone" });
+  expect(onChatDelivery).toHaveBeenLastCalledWith("pending");
 });
 
 it("treats deleting a missing session as done, and reports one it cannot archive", async () => {
@@ -166,7 +146,7 @@ it("asks in ReviewBuddy when Claude asks for permission", async () => {
   script = async function* ({ options }) {
     yield init;
     const ask = { signal: new AbortController().signal, toolUseID: "1", requestId: "1" };
-    const suggestions = [rule, { ...rule, destination: "userSettings" }] as never;
+    const suggestions = [rule] as never;
     answers.push(
       await options.canUseTool!("Read", { file_path: "/notes/a.md" }, { ...ask, suggestions }),
       await options.canUseTool!("WebFetch", { url: "https://example.com" }, { ...ask, suggestions }),
@@ -174,16 +154,15 @@ it("asks in ReviewBuddy when Claude asks for permission", async () => {
     );
     yield done;
   };
-  const onReadApproval = vi.fn(async () => undefined);
-  const onToolApproval = vi.fn(async (_: AbortSignal, tool: string) => {
+  const onToolApproval = vi.fn<NonNullable<AgentConversation["onToolApproval"]>>(async (_, tool) => {
     if (tool === "Write") throw new Error("Permission denied. Do not retry.");
   });
-  await makeAgent().runTurn({ ...conversation, onReadApproval, onToolApproval }, "Review");
-  expect(onReadApproval).toHaveBeenCalledWith(expect.any(AbortSignal), ["/notes/a.md"], "");
-  expect(onToolApproval.mock.calls.map(([, tool]) => tool)).toEqual(["WebFetch", "Write"]);
+  await makeAgent().runTurn({ ...conversation, onToolApproval }, "Review");
+  expect(onToolApproval.mock.calls.map(([, tool]) => tool)).toEqual(["Read", "WebFetch", "Write"]);
+  expect(onToolApproval.mock.calls[0][2]).toContain("/notes/a.md");
   expect(answers).toEqual([
-    // Only for this session: an approval must not change the user's own settings.
-    { behavior: "allow", updatedPermissions: [rule] },
+    // Claude suggests a rule for the whole folder, but the user approved one file.
+    { behavior: "allow" },
     { behavior: "allow" },
     { behavior: "deny", message: "Permission denied. Do not retry." },
   ]);
@@ -225,7 +204,7 @@ it("ends the turn at the tool call limit", async () => {
 it("runs without tools or a saved session when no tool calls are allowed", async () => {
   const reply = await makeAgent({ maxToolCalls: 0 }).runTurn(conversation, "Review");
   expect(reply.threadId).toBe("");
-  expect(queries[0].options).toMatchObject({ tools: [], settingSources: [], persistSession: false });
+  expect(queries[0].options).toMatchObject({ tools: [], settingSources: ["user"], persistSession: false });
 });
 
 it("returns the chosen reviewers as JSON", async () => {
