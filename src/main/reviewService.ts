@@ -73,6 +73,8 @@ import {
   reviewersFor,
 } from "./config";
 import type { AppConfig, ConfigFile } from "./config";
+import { applyOverrides } from "./configOverrides";
+import type { ConfigOverride } from "./configOverrides";
 import { diffAnchor, GhCommentError, isDiffTooLarge, MAX_PR_DIFF_FILES } from "./github";
 import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot, ReviewPatch } from "./github";
 import { elapsed, errorText, log } from "./log";
@@ -118,8 +120,10 @@ export interface ReviewServiceDeps {
   agent: ReviewAgent;
   /** Config file used to persist preference changes. */
   configFile: ConfigFile;
-  /** Configuration loaded at startup. */
+  /** Configuration loaded at startup, with any overrides applied. */
   config: AppConfig;
+  /** Settings changed for this run only, for reading the config file again. Only the daemon has any. */
+  configOverrides?: readonly ConfigOverride[];
   /** Database path shown in settings. */
   databasePath: string;
   promptsDir: string;
@@ -895,10 +899,10 @@ export class ReviewService {
    * longer than `delete_after_days`. Those with work in flight are left for a later run.
    */
   deleteOldConversations(): DeleteOldResult {
-    const { store, configFile, onChange } = this.deps;
+    const { store, configFile, configOverrides = [], onChange } = this.deps;
     try {
       // Read the file so hand edits count, and an unreadable config deletes nothing.
-      const days: number = configFile.read().deleteAfterDays;
+      const days: number = applyOverrides(configFile.read(), configOverrides).deleteAfterDays;
       const cutoff: number = this.now().getTime() - days * DAY_MS;
       let prs: number = 0;
       let chats: number = 0;

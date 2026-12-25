@@ -185,6 +185,26 @@ it("reports service state and errors as JSON", async () => {
   expect(await json("status", "--nope")).toMatchObject({ code: 2 });
 });
 
+it("starts with -X overrides only when they are valid and can take effect", async () => {
+  expect(await run("start", "-X:nope=1")).toMatchObject({ code: 2 });
+  expect(await run("start", "-X:theme=neon")).toMatchObject({ code: 2 });
+  expect(await run("status", "-X:theme=dark")).toMatchObject({
+    code: 2,
+    stderr: expect.stringContaining("status does not take -X"),
+  });
+  expect(await run("-X:theme=dark")).toMatchObject({ code: 2 });
+  const lock = lockReviewService(paths.databaseFile)!;
+  lock.setReady();
+  try {
+    expect(await run("start", "-X:theme=dark")).toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("already running"),
+    });
+  } finally {
+    lock.close();
+  }
+});
+
 it("says when there is nothing to list", async () => {
   expect((await run("issue", "list")).stdout).toBe("No open issues.\n");
   expect((await run("issue", "list", "--json")).stdout).toBe("[]\n");

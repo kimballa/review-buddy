@@ -5,6 +5,7 @@ import { parseArgs, promisify } from "node:util";
 import { resolveQuasiKey } from "../../shared/quasiKey";
 import { ConfigFile } from "../config";
 import type { AppConfig } from "../config";
+import { applyOverrides, parseOverrides, splitOverrideArguments } from "../configOverrides";
 import { commandThroughApp, isTurnUnderWay } from "../mcp/prIntake";
 import type { ServiceCommand } from "../mcp/serviceCommands";
 import type { AppPaths } from "../paths";
@@ -17,7 +18,8 @@ import { daemonLogFile, startDaemon } from "./service";
 const USAGE = `Usage: review-buddy <command> [options]
 
 Service:
-  start                       Run ReviewBuddy in the background, without a window
+  start [-X:key=value ...]    Run ReviewBuddy in the background, without a window; each -X
+                              overrides a config.toml setting for this run
   stop                        Stop ReviewBuddy, whether in the background or the app
   status                      Print Running or Stopped
 
@@ -78,12 +80,15 @@ interface Invocation {
   all: boolean;
   json: boolean;
   pr?: string;
+  /** `-X:key=value` arguments, for `start`. */
+  overrides: string[];
   width: number;
 }
 
 interface Command {
   /** Options it takes besides --json, which every command takes. */
   options?: Exclude<keyof typeof OPTIONS, "json">[];
+  takesOverrides?: boolean;
   /** What the one positional argument is, when the command takes one. */
   argument?: string;
   /** Returns the text to print. */
@@ -123,6 +128,15 @@ async function fullKey(input: string, env: CliEnvironment): Promise<string> {
   });
 }
 
+function checkOverrides(overrides: string[], paths: AppPaths): void {
+  const config = new ConfigFile(paths.configFile).read();
+  try {
+    applyOverrides(config, parseOverrides(overrides));
+  } catch (error) {
+    throw new UsageError((error as Error).message, { cause: error });
+  }
+}
+
 /** Has the running service make a change, and returns the outcome to print. */
 async function change(call: Invocation, command: ServiceCommand): Promise<string> {
   const result = await commandThroughApp(call.env.paths.databaseFile, command);
@@ -136,9 +150,16 @@ function show<T>(call: Invocation, value: T, format: (value: T) => string): stri
 
 const COMMANDS: Record<string, Command> = {
   start: {
+    takesOverrides: true,
     run: async (call) => {
       const { paths, daemonCommand } = call.env;
-      const changed = await startDaemon(paths, daemonCommand);
+      const { overrides } = call;
+      // Checked here too, since the daemon could only report a mistake in its log.
+      if (overrides.length) checkOverrides(overrides, paths);
+      const alreadyRunning = "ReviewBuddy is already running, so -X would do nothing. Stop it first.";
+      if (overrides.length && isServiceRunning(paths.databaseFile)) throw new Error(alreadyRunning);
+      const changed = await startDaemon(paths, [...daemonCommand, ...overrides]);
+      if (overrides.length && !changed) throw new Error(alreadyRunning);
       // The app, which may be what is already running, does not write this log.
       const log = changed ? { log: daemonLogFile(paths) } : {};
       return show(call, { status: "running", changed, ...log }, () =>
@@ -248,10 +269,11 @@ class PartialError extends Error {
 class UsageError extends Error {}
 
 function parse(argv: string[], env: CliEnvironment): { command: Command; call: Invocation } | "help" {
+  const { overrides, rest: args } = splitOverrideArguments(argv);
   let parsed;
   try {
     parsed = parseArgs({
-      args: argv,
+      args,
       allowPositionals: true,
       options: { ...OPTIONS, help: { type: "boolean", short: "h" } },
     });
@@ -268,6 +290,8 @@ function parse(argv: string[], env: CliEnvironment): { command: Command; call: I
   for (const option of ["all", "pr"] as const)
     if (values[option] !== undefined && !command.options?.includes(option))
       throw new UsageError(`${name} does not take --${option}`);
+  if (overrides.length && !command.takesOverrides)
+    throw new UsageError(`${name} does not take -X. Only \`review-buddy start\` does`);
   const rest = positionals.slice(words);
   if (rest.length !== (command.argument ? 1 : 0))
     throw new UsageError(
@@ -281,6 +305,7 @@ function parse(argv: string[], env: CliEnvironment): { command: Command; call: I
       all: values.all ?? false,
       json: values.json ?? false,
       pr: values.pr,
+      overrides,
       width: Math.max(MIN_WIDTH, Math.min(env.columns || MAX_WIDTH, MAX_WIDTH)),
     },
   };

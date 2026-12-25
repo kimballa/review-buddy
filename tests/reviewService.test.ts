@@ -40,6 +40,7 @@ import {
 } from "../src/main/agents/agent";
 import { FakeAgent } from "../src/main/agents/fakeAgent";
 import { ConfigFile, defaultConfig } from "../src/main/config";
+import { applyOverrides, parseOverrides } from "../src/main/configOverrides";
 import { GhCliClient, GhCommentError } from "../src/main/github";
 import { log } from "../src/main/log";
 import { loadMemories, saveMemory } from "../src/main/memories";
@@ -216,7 +217,12 @@ async function stubGh(args: string[], input?: string): Promise<string> {
   return patchText;
 }
 
-function makeService(store: Store, reviewAgent: ReviewAgent = agent, headless = false): ReviewService {
+function makeService(
+  store: Store,
+  reviewAgent: ReviewAgent = agent,
+  headless = false,
+  overrides: string[] = [],
+): ReviewService {
   seedPrompts(dir);
   const configFile = new ConfigFile(join(dir, "config.toml"));
   return new ReviewService({
@@ -226,7 +232,8 @@ function makeService(store: Store, reviewAgent: ReviewAgent = agent, headless = 
     github: new GhCliClient(stubGh),
     agent: reviewAgent,
     configFile,
-    config: configFile.load(),
+    config: applyOverrides(configFile.load(), parseOverrides(overrides)),
+    configOverrides: parseOverrides(overrides),
     databasePath: ":memory:",
     mainDir: dir,
     headless,
@@ -4674,4 +4681,20 @@ it("suppresses only the empty tip sentinel and keeps other answers", async () =>
       .map((m) => m.body),
   ).toEqual(["Here is the answer.", "none"]);
   store.close();
+});
+
+it("keeps old conversations when an override turns deletion off", async () => {
+  const store = await Store.open(":memory:");
+  try {
+    const configFile = new ConfigFile(join(dir, "config.toml"));
+    configFile.save({ ...defaultConfig(), deleteAfterDays: 30 });
+    const service = makeService(store, agent, true, ["-X:delete_after_days=0"]);
+    const { key } = store.insertPr({ repo: "o/r", number: 1, author: "", title: "", url: "", state: "open" });
+    store.movePr(key, "done", 0);
+    vi.useFakeTimers({ now: Date.now() + 365 * 86_400_000, toFake: ["Date"] });
+    expect(service.deleteOldConversations()).toEqual({ ok: true, prs: 0, chats: 0 });
+  } finally {
+    vi.useRealTimers();
+    store.close();
+  }
 });
