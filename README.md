@@ -115,8 +115,6 @@ run only:
 review-buddy start -X:codex.model=gpt-5.4 -X:agent.sandbox_mode=workspace-write
 ```
 
-To change many at once, pass `--config <file>` to lay another config file over your own for that run.
-
 Restart after changing the config. The log is `daemon.log` beside the database.
 
 ### Finding the command

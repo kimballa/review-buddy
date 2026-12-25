@@ -430,3 +430,11 @@ it("distinguishes zero agent tool calls from an empty limit", () => {
   expect(parseConfig('[agent]\nmax_tool_calls=""').agent.maxToolCalls).toBeNull();
   expect(() => applySettings(config, { maxToolCalls: -1 })).toThrow("Max tool calls");
 });
+
+it("lays one config over another, keeping what it leaves out", () => {
+  const base = parseConfig('theme = "dark"\n[claude]\npath = "/bin/claude"\n');
+  expect(parseConfig('[claude]\nmodel = "opus"\n', base)).toEqual({
+    ...base,
+    claude: { ...base.claude, model: "opus" },
+  });
+});

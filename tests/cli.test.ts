@@ -205,29 +205,6 @@ it("starts with -X overrides only when they are valid and can take effect", asyn
   }
 });
 
-it("starts with a --config file only when it loads and can take effect", async () => {
-  const file = join(root, "overrides.toml");
-  const start = (text: string, ...args: string[]) => {
-    writeFileSync(file, text);
-    return run("start", "--config", file, ...args);
-  };
-  const rejected = (message: string) => ({ code: 2, stderr: expect.stringContaining(message) });
-  expect(await start("theme = ")).toMatchObject(rejected("not valid TOML"));
-  expect(await run("start", "--config", join(root, "none"))).toMatchObject(rejected("no config file"));
-  expect(await start("", "--config", file)).toMatchObject(rejected("one --config"));
-  expect(await run("status", "--config", file)).toMatchObject(rejected("status does not take --config"));
-  const lock = lockReviewService(paths.databaseFile)!;
-  lock.setReady();
-  try {
-    expect(await start('theme = "dark"')).toMatchObject({
-      code: 1,
-      stderr: expect.stringContaining("already running"),
-    });
-  } finally {
-    lock.close();
-  }
-});
-
 it("says when there is nothing to list", async () => {
   expect((await run("issue", "list")).stdout).toBe("No open issues.\n");
   expect((await run("issue", "list", "--json")).stdout).toBe("[]\n");

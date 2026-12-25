@@ -257,41 +257,24 @@ function parsePlatformConfig(value: unknown, legacy: Partial<PlatformConfig> = {
   };
 }
 
-/** Lays `over` on `base`: tables merge key by key, and any other value replaces the one below it. */
-function overlayTables(
-  base: Record<string, unknown>,
-  over: Record<string, unknown>,
-): Record<string, unknown> {
-  const merged = { ...base };
-  for (const [key, value] of Object.entries(over)) {
-    const below = merged[key];
-    const isTable = typeof value === "object" && !Array.isArray(value) && !(value instanceof Date);
-    merged[key] = isTable && below ? overlayTables(table(below), table(value)) : value;
-  }
+/** Lays `over` on `base`, merging tables key by key. */
+function overlay(base: unknown, over: Record<string, unknown>): Record<string, unknown> {
+  const merged = { ...table(base) };
+  for (const [key, value] of Object.entries(over))
+    merged[key] =
+      table(value) === value && !(value instanceof Date) ? overlay(merged[key], table(value)) : value;
   return merged;
-}
-
-/** The TOML document that `text` makes when laid over `base`. */
-function overlayToml(base: AppConfig, text: string): Record<string, unknown> {
-  const over: Record<string, unknown> = parse(text);
-  // Repositories are stored in lowercase, so match them that way.
-  if (over.repos)
-    over.repos = Object.fromEntries(
-      Object.entries(table(over.repos)).map(([repo, settings]) => [repo.toLowerCase(), settings]),
-    );
-  return overlayTables(parse(renderConfig(base)), over);
 }
 
 /**
  * Parses TOML text into a configuration, falling back to defaults for missing or invalid keys.
  *
  * @param text TOML document.
- * @param base Configuration that supplies every setting `text` leaves out, in place of the defaults.
  * @returns The configuration.
  * @throws Error when the text is not valid TOML or names an unknown agent platform.
  */
 export function parseConfig(text: string, base?: AppConfig): AppConfig {
-  const data: Record<string, unknown> = base ? overlayToml(base, text) : parse(text);
+  const data: Record<string, unknown> = base ? overlay(parse(renderConfig(base)), parse(text)) : parse(text);
   const defaults: AppConfig = defaultConfig();
   const agent: Record<string, unknown> = table(data.agent);
   const poll: unknown = data.poll_interval_seconds;
@@ -925,18 +908,11 @@ export class ConfigFile {
     }
   }
 
-  /**
-   * Reads the file, without creating it.
-   *
-   * @param base Configuration to lay the file over. The file must then exist.
-   * @returns The configuration; the defaults when there is no file and no `base`.
-   * @throws Error when the file cannot be read or parsed.
-   */
+  /** With a `base`, lays this file over it; the file must exist and is left as it is. */
   read(base?: AppConfig): AppConfig {
     const config = this.readExisting(base);
-    if (config) return config;
-    if (base) throw new Error(`There is no config file at ${this.path}.`);
-    return defaultConfig();
+    if (!config && base) throw new Error(`There is no config file at ${this.path}.`);
+    return config ?? defaultConfig();
   }
 
   private readExisting(base?: AppConfig): AppConfig | undefined {
@@ -947,7 +923,6 @@ export class ConfigFile {
       if (!resolved.exists) return undefined;
       const fd = openSync(resolved.path, "r");
       try {
-        // A file laid over a base is someone else's, only to be read.
         if (!base) restrictConfigPermissions(fd);
         contents = readFileSync(fd, "utf8");
       } finally {

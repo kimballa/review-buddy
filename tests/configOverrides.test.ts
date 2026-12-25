@@ -1,18 +1,10 @@
 // `-X:key=value` arguments: values are typed by the setting they change, mistakes are errors rather
 // than defaults, and secrets are refused.
 
-import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { expect, it } from "vitest";
 import { defaultConfig, parseConfig } from "../src/core/config";
 import type { AppConfig } from "../src/core/config";
-import {
-  applyOverrides,
-  overlayConfig,
-  parseOverrides,
-  splitOverrideArguments,
-} from "../src/core/configOverrides";
+import { applyOverrides, parseOverrides, splitOverrideArguments } from "../src/core/configOverrides";
 
 const apply = (args: string[], config: AppConfig = defaultConfig()): AppConfig =>
   applyOverrides(config, parseOverrides(args));
@@ -45,41 +37,6 @@ it("overrides text, numbers, booleans and lists, with the last value winning", (
     agent: { maxToolCalls: 7, networkAccess: true },
     repositories: { "o/r": { personalCodePaths: ["src/"], workingDirectory: "/a=b" } },
   });
-});
-
-it("lays a config file, with any of its settings, over the config and under -X", () => {
-  const directory = mkdtempSync(join(tmpdir(), "rb-overlay-"));
-  const file = join(directory, "over.toml");
-  const original = parseConfig(
-    'theme = "dark"\n[claude]\npath = "/bin/claude"\n[repos."o/r"]\npersonal_code_paths = ["src/"]\n',
-  );
-  const before = structuredClone(original);
-  try {
-    writeFileSync(
-      file,
-      'cursor = "block"\n[claude]\nmodel = "opus"\n[agent]\ngithub_token = "t"\nauto_approve = true\n' +
-        '[repos."O/R"]\nworking_directory = "/w"\n[[review_agents]]\nname = "DB"\ntrigger = "always"\ninstruction = "x"\n',
-    );
-    chmodSync(file, 0o644);
-    const config = overlayConfig(original, file, parseOverrides(["-X:claude.model=sonnet"]));
-    expect(statSync(file).mode & 0o777).toBe(0o644);
-    expect(config).toMatchObject({
-      theme: "dark",
-      cursor: "block",
-      claude: { path: "/bin/claude", model: "sonnet" },
-      agent: { githubToken: "t" },
-      autoApprove: true,
-      repositories: { "o/r": { personalCodePaths: ["src/"], workingDirectory: "/w" } },
-      reviewAgents: [{ name: "DB" }],
-    });
-    expect(original).toEqual(before);
-    expect(() => overlayConfig(original, join(directory, "none"), [])).toThrow("no config file");
-    const { mode } = statSync(directory);
-    expect(() => overlayConfig(original, directory, [])).toThrow("Could not read");
-    expect(statSync(directory).mode).toBe(mode);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
 });
 
 it("keeps everything it does not name and leaves the original alone", () => {

@@ -6,13 +6,12 @@
 # edits rebuild and restart the app. Extra arguments go to electron-vite (e.g. -- --demo).
 set -euo pipefail
 
-root="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
 if [[ $# -gt 0 && ("$1" != -* || "$1" == -h || "$1" == --help) ]]; then
   # Quiet unless it fails, to keep stdout for the command.
-  output="$(cd "$root" && pnpm install 2>&1)" || { printf '%s\n' "$output" >&2; exit 1; }
-  REVIEWBUDDY_CLI_FROM_SOURCE=1 exec "$root/bin/review-buddy" "$@"
+  output="$(pnpm install 2>&1)" || { printf '%s\n' "$output" >&2; exit 1; }
+  REVIEWBUDDY_CLI_FROM_SOURCE=1 exec bin/review-buddy "$@"
 fi
-cd "$root"
 pnpm install
 if [[ "$(uname -s)" == Darwin && -z "${ELECTRON_EXEC_PATH:-}" ]]; then
   ELECTRON_EXEC_PATH="$(node scripts/prepareLocalElectron.mjs)"

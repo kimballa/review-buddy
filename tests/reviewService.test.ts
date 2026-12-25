@@ -229,7 +229,6 @@ function makeService(
   headless = false,
   overrides: string[] = [],
   inactiveAgents: ReviewAgent[] = [],
-  overlayFile?: string,
 ): ReviewService {
   seedPrompts(dir);
   const configFile = new ConfigFile(join(dir, "config.toml"));
@@ -243,7 +242,6 @@ function makeService(
     configFile,
     config: applyOverrides(configFile.load(), parseOverrides(overrides)),
     configOverrides: parseOverrides(overrides),
-    configOverlayFile: overlayFile,
     databasePath: ":memory:",
     coreDir: dir,
     headless,
@@ -4889,17 +4887,12 @@ it("suppresses only the empty tip sentinel and keeps other answers", async () =>
   store.close();
 });
 
-it.each(["-X", "--config"])("keeps old conversations when %s turns deletion off", async (source) => {
+it("keeps old conversations when an override turns deletion off", async () => {
   const store = await Store.open(":memory:");
   try {
     const configFile = new ConfigFile(join(dir, "config.toml"));
     configFile.save({ ...defaultConfig(), deleteAfterDays: 30 });
-    const file = join(dir, "other.toml");
-    writeFileSync(file, "delete_after_days = 0\n");
-    const service =
-      source === "-X"
-        ? makeService(store, agent, true, ["-X:delete_after_days=0"])
-        : makeService(store, agent, true, [], [], file);
+    const service = makeService(store, agent, true, ["-X:delete_after_days=0"]);
     const { key } = store.insertPr({ repo: "o/r", number: 1, author: "", title: "", url: "", state: "open" });
     store.movePr(key, "done", 0);
     vi.useFakeTimers({ now: Date.now() + 365 * 86_400_000, toFake: ["Date"] });

@@ -57,9 +57,7 @@ saving it. Name keys as in the table above, such as `-X:codex.model=...` or
 
 Review agents, `github_token` and `auto_approve` cannot be set this way.
 
-`review-buddy start --config other.toml` lays another config file over `config.toml` for that run. It
-takes the same settings in the same form, and need only hold the ones that differ. An `-X` on the
-command line wins over it.
+`start --config <file>` lays another config file over `config.toml` for the run.
 
 ## Sandbox modes
 

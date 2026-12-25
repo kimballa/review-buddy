@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ConfigFile } from "../config";
-import { overlayConfig, parseOverrides, splitOverrideArguments } from "../configOverrides";
+import { applyOverrides, parseOverrides, splitOverrideArguments } from "../configOverrides";
 import { addLogSecret, log } from "../log";
 import { intakeHandlers, startPrIntake } from "../mcp/prIntake";
 import { resolveAppPaths } from "../paths";
@@ -65,15 +65,16 @@ async function main(): Promise<void> {
     const store = await Store.open(databaseFile);
     const configFile = new ConfigFile(paths.configFile);
     const args = splitOverrideArguments(process.argv.slice(2));
-    const { values } = parseArgs({ args: args.rest, options: { config: { type: "string" } } });
+    const overrideFile = parseArgs({ args: args.rest, options: { config: { type: "string" } } }).values
+      .config;
     const overrides = parseOverrides(args.overrides);
     const saved = configFile.load();
-    if (values.config !== undefined || overrides.length) {
+    if (overrides.length) {
       if (configFile.loadError) throw new Error(configFile.loadError);
-      const changes = [values.config, ...overrides.map(({ key }) => key)].filter(Boolean);
-      log.info("config", `overridden for this run: ${changes.join(", ")}`);
+      log.info("config", `overridden for this run: ${overrides.map(({ key }) => key).join(", ")}`);
     }
-    const config = overlayConfig(saved, values.config, overrides);
+    const merged = overrideFile ? new ConfigFile(overrideFile).read(saved) : saved;
+    const config = applyOverrides(merged, overrides);
     addLogSecret(config.agent.githubToken);
     const files = prepareServiceFiles(paths, installation, config.agentPlatform);
     logToolPaths(config, installation.packaged);
@@ -83,8 +84,8 @@ async function main(): Promise<void> {
       github: createGitHub(config),
       ...createAgents(config, files),
       configFile,
-      configOverlayFile: values.config,
       configOverrides: overrides,
+      overrideFile,
       config,
       databasePath: databaseFile,
       demo: false,

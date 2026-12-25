@@ -1,11 +1,10 @@
-// Changes to config settings for one run, which are not saved: a `--config` file and `-X:key=value`
-// arguments.
+// `-X:key=value` arguments, which change config settings for one run without saving them.
 
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse, stringify } from "smol-toml";
 import { REPO_PATTERN } from "../shared/prInput";
-import { ConfigFile, defaultConfig, parseConfig, renderConfig } from "./config";
+import { defaultConfig, parseConfig, renderConfig } from "./config";
 import type { AppConfig } from "./config";
 
 /** One setting to lay over the config file. */
@@ -146,20 +145,4 @@ export function applyOverrides(config: AppConfig, overrides: readonly ConfigOver
       throw new Error(`Invalid value for ${key}.`);
   }
   return result;
-}
-
-/**
- * Lays a run's changes over the saved configuration. The result must not be saved.
- *
- * @param config Configuration from the config file.
- * @param file Another config file to lay over it, holding any of the same settings.
- * @param overrides `-X` settings, which win over the file.
- * @throws Error when the file cannot be loaded, or an override's value is not valid.
- */
-export function overlayConfig(
-  config: AppConfig,
-  file: string | undefined,
-  overrides: readonly ConfigOverride[],
-): AppConfig {
-  return applyOverrides(file === undefined ? config : new ConfigFile(file).read(config), overrides);
 }
