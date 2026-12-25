@@ -122,7 +122,7 @@ export interface ReviewServiceDeps {
   configFile: ConfigFile;
   /** Configuration loaded at startup, with any overrides applied. */
   config: AppConfig;
-  /** Settings changed for this run only. They are laid over the config file and never saved to it. */
+  /** Settings changed for this run only, for reading the config file again. Only the daemon has any. */
   configOverrides?: readonly ConfigOverride[];
   /** Database path shown in settings. */
   databasePath: string;
@@ -899,10 +899,10 @@ export class ReviewService {
    * longer than `delete_after_days`. Those with work in flight are left for a later run.
    */
   deleteOldConversations(): DeleteOldResult {
-    const { store, configFile, onChange } = this.deps;
+    const { store, configFile, configOverrides = [], onChange } = this.deps;
     try {
       // Read the file so hand edits count, and an unreadable config deletes nothing.
-      const days: number = this.withOverrides(configFile.read()).deleteAfterDays;
+      const days: number = applyOverrides(configFile.read(), configOverrides).deleteAfterDays;
       const cutoff: number = this.now().getTime() - days * DAY_MS;
       let prs: number = 0;
       let chats: number = 0;
@@ -1668,10 +1668,6 @@ export class ReviewService {
     if (!result.ok) log.warn("window", `could not save the window size: ${result.error}`);
   }
 
-  private withOverrides(config: AppConfig): AppConfig {
-    return applyOverrides(config, this.deps.configOverrides ?? []);
-  }
-
   /**
    * Applies a change to the config file and logs it.
    *
@@ -1680,14 +1676,7 @@ export class ReviewService {
    */
   private updateConfig(change: (fresh: AppConfig) => AppConfig, what: string): SaveResult {
     try {
-      let effective: AppConfig | undefined;
-      this.deps.configFile.update((fresh) => {
-        const next = change(fresh);
-        // Before saving, so a change that conflicts with an override is not written.
-        effective = this.withOverrides(next);
-        return next;
-      });
-      if (effective) this.config = effective;
+      this.config = this.deps.configFile.update(change);
       log.info("config", `saved ${what}`);
       return { ok: true };
     } catch (error: unknown) {
