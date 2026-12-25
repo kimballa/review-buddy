@@ -4,8 +4,9 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { ConfigFile } from "../config";
-import { applyOverrides, parseOverrides } from "../configOverrides";
+import { applyOverrides, loadOverrides, splitOverrideArguments } from "../configOverrides";
 import { addLogSecret, log } from "../log";
 import { intakeHandlers, startPrIntake } from "../mcp/prIntake";
 import { resolveAppPaths } from "../paths";
@@ -63,7 +64,9 @@ async function main(): Promise<void> {
     await applyLoginShellPath();
     const store = await Store.open(databaseFile);
     const configFile = new ConfigFile(paths.configFile);
-    const overrides = parseOverrides(process.argv.slice(2));
+    const args = splitOverrideArguments(process.argv.slice(2));
+    const { values } = parseArgs({ args: args.rest, options: { config: { type: "string" } } });
+    const overrides = loadOverrides(values.config, args.overrides);
     const saved = configFile.load();
     if (overrides.length) {
       if (configFile.loadError) throw new Error(configFile.loadError);

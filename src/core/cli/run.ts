@@ -1,17 +1,12 @@
 // The commands of the `review-buddy` CLI.
 
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { resolveQuasiKey } from "../../shared/quasiKey";
 import { ConfigFile } from "../config";
 import type { AppConfig } from "../config";
-import {
-  applyOverrides,
-  parseOverrides,
-  splitOverrideArguments,
-  tomlOverrideArguments,
-} from "../configOverrides";
+import { applyOverrides, loadOverrides, splitOverrideArguments } from "../configOverrides";
 import { commandThroughApp, isTurnUnderWay } from "../mcp/prIntake";
 import type { ServiceCommand } from "../mcp/serviceCommands";
 import type { AppPaths } from "../paths";
@@ -91,7 +86,7 @@ interface Invocation {
   json: boolean;
   pr?: string;
   /** TOML file of overrides, for `start`. */
-  configFile?: string;
+  overrideFile?: string;
   /** `-X:key=value` arguments, for `start`. */
   overrides: string[];
   width: number;
@@ -140,24 +135,12 @@ async function fullKey(input: string, env: CliEnvironment): Promise<string> {
   });
 }
 
-function checkOverrides(overrides: string[], paths: AppPaths): void {
+function checkOverrides(file: string | undefined, args: string[], paths: AppPaths): void {
   const config = new ConfigFile(paths.configFile).read();
   try {
-    applyOverrides(config, parseOverrides(overrides));
+    applyOverrides(config, loadOverrides(file, args));
   } catch (error) {
     throw new UsageError((error as Error).message, { cause: error });
-  }
-}
-
-/** The `-X` arguments that a `--config` file stands for. */
-function fileOverrides(file: string): string[] {
-  try {
-    const overrides = tomlOverrideArguments(readFileSync(file, "utf8"));
-    // Parsed here so that a refusal names the file.
-    parseOverrides(overrides);
-    return overrides;
-  } catch (error) {
-    throw new UsageError(`--config ${file}: ${(error as Error).message}`, { cause: error });
   }
 }
 
@@ -178,15 +161,15 @@ const COMMANDS: Record<string, Command> = {
     takesOverrides: true,
     run: async (call) => {
       const { paths, daemonCommand } = call.env;
-      // The file goes first, so that -X wins.
-      const fromFile = call.configFile === undefined ? [] : fileOverrides(call.configFile);
-      const overrides = [...fromFile, ...call.overrides];
+      const file = call.overrideFile === undefined ? undefined : resolve(call.overrideFile);
+      const overridden = file !== undefined || call.overrides.length > 0;
       // Checked here too, since the daemon could only report a mistake in its log.
-      if (overrides.length) checkOverrides(overrides, paths);
+      if (overridden) checkOverrides(file, call.overrides, paths);
       const alreadyRunning = "ReviewBuddy is already running, so overrides would do nothing. Stop it first.";
-      if (overrides.length && isServiceRunning(paths.databaseFile)) throw new Error(alreadyRunning);
-      const changed = await startDaemon(paths, [...daemonCommand, ...overrides]);
-      if (overrides.length && !changed) throw new Error(alreadyRunning);
+      if (overridden && isServiceRunning(paths.databaseFile)) throw new Error(alreadyRunning);
+      const fileArguments = file === undefined ? [] : ["--config", file];
+      const changed = await startDaemon(paths, [...daemonCommand, ...fileArguments, ...call.overrides]);
+      if (overridden && !changed) throw new Error(alreadyRunning);
       // The app, which may be what is already running, does not write this log.
       const log = changed ? { log: daemonLogFile(paths) } : {};
       return show(call, { status: "running", changed, ...log }, () =>
@@ -333,7 +316,7 @@ function parse(argv: string[], env: CliEnvironment): { command: Command; call: I
       all: values.all ?? false,
       json: values.json ?? false,
       pr: values.pr,
-      configFile: values.config?.[0],
+      overrideFile: values.config?.[0],
       overrides,
       width: Math.max(MIN_WIDTH, Math.min(env.columns || MAX_WIDTH, MAX_WIDTH)),
     },

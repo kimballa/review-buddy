@@ -57,7 +57,8 @@ saving it. Name keys as in the table above, such as `-X:codex.model=...` or
 
 `review-buddy start --config overrides.toml` applies every setting in a TOML file, laid out like
 `config.toml`, as if each were passed with `-X`. The file need only hold what you want to change, and
-an `-X` on the command line wins over it.
+an `-X` on the command line wins over it. The file is read when ReviewBuddy starts, and its values are
+TOML, so text needs quotes.
 
 ```toml
 agent_platform = "claude"

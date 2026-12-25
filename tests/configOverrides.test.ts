@@ -7,8 +7,8 @@ import type { AppConfig } from "../src/core/config";
 import {
   applyOverrides,
   parseOverrides,
+  parseOverrideToml,
   splitOverrideArguments,
-  tomlOverrideArguments,
 } from "../src/core/configOverrides";
 
 const apply = (args: string[], config: AppConfig = defaultConfig()): AppConfig =>
@@ -46,7 +46,7 @@ it("overrides text, numbers, booleans and lists, with the last value winning", (
 
 it("reads a TOML file as overrides of only the settings it has", () => {
   const original = parseConfig('theme = "dark"\n[claude]\npath = "/bin/claude"\n');
-  const args = tomlOverrideArguments(`
+  const overrides = parseOverrideToml(`
     default_repo = "o/r"
     show_done = false
     [claude]
@@ -58,7 +58,7 @@ it("reads a TOML file as overrides of only the settings it has", () => {
     working_directory = """/two
 lines"""
   `);
-  expect(apply(args, original)).toEqual({
+  expect(applyOverrides(original, overrides)).toEqual({
     ...original,
     defaultRepo: "o/r",
     showDone: false,
@@ -74,12 +74,13 @@ it.each([
   '[[review_agents]]\nname = "DB"',
   "theme = 2026-01-01",
   'show_done = "true"',
+  "[codex]\nmodel = 5",
 ])("rejects a file with %j", (text) => {
-  expect(() => apply(tomlOverrideArguments(text))).toThrow();
+  expect(() => applyOverrides(defaultConfig(), parseOverrideToml(text))).toThrow();
 });
 
 it("does not repeat the contents of a file that is not TOML", () => {
-  expect(() => tomlOverrideArguments('github_token = "secret')).toThrow(/^(?!.*secret).*not valid TOML/);
+  expect(() => parseOverrideToml('github_token = "secret')).toThrow(/^(?!.*secret).*not valid TOML/);
 });
 
 it("keeps everything it does not name and leaves the original alone", () => {
