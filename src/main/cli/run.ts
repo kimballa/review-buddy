@@ -5,7 +5,7 @@ import { parseArgs, promisify } from "node:util";
 import { resolveQuasiKey } from "../../shared/quasiKey";
 import { ConfigFile } from "../config";
 import type { AppConfig } from "../config";
-import { commandThroughApp } from "../mcp/prIntake";
+import { commandThroughApp, isTurnUnderWay } from "../mcp/prIntake";
 import type { ServiceCommand } from "../mcp/serviceCommands";
 import type { AppPaths } from "../paths";
 import { isServiceRunning, stopRunningService } from "../reviewServiceLock";
@@ -130,12 +130,6 @@ async function change(call: Invocation, command: ServiceCommand): Promise<string
   return show(call, result.data, () => result.message);
 }
 
-async function isWorking(databaseFile: string, pr: string): Promise<boolean> {
-  const result = await commandThroughApp(databaseFile, { type: "pr-activity", pr });
-  if (!result.ok) throw new Error(result.error);
-  return !!result.data.working;
-}
-
 function show<T>(call: Invocation, value: T, format: (value: T) => string): string {
   return call.json ? JSON.stringify(value, null, 2) : format(value);
 }
@@ -200,8 +194,7 @@ const COMMANDS: Record<string, Command> = {
     run: async (call) => {
       const key = await fullKey(call.argument, call.env);
       const { databaseFile } = call.env.paths;
-      // Asked before reading, so a turn that ends in between is not reported as an older reply.
-      const working = isServiceRunning(databaseFile) && (await isWorking(databaseFile, key));
+      const working = await isTurnUnderWay(databaseFile, key);
       return show(call, latestTurn(databaseFile, key, working), (turn) =>
         formatLatest(key, turn, call.width),
       );

@@ -294,6 +294,11 @@ it("adds a PR and starts one first look through MCP, including concurrent and re
     await mcp.connect(left);
     await client.connect(right);
     expect(await add(key)).toMatch(/Open ReviewBuddy/);
+    const lock = lockReviewService(file)!;
+    const latest = async () => {
+      const result = await client.callTool({ name: "latest_analysis", arguments: { pr: key } });
+      return JSON.parse((result.content as { text: string }[])[0].text).result;
+    };
     const stopIntake = await startPrIntake(file, intakeHandlers(service));
     try {
       expect(await add("https://github.com/o/r/stack/7")).toMatch(/Specify one PR/);
@@ -308,7 +313,19 @@ it("adds a PR and starts one first look through MCP, including concurrent and re
         { key, status: "already_tracking" },
       ]);
       expect(fetchPr).toHaveBeenCalledTimes(1);
+      expect(await latest()).toEqual({ status: "in progress" });
       service.turns.resume(key);
+      await service.turns.whenIdle(key);
+      expect(await latest()).toMatchObject({ status: "finished" });
+      const { runTurn } = agent;
+      let finish!: () => void;
+      agent.runTurn = ({ threadId }) =>
+        new Promise((resolve) => (finish = () => resolve({ threadId, text: "Second" })));
+      service.sendMessage(key, "Look again");
+      await vi.waitFor(() => expect(finish).toBeDefined());
+      expect(await latest()).toMatchObject({ status: "in progress", previous: { body: expect.any(String) } });
+      finish();
+      agent.runTurn = runTurn;
       await service.turns.whenIdle(key);
       expect(store.listPrs()).toMatchObject([{ key, title: "Add status column" }]);
       expect(agent.prompts.filter((prompt) => prompt.includes("[skill:first-look]"))).toHaveLength(1);
@@ -330,6 +347,7 @@ it("adds a PR and starts one first look through MCP, including concurrent and re
     } finally {
       releaseFetch();
       stopIntake();
+      lock.close();
     }
     service.close();
     store.close();

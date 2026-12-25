@@ -182,9 +182,10 @@ Set `kind = "fake"` to use canned replies.
 
 Open ReviewBuddy once, then run the command for your client and start a new session.
 Or ask ReviewBuddy to `/setup-mcp` for Codex or Claude Code. Try “Add my-gh-username/my-repo#123
-to ReviewBuddy.” The `add_pr` tool requires ReviewBuddy to be running (the app or `review-buddy start`) and starts the usual first look
-for a new PR. Calling it again returns the existing PR. Agents can read saved issues, analysis, and
-specialist reports for tracked PRs even when the app is closed.
+to ReviewBuddy.” The `add_pr` tool requires ReviewBuddy to be running (the app or
+`review-buddy start`) and starts the usual first look for a new PR. Calling it again returns the
+existing PR. Agents can read saved issues, analysis, and specialist reports for tracked PRs even when
+ReviewBuddy is not running. `latest_analysis` also says whether a review is in progress or failed.
 
 With `respond_to_issue`, your coding agent can dispute an issue or explain a pushed fix while the
 app is running. ReviewBuddy treats the message as untrusted content, answers in the PR's main

@@ -6,8 +6,8 @@ import { parsePrInput, prKey } from "../../shared/prInput";
 import { comparePriority } from "../../shared/priority";
 import { setTimeout as delay } from "node:timers/promises";
 import { readIssueResponses, readIssues } from "../readIssues";
-import { readAgentReplies } from "../readPrs";
-import { addPrThroughApp, MAX_RESPONSE_MESSAGE_CHARS, respondThroughApp } from "./prIntake";
+import { readLatestTurn } from "../readPrs";
+import { addPrThroughApp, isTurnUnderWay, MAX_RESPONSE_MESSAGE_CHARS, respondThroughApp } from "./prIntake";
 
 /** Shorter than the 60 seconds Codex allows a tool call. */
 const RESPONSE_WAIT_MS = 45_000;
@@ -96,7 +96,7 @@ export function createMcpServer(databaseFile: string): McpServer {
     "add_pr",
     {
       description:
-        "Track one GitHub pull request in the running ReviewBuddy app. A new PR starts the normal first look. If ReviewBuddy already tracks the PR, return its existing key.",
+        "Track one GitHub pull request in ReviewBuddy, which must be running. A new PR starts the normal first look. If ReviewBuddy already tracks the PR, return its existing key.",
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -108,8 +108,9 @@ export function createMcpServer(databaseFile: string): McpServer {
     async ({ pr }) => {
       const result = await addPrThroughApp(databaseFile, pr);
       if (!result.ok) throw new Error(result.error);
-      const status = result.alreadyTracked ? "already_tracking" : "added";
-      return { content: [{ type: "text", text: JSON.stringify({ key: result.key, status }) }] };
+      const { changed, pr: key } = result.data;
+      const status = changed ? "added" : "already_tracking";
+      return { content: [{ type: "text", text: JSON.stringify({ key, status }) }] };
     },
   );
 
@@ -152,11 +153,16 @@ export function createMcpServer(databaseFile: string): McpServer {
   server.registerTool(
     "latest_analysis",
     {
-      description: "Most recent final reply in the main ReviewBuddy conversation, or null.",
+      description:
+        "How the latest turn of the main ReviewBuddy conversation went. status is finished, with the reply in result; in progress, with any earlier reply in previous; or error, with the message in error when known.",
       annotations,
       inputSchema: { pr },
     },
-    ({ pr }) => read(pr, (db, key) => readAgentReplies(db, key, 1)[0] ?? null),
+    async ({ pr }) => {
+      const parsed = parsePrInput(pr, "");
+      const working = parsed.ok && (await isTurnUnderWay(databaseFile, prKey(parsed.ref)));
+      return read(pr, (db, key) => readLatestTurn(db, key, working));
+    },
   );
 
   server.registerTool(

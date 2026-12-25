@@ -1,4 +1,4 @@
-// Changes the CLI asks the running app or daemon to make, which owns all writes.
+// What the CLI and MCP server ask the running app or daemon to do, since it owns all writes.
 
 import { z } from "zod";
 import { SECTION_TITLES } from "../../shared/types";
