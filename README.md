@@ -144,59 +144,48 @@ Config keys are documented in [docs/config.md](docs/config.md).
 
 ## Choosing an agent
 
-ReviewBuddy reviews with either Codex or Claude, using the CLI you already have installed and signed in.
-Choose one under **Edit config → Agent → Platform**, or with `agent_platform`, and restart. To try the
-other for one background run, use `review-buddy start -X:agent_platform=claude`.
+ReviewBuddy reviews with either Codex or Claude, using the CLI you already have installed and signed in,
+along with its settings, skills, and plugins. Choose one under **Edit config → Agent → Platform**, or with
+`agent_platform`, and restart. After a switch, each conversation continues on the new agent with its saved
+messages.
 
-After a switch, each conversation continues on the new agent with its saved messages. Codex and Claude have
-[different sandboxes](docs/config.md#sandbox-modes).
+To try the other agent for one background run, use `review-buddy start -X:agent_platform=claude`.
 
-### Claude
+**Codex** (the default)
 
-1. Install [Claude Code](https://code.claude.com/docs/en/setup) 2.1.327 or later; check it with
-   `claude --version`.
+1. Install the Codex CLI: `npm install -g @openai/codex` or `brew install codex`.
+2. Run `codex login`.
+
+**Claude**
+
+1. Install [Claude Code](https://code.claude.com/docs/en/setup) 2.1.327 or later.
 2. Run `claude` once and sign in.
-3. Set `agent_platform = "claude"`.
-4. On Linux, install `bubblewrap` and `socat`, which Claude's sandbox needs.
+3. On Linux, install `bubblewrap` and `socat`, which Claude's sandbox needs.
 
-Reviews use your Claude settings, permission rules, skills, plugins, and MCP servers.
+If ReviewBuddy cannot find the CLI, the conversation says so. Set `[codex] path` or `[claude] path` and
+restart.
 
-### Codex
-
-The Codex agent uses App Server from your installed Codex CLI. ReviewBuddy looks up
-`[codex] path` first, then `codex` on your login shell's `PATH`. It uses your normal Codex home
-(`~/.codex`), so it shares your login, config, skills, and plugins. Its threads are saved in
-`~/.codex/sessions`. To enable it:
-
-1. Install the Codex CLI (`npm install -g @openai/codex` or `brew install codex`) and keep it up
-   to date; check it with `codex --version`.
-2. Run `codex login` once (check with `codex login status`).
-3. Keep `agent_platform = "codex"` (the default).
-4. Optionally set `working_directory` under `[repos."owner/repo"]` to a dedicated checkout of that repo.
-
-If ReviewBuddy cannot find `codex`, each agent turn fails with a note in the conversation saying
-so; install it or set `[codex] path` (find it with `which codex`) and restart ReviewBuddy.
+To let the agent read the rest of the code, set `working_directory` under `[repos."owner/repo"]` to a
+checkout used only by ReviewBuddy, not your everyday working tree.
 
 ### Security
 
 **Prompt-injection risk:** the agent reads PR descriptions, comments, and patches written by other
-people, and text in them can try to instruct it. By default the agent can read the
-configured checkout and ReviewBuddy runtime, and its commands have no network access. ReviewBuddy puts the PR patch
-in the prompt. Reads and searches there run without prompting. On Codex, ReviewBuddy automatically approves
-read requests for enabled personal and plugin skills and files in their canonical skill directories.
-Other read requests go to you in the requesting chat, unless your
-own Claude settings already allow them. Auto applies immediately to
-new ReviewBuddy actions, such as filing issues and launching reviewers within the configured soft
-limit. Explicit `danger-full-access` disables the sandbox.
+people, and text in them can try to instruct it. By default it can read the configured checkout and
+ReviewBuddy's own runtime, cannot change either, and runs commands without network access. It asks you
+in the chat before reading other files. Auto mode does not approve those requests.
 
-To let the agent query GitHub itself, opt in with `sandbox_mode = "workspace-write"` and
-`network_access = true`. Also set `github_token` to a **read-only fine-grained token**, so the
-agent's `gh` calls use that token instead of your own login. Point `working_directory` at a
-dedicated checkout used only by ReviewBuddy, not your everyday working tree.
+Each platform enforces this [in its own way](docs/config.md#sandbox-modes):
 
-For Codex, ReviewBuddy starts App Server on the first turn. Development installs can use the npm Codex CLI
-when Codex is absent from PATH. Failed turns show a warning in the PR conversation.
-Set `agent_platform = "fake"` to use canned replies.
+- **Codex** runs everything in its sandbox. Reading your enabled skills needs no approval.
+- **Claude** runs shell commands in its sandbox, and its file tools follow your Claude permission rules.
+  Anything those rules already allow is not asked about.
+
+`danger-full-access` turns the sandbox off on both.
+
+To let the agent query GitHub itself, set `sandbox_mode = "workspace-write"` and `network_access = true`.
+Also set `github_token` to a **read-only fine-grained token**, so its `gh` calls do not use your own
+login.
 
 ## MCP setup
 
