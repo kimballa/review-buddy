@@ -1145,6 +1145,21 @@ body.resizing {
   color: var(--text-dim);
 }
 
+.reset-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.reset-divider::before,
+.reset-divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--border);
+}
+
 .msg.activity .prompt {
   color: var(--accent-2);
 }

@@ -33,6 +33,7 @@ export const IPC = {
   saveSettings: "rb:saveSettings",
   addPr: "rb:addPr",
   stopTracking: "rb:stopTracking",
+  resetConversation: "rb:resetConversation",
   movePr: "rb:movePr",
   getIssues: "rb:getIssues",
   saveIssue: "rb:saveIssue",
@@ -88,6 +89,8 @@ export interface ReviewBuddyApi {
   /** Adds a PR from a bare number (default repo) or a GitHub PR URL. */
   addPr(input: string): Promise<AddPrResult>;
   stopTracking(key: string): Promise<void>;
+  /** Asks the user to confirm, then starts the PR's review over. */
+  resetConversation(key: string): Promise<void>;
   /** Moves a PR to `toIndex` within `toSection`, shifting other items. */
   movePr(key: string, toSection: SectionId, toIndex: number): Promise<void>;
   /** Returns a PR's conversation in chronological order. */

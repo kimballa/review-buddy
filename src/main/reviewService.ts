@@ -24,6 +24,7 @@ import type { PrInputResult } from "../shared/prInput";
 import { isPolledSection, sectionForState } from "../shared/sections";
 import {
   COMMENT_OUTCOME_UNKNOWN,
+  CONVERSATION_RESET,
   reviewerConversationId,
   SECTION_TITLES,
   ISSUE_RESOLUTION_TITLES,
@@ -884,6 +885,27 @@ export class ReviewService {
     this.deleteOldConversations();
   }
 
+  /**
+   * Starts a PR's review over with a new first look, leaving its earlier messages out of what the
+   * agent sees. Issues, tags and the section stay.
+   *
+   * @param key PR key.
+   * @returns Whether the review was reset; it cannot be while the agent is working.
+   */
+  resetConversation(key: string): SaveResult {
+    const { store, onChange } = this.deps;
+    if (!store.getPr(key)) return { ok: false, error: "That PR is no longer tracked." };
+    if (this.queue.activity(key).running || this.waves.has(key) || this.runningReviewers.has(key))
+      return { ok: false, error: "Stop the running turn before resetting this conversation." };
+    this.releasePr(key);
+    this.queue.forget(key);
+    store.resetConversation(key, CONVERSATION_RESET);
+    log.info("app", `you reset ${key}`);
+    onChange(key);
+    this.queue.requestFirstLook(key);
+    return { ok: true };
+  }
+
   /** Cancels a PR's queued and running work and drops what is held for it outside the database. */
   private releasePr(key: string): void {
     this.polls.delete(key);
@@ -1161,22 +1183,22 @@ export class ReviewService {
 
   private async syncThreads(key: string, done: boolean, attempt: number): Promise<void> {
     const { agent, store, onChange } = this.deps;
-    let failed = false;
-    const threadIds = store
+    let failed: "archive" | "unarchive" | undefined;
+    const threads = store
       .threadsNeedingArchiveChange(key, done)
-      .flatMap(({ id, platform }) => (platform === agent.platform ? [id] : []));
+      .filter(({ platform }) => platform === agent.platform);
     // Codex can cascade a parent archive. Handle the descendants we know about first.
-    if (done) threadIds.reverse();
-    for (const threadId of threadIds) {
+    const ordered = [
+      ...threads.filter(({ archived }) => archived).reverse(),
+      ...threads.filter(({ archived }) => !archived),
+    ];
+    for (const { id, archived } of ordered) {
       if (this.closed || store.isDone(key) !== done || this.queue.activity(key).running) return;
       try {
-        await this.archiveThread(key, threadId, done);
+        await this.archiveThread(key, id, archived);
       } catch (error: unknown) {
-        failed = true;
-        log.warn(
-          "agent",
-          `${key} could not ${done ? "archive" : "unarchive"} a ${agent.name} thread: ${errorText(error)}`,
-        );
+        failed = archived ? "archive" : "unarchive";
+        log.warn("agent", `${key} could not ${failed} a ${agent.name} thread: ${errorText(error)}`);
       }
     }
     if (this.closed || store.isDone(key) !== done || this.queue.activity(key).running) return;
@@ -1193,11 +1215,7 @@ export class ReviewService {
       this.archiveRetries.set(key, timer);
       return;
     }
-    store.addMessage(
-      key,
-      "system",
-      `Could not ${done ? "archive" : "unarchive"} every linked thread in ${agent.name}.`,
-    );
+    store.addMessage(key, "system", `Could not ${failed} every linked thread in ${agent.name}.`);
     onChange(key);
   }
 
@@ -2185,7 +2203,7 @@ export class ReviewService {
         });
         onChatDelivery?.("accepted");
         store.transaction(() => {
-          if (reply.threadId) store.setAgentThread(key, this.agentThread(reply.threadId));
+          if (reply.threadId) this.saveThread(key, reply.threadId);
           if (reply.text.trim()) store.addMessage(key, "agent", reply.text);
         });
         this.deps.onChange(key);
@@ -2421,8 +2439,7 @@ export class ReviewService {
         `${key} ${this.deps.agent.name} replied in ${elapsed(started)} (${reply.text.length} chars)`,
       );
       if (response) {
-        if (reply.threadId && reply.threadId !== threadId)
-          store.setAgentThread(key, this.agentThread(reply.threadId));
+        if (reply.threadId && reply.threadId !== threadId) this.saveThread(key, reply.threadId);
         this.answerIssueResponse(key, response, disputed!, reply.text);
         if (lostPatch) this.patchFiles.forgetMissing(key);
         this.deps.onChange(key);
@@ -2432,8 +2449,7 @@ export class ReviewService {
       const recommendation = directives.classification?.recommendation;
       const previous = job.kind === "followUp" && recommendation ? latestRecommendation(history) : undefined;
       store.transaction(() => {
-        if (reply.threadId && reply.threadId !== threadId)
-          store.setAgentThread(key, this.agentThread(reply.threadId));
+        if (reply.threadId && reply.threadId !== threadId) this.saveThread(key, reply.threadId);
         const message =
           reply.text.trim() || job.kind !== "chat"
             ? store.addMessage(key, "agent", reply.text, { reviewerRequestId: wave.requestId })
@@ -2674,7 +2690,7 @@ export class ReviewService {
           "Interrupted reviews: " + interrupted.join(", ") + ". Ask again to rerun them.",
         );
       if (reply) {
-        if (reply.threadId) store.setAgentThread(key, this.agentThread(reply.threadId));
+        if (reply.threadId) this.saveThread(key, reply.threadId);
         store.addMessage(key, "agent", reply.text, { reviewerRequestId: pending.id });
         this.applyDirectives(key, parseDirectives(reply.text));
       }
@@ -2973,8 +2989,9 @@ export class ReviewService {
       saveFollowUpIssue,
     );
     if (!conversation.threadId && !reviewer && pr?.lastReviewedSha) {
+      const start = this.deps.store.historyAfter(key);
       const reports = this.messages(key).flatMap((m) =>
-        m.reviewer && m.role === "agent" ? [{ reviewer: m.reviewer, feedback: m.body }] : [],
+        m.id > start && m.reviewer && m.role === "agent" ? [{ reviewer: m.reviewer, feedback: m.body }] : [],
       );
       if (reports.length)
         prompt +=
@@ -3200,6 +3217,13 @@ export class ReviewService {
       : "";
   }
 
+  /** Continues the conversation in a thread the running agent just used. */
+  private saveThread(key: string, id: string): void {
+    const { agent, store } = this.deps;
+    if (store.setAgentThread(key, this.agentThread(id)))
+      store.addMessage(key, "activity", `Continued on ${agent.name} with the saved conversation.`);
+  }
+
   private agentThread(id: string): AgentThread {
     return { platform: this.deps.agent.platform, id };
   }
@@ -3252,7 +3276,7 @@ export class ReviewService {
       const parsed: unknown = JSON.parse(selection.text)?.reviewers;
       if (!Array.isArray(parsed)) throw new Error("Invalid reviewer selection.");
       names = parsed;
-      if (selection.threadId) store.setAgentThread(key, this.agentThread(selection.threadId));
+      if (selection.threadId) this.saveThread(key, selection.threadId);
     } catch (error: unknown) {
       if (this.waves.get(key)?.parent.signal.aborted || !store.getPr(key)) return;
       log.warn("agent", `${key} reviewer selection failed`);
@@ -3448,7 +3472,7 @@ export class ReviewService {
     }
     store.transaction(() => {
       if (reply) {
-        if (reply.threadId) store.setAgentThread(key, this.agentThread(reply.threadId));
+        if (reply.threadId) this.saveThread(key, reply.threadId);
         store.addMessage(key, "agent", reply.text, metadata);
         this.applyDirectives(key, parseDirectives(reply.text));
       }

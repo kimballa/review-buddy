@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { supersededThreads } from "./supersededThreads";
 import { Umzug } from "umzug";
 import { agentThreads } from "./agentThreads";
 import { chatDone } from "./chatDone";
@@ -65,6 +66,7 @@ export const migrations = [
   chatRetention,
   integerKeys,
   agentThreads,
+  supersededThreads,
 ];
 
 function appliedMigrationNames(db: DatabaseSync): string[] {

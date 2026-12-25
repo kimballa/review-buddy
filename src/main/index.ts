@@ -243,6 +243,22 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.stopTracking, (_event, key: unknown) => {
     if (typeof key === "string") service.stopTracking(key);
   });
+  ipcMain.handle(IPC.resetConversation, async (event, key: unknown) => {
+    const window = requestWindow(event);
+    if (!window || typeof key !== "string") return;
+    const { response } = await dialog.showMessageBox(window, {
+      type: "question",
+      message: `Reset the conversation for ${key}?`,
+      detail:
+        "ReviewBuddy reviews the PR again from the start. Earlier messages stay here, but the agent no longer sees them. Issues and tags are kept. Queued messages are dropped.",
+      buttons: ["Cancel", "Reset conversation"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1) return;
+    const result = service.resetConversation(key);
+    if (!result.ok) await dialog.showMessageBox(window, { type: "error", message: result.error });
+  });
   ipcMain.handle(IPC.movePr, (_event, key: unknown, section: unknown, index: unknown) => {
     const target = toSectionId(section);
     if (typeof key === "string" && target && typeof index === "number") service.movePr(key, target, index);
