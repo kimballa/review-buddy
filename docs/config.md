@@ -7,7 +7,7 @@ restart ReviewBuddy. The app saves each field as you leave it, and saving regene
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `agent_platform` | `"codex"` | Program that reviews PRs: `codex`, `claude`, or `fake` (canned replies). Any other value keeps the agent off |
+| `agent_platform` | `"codex"` | Program that reviews PRs: `codex`, `claude`, or `fake` (canned replies). Any other value keeps the agent off. A new config file gets `claude` when only Claude is installed |
 | `github_adapter` | `"gh"` | How GitHub is reached: `gh`, or `claude-cloud` in a Claude Code cloud session, whose proxy refuses GraphQL |
 | `default_repo` | `""` | `owner/name` used for bare PR numbers |
 | `theme` | `"system"` | `system`, `light`, or `dark` (also set from the top bar) |

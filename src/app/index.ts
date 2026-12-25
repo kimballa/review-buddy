@@ -56,7 +56,8 @@ const WINDOW_SAVE_DELAY_MS: number = 500;
 /** Dev-only window and Dock icon; packaged builds use the icon in the app bundle. */
 const DEV_ICON: string = join(app.getAppPath(), "assets", "icon.png");
 
-// Started now so the shell runs while the window loads; awaited before anything spawns gh or codex.
+// Started now so the shell runs while the window loads; awaited before anything looks for or spawns gh,
+// codex, or claude.
 const loginPathReady: Promise<void> = applyLoginShellPath().catch((error: unknown) => {
   log.error("app", "could not load the login shell PATH", error);
 });
@@ -157,6 +158,8 @@ async function createService(paths: AppPaths): Promise<ReviewService | undefined
   log.info("app", `ReviewBuddy ${app.getVersion()} starting (${mode})`);
   log.info("app", `config ${paths.configFile}; state ${paths.databaseFile}`);
   const configFile: ConfigFile = new ConfigFile(paths.configFile);
+  // A new config file names the agent whose CLI is installed. Later starts need not wait.
+  if (!DEMO && !existsSync(paths.configFile)) await loginPathReady;
   let config: AppConfig = configFile.load();
   addLogSecret(config.agent.githubToken);
   if (DEMO) {

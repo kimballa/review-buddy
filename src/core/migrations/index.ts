@@ -21,6 +21,7 @@ import { memoryTool } from "./memoryTool";
 import { messageReview } from "./messageReview";
 import { patchFiles } from "./patchFiles";
 import { permissionTimeouts } from "./permissionTimeouts";
+import { platformTip } from "./platformTip";
 import { reviewUpdate } from "./reviewUpdate";
 import { reviewerDetails } from "./reviewerDetails";
 import { reviewerRequestProgress } from "./reviewerRequestProgress";
@@ -67,6 +68,7 @@ export const migrations = [
   integerKeys,
   agentThreads,
   supersededThreads,
+  platformTip,
 ];
 
 function appliedMigrationNames(db: DatabaseSync): string[] {

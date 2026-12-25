@@ -242,6 +242,29 @@ describe("ConfigFile.update", () => {
     });
   });
 
+  it.each([
+    { installed: ["claude"], platform: "claude" },
+    { installed: ["codex"], platform: "codex" },
+    { installed: ["codex", "claude"], platform: "codex" },
+    { installed: [], platform: "codex" },
+  ])("starts a new config with $platform when $installed is installed", ({ installed, platform }) => {
+    withFile((path) => {
+      const bin = join(dirname(path), "bin");
+      mkdirSync(bin);
+      for (const name of installed) writeFileSync(join(bin, name), "", { mode: 0o755 });
+      vi.stubEnv("PATH", bin);
+      try {
+        expect(new ConfigFile(path).load().agentPlatform).toBe(platform);
+        expect(new ConfigFile(path).read().agentPlatform).toBe(platform);
+        // Only a new file depends on what is installed.
+        new ConfigFile(path).save(defaultConfig());
+        expect(new ConfigFile(path).load().agentPlatform).toBe("codex");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+  });
+
   it("refuses to overwrite an invalid file and reports why", () => {
     withFile((path: string) => {
       writeFileSync(path, 'default_repo = "o/r"\npersonal_code_paths = [\n');

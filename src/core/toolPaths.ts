@@ -3,7 +3,7 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 
 /** Outcome of checking a configured tool path. */
 export type ToolPathCheck =
@@ -108,6 +108,23 @@ export function resolveCodexPath(
   return bundled
     ? { ok: true, path: bundled, source: "bundled" }
     : { ok: true, path: undefined, source: "sdk" };
+}
+
+/**
+ * Whether the user has a Codex CLI: `[codex] path`, or `codex` on PATH. The one installed with the SDK
+ * does not count, since every source checkout has it. Package scripts such as `pnpm start` put it on
+ * PATH, in `node_modules/.bin`.
+ *
+ * @param configured `[codex] path`; empty means "find it".
+ * @param pathEnv PATH value to search.
+ */
+export function isCodexInstalled(configured: string, pathEnv: string = process.env.PATH ?? ""): boolean {
+  const userPath = pathEnv
+    .split(delimiter)
+    .filter((dir) => !resolve(dir).endsWith(join("node_modules", ".bin")))
+    .join(delimiter);
+  const codex = resolveCodexPath(configured, userPath);
+  return codex.ok && (codex.source === "config" || codex.source === "path");
 }
 
 function bundledCodexPath(): string | undefined {
