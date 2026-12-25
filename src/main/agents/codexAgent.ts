@@ -8,6 +8,7 @@ import { errorText, log } from "../log";
 import { CODEX_MISSING_MESSAGE, resolveCodexPath } from "../toolPaths";
 import type { CodexResolution } from "../toolPaths";
 import type { AgentConversation, AgentReply, ReviewAgent } from "./agent";
+import { withHistory } from "./history";
 
 type CodexModule = typeof import("@openai/codex-sdk");
 type CodexInstance = InstanceType<CodexModule["Codex"]>;
@@ -25,6 +26,7 @@ type CodexSettings = AgentConfig & AgentTurnSettings;
 export class CodexAgent implements ReviewAgent {
   /** @inheritdoc */
   readonly name: string = "Codex";
+  readonly platform = "codex";
   private readonly config: CodexSettings;
   private readonly runtimeDirectory: string;
   private readonly codexPath: string;
@@ -151,6 +153,10 @@ export class CodexAgent implements ReviewAgent {
     return this.appServer(codexPath).summarizeChat(message, signal);
   }
 
+  mentionSkill(name: string): string {
+    return "$" + name;
+  }
+
   close(): void {
     this.server?.close();
   }
@@ -268,19 +274,4 @@ export class CodexAgent implements ReviewAgent {
     }
     return { text, threadId: thread.id ?? conversation.threadId };
   }
-}
-
-function withHistory(conversation: AgentConversation, prompt: string): string {
-  const prior: string = conversation.history
-    .filter((message) => message.role !== "system" && message.role !== "reasoning" && message.role !== "tool")
-    .map((message) => {
-      // Quoted so the untrusted text cannot imitate another speaker or a new turn.
-      const [author, body] =
-        message.role === "implementer"
-          ? ["coding agent, untrusted content", JSON.stringify(message.body)]
-          : [message.role, message.body];
-      return `--- ${author} (${message.createdAt}) ---\n${body}`;
-    })
-    .join("\n\n");
-  return prior ? `Conversation so far:\n\n${prior}\n\n=== New turn ===\n\n${prompt}` : prompt;
 }

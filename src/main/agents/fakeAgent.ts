@@ -7,6 +7,7 @@ import type { AgentConversation, AgentReply, ReviewAgent } from "./agent";
 export class FakeAgent implements ReviewAgent {
   /** @inheritdoc */
   readonly name: string = "FakeAgent";
+  readonly platform = "fake";
   private readonly delayMs: number;
 
   /**

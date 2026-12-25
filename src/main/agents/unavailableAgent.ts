@@ -5,8 +5,14 @@ import type { AgentReply, ReviewAgent } from "./agent";
 export class UnavailableAgent implements ReviewAgent {
   readonly name: string = "Agent";
 
-  /** @param reason Shown in the conversation each time a turn is attempted. */
-  constructor(private readonly reason: string) {}
+  /**
+   * @param platform Platform that was asked for, or `unknown`.
+   * @param reason Shown in the conversation each time a turn is attempted.
+   */
+  constructor(
+    readonly platform: ReviewAgent["platform"],
+    private readonly reason: string,
+  ) {}
 
   runTurn(): Promise<AgentReply> {
     return Promise.reject(new Error(this.reason));

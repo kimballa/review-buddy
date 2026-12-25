@@ -298,8 +298,8 @@ export const COMMENT_OUTCOME_UNKNOWN =
 
 /** Result of deleting long-finished PRs on request. */
 export type DeleteOldResult =
-  /** `codexThreadsLeft` is set when Codex could not delete every thread; a later run retries. */
-  { ok: true; prs: number; chats: number; codexThreadsLeft?: true } | { ok: false; error: string };
+  /** `threadsLeft` is set when the agent could not delete every thread; a later run retries. */
+  { ok: true; prs: number; chats: number; threadsLeft?: true } | { ok: false; error: string };
 
 /** Result of an add-PR request. */
 export type AddPrResult =

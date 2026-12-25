@@ -54,11 +54,12 @@ Anything else gets columns or tables. The current JSON columns:
 
 ## Layout
 
-- `conversations` owns a PR or a chat, and the agent's current thread (`agent_codex_thread_id`).
-- `messages`, `reviewers`, `codex_threads`, `proposals` and tips refer to `conversations`.
+- `conversations` owns a PR or a chat, and the agent's current thread (`agent_thread_id`).
+- `messages`, `reviewers`, `agent_threads`, `proposals` and tips refer to `conversations`.
 - `issues`, `pr_tags`, `patch_files` and `pending_chat_reviews` refer to `prs`; `issue_responses`
   refers to `issues`.
-- `codex_threads.in_codex` marks threads Codex keeps, which are archived and deleted with their
+- `agent_threads.platform` is the agent that owns a thread; another agent cannot resume it.
+  `on_platform` marks threads that agent keeps, which are archived and deleted with their
   conversation. Ephemeral and missing threads stay as rows with `0`.
 - The views `conversation_keys` (id to string key) and `message_entries` (messages with reviewer
   names and thread id) are for reading. Write to the tables.
@@ -91,8 +92,8 @@ responses, proposals).
   - Restore its row in `main.sqlite_sequence` so ids are not reused. Say `main.`: a temporary table
     with `AUTOINCREMENT` creates a second `sqlite_sequence` that shadows it.
 - Keep existing data. Null or drop dangling references deliberately, and log what is dropped.
-- Codex fixes a thread's tools when it starts. After changing them, clear
-  `conversations.agent_codex_thread_id` so the next turn starts a new thread.
+- An agent can fix a thread's tools when it starts, as Codex does. After changing them, clear
+  `conversations.agent_thread_id` so the next turn starts a new thread.
 - Migrations run on the developer's real database under `pnpm dev`. Until one is final, use
   `pnpm demo` or a temporary `XDG_DATA_HOME`: an applied migration never runs again.
 

@@ -50,6 +50,7 @@ import type {
   PrRef,
   Recommendation,
   Reviewer,
+  ReviewerModel,
   SaveResult,
   SectionId,
   ThemePreference,
@@ -72,7 +73,7 @@ import {
   validateReviewers,
   reviewersFor,
 } from "./config";
-import type { AppConfig, ConfigFile } from "./config";
+import type { AgentTurnSettings, AppConfig, ConfigFile } from "./config";
 import { applyOverrides } from "./configOverrides";
 import type { ConfigOverride } from "./configOverrides";
 import { diffAnchor, GhCommentError, isDiffTooLarge, MAX_PR_DIFF_FILES } from "./github";
@@ -91,7 +92,7 @@ import {
 } from "./skills";
 import type { PrDetails, PromptContext } from "./skills";
 import { PatchFiles, patchPreview } from "./patchFiles";
-import type { PendingChatReview, Store } from "./store";
+import type { AgentThread, PendingChatReview, Store } from "./store";
 import {
   listReviewersTool,
   reviewerList,
@@ -147,6 +148,13 @@ const MAX_ISSUE_RESPONSES = 2;
 /** GitHub's limit on the length of a comment. */
 const MAX_COMMENT_CHARS: number = 65536;
 
+const NO_MODEL: ReviewerModel = { model: "", reasoning: "" };
+
+/** Whether a platform has model settings of its own. */
+function isModelPlatform(platform: ReviewAgent["platform"]): platform is "codex" | "claude" {
+  return platform === "codex" || platform === "claude";
+}
+
 function short(sha: string): string {
   return sha.slice(0, 7);
 }
@@ -172,7 +180,7 @@ function latestRecommendation(history: ConversationMessage[]): Recommendation | 
 type SaveFollowUpIssue = (save: () => Issue, previous?: Issue) => Issue;
 type ReviewRevision = PrDetails & Pick<PrSnapshot, "headSha" | "baseSha" | "changedFiles">;
 
-const CODEX_ARCHIVE_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000, 60_000];
+const ARCHIVE_RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000, 60_000];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function settingsSaveError(error: unknown, autoDisabled: boolean): SaveResult {
@@ -198,10 +206,10 @@ export class ReviewService {
   private savingSettings = false;
   private readonly queue: TurnQueue;
   private readonly patchFiles: PatchFiles;
-  private readonly codexArchiveSyncs = new Map<string, Promise<void>>();
-  private readonly codexArchiveRetries = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly archiveSyncs = new Map<string, Promise<void>>();
+  private readonly archiveRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private closed = false;
-  private codexDeletion: Promise<void> = Promise.resolve();
+  private threadDeletion: Promise<void> = Promise.resolve();
   private readonly chatTitles = new AbortController();
   private readonly waves = new Map<string, ReviewWave>();
   private nextTurnId = 0;
@@ -448,7 +456,9 @@ export class ReviewService {
       role: "system",
       body,
       createdAt: new Date().toISOString(),
-      reviewer: nativeThreadId ? `Codex · Subagent · ${nativeThreadId.slice(-6)}` : reviewer,
+      reviewer: nativeThreadId
+        ? `${this.deps.agent.name} · Subagent · ${nativeThreadId.slice(-6)}`
+        : reviewer,
       nativeThreadId,
     };
     const save = (): void => {
@@ -913,8 +923,8 @@ export class ReviewService {
           else prs += 1;
           this.releasePr(key);
           this.queue.forget(key);
-          clearTimeout(this.codexArchiveRetries.get(key));
-          this.codexArchiveRetries.delete(key);
+          clearTimeout(this.archiveRetries.get(key));
+          this.archiveRetries.delete(key);
           store.deleteConversation(key);
         }
       }
@@ -923,7 +933,7 @@ export class ReviewService {
         onChange();
       }
       // Also retries threads that an earlier run could not delete.
-      void this.deleteCodexThreads();
+      void this.deleteAgentThreads();
       return { ok: true, prs, chats };
     } catch (error: unknown) {
       log.error("app", "could not delete old conversations", error);
@@ -931,39 +941,41 @@ export class ReviewService {
     }
   }
 
-  /** Cleans up now and waits for Codex, so the caller can report what did not work. */
+  /** Cleans up now and waits for the agent, so the caller can report what did not work. */
   async checkForOldConversations(): Promise<DeleteOldResult> {
     const result = this.deleteOldConversations();
     if (!result.ok) return result;
-    await this.deleteCodexThreads();
-    const left = this.deps.agent.deleteThread && this.deps.store.codexThreadsToDelete().length;
-    return left ? { ...result, codexThreadsLeft: true } : result;
+    await this.deleteAgentThreads();
+    const left = this.deps.agent.deleteThread && this.deps.store.threadsToDelete().length;
+    return left ? { ...result, threadsLeft: true } : result;
   }
 
   /** Runs one cleanup after another, so threads queued during a run are not missed. */
-  private deleteCodexThreads(): Promise<void> {
-    this.codexDeletion = this.codexDeletion.then(() => this.drainCodexDeletions());
-    return this.codexDeletion;
+  private deleteAgentThreads(): Promise<void> {
+    this.threadDeletion = this.threadDeletion.then(() => this.drainThreadDeletions());
+    return this.threadDeletion;
   }
 
-  private async drainCodexDeletions(): Promise<void> {
+  private async drainThreadDeletions(): Promise<void> {
     const { agent, store } = this.deps;
     if (!agent.deleteThread) return;
     const tried = new Set<string>();
     try {
-      // Read again each time: more can be queued while Codex is working.
+      // Read again each time: more can be queued while the agent is working.
+      const next = (): string | undefined =>
+        store.threadsToDelete().find(({ id, platform }) => platform === agent.platform && !tried.has(id))?.id;
       let threadId: string | undefined;
-      while (!this.closed && (threadId = store.codexThreadsToDelete().find((id) => !tried.has(id)))) {
+      while (!this.closed && (threadId = next())) {
         tried.add(threadId);
         try {
           await agent.deleteThread(threadId);
-          if (!this.closed) store.finishCodexDelete(threadId);
+          if (!this.closed) store.finishThreadDelete(threadId);
         } catch (error: unknown) {
-          log.warn("agent", `could not delete a Codex thread: ${errorText(error)}`);
+          log.warn("agent", `could not delete a ${agent.name} thread: ${errorText(error)}`);
         }
       }
     } catch (error: unknown) {
-      log.error("agent", "could not clean up Codex threads", error);
+      log.error("agent", "could not clean up agent threads", error);
     }
   }
 
@@ -974,7 +986,7 @@ export class ReviewService {
       this.waves.has(key) ||
       this.runningReviewers.has(key) ||
       this.polls.has(key) ||
-      this.codexArchiveSyncs.has(key) ||
+      this.archiveSyncs.has(key) ||
       [...this.pendingTimeoutNotices.values()].some(({ message }) => message.prKey === key)
     );
   }
@@ -1000,9 +1012,9 @@ export class ReviewService {
     if (!isPolledSection(toSection)) this.previousCiRetries.delete(pr.key);
     store.transaction(() => {
       store.movePr(pr.key, toSection, toIndex);
-      if (sync) store.queueCodexArchive(pr.key);
+      if (sync) store.queueThreadArchive(pr.key);
     });
-    if (sync) void this.syncCodexArchive(pr.key);
+    if (sync) void this.syncThreadArchive(pr.key);
     if (toSection === "done" && pr.section !== "done") this.deleteOldConversations();
   }
 
@@ -1114,84 +1126,86 @@ export class ReviewService {
     const { store, agent, onChange } = this.deps;
     const changed = store.transaction(() => {
       if (!store.setChatDone(key, done)) return false;
-      if (agent.setThreadArchived) store.queueCodexArchive(key);
+      if (agent.setThreadArchived) store.queueThreadArchive(key);
       return true;
     });
     if (!changed) return;
     onChange();
-    void this.syncCodexArchive(key);
+    void this.syncThreadArchive(key);
     if (done) this.deleteOldConversations();
   }
 
-  private async syncCodexArchive(key: string, attempt = 0): Promise<void> {
+  private async syncThreadArchive(key: string, attempt = 0): Promise<void> {
     if (this.closed || !this.deps.agent.setThreadArchived) return;
     // The queue can still be saving the IDs of new specialist threads.
     await this.queue.whenIdle(key);
-    await this.codexArchiveSyncs.get(key);
-    if (this.closed || this.queue.activity(key).running || this.codexArchiveSyncs.has(key)) return;
-    clearTimeout(this.codexArchiveRetries.get(key));
-    this.codexArchiveRetries.delete(key);
+    await this.archiveSyncs.get(key);
+    if (this.closed || this.queue.activity(key).running || this.archiveSyncs.has(key)) return;
+    clearTimeout(this.archiveRetries.get(key));
+    this.archiveRetries.delete(key);
     const done = this.deps.store.isDone(key);
     if (done === undefined) {
-      this.deps.store.finishCodexArchive(key);
+      this.deps.store.finishThreadArchive(key);
       return;
     }
-    const sync = this.syncCodexThreads(key, done, attempt).catch((error: unknown) => {
-      log.error("agent", `${key} could not save Codex archive state`, error);
+    const sync = this.syncThreads(key, done, attempt).catch((error: unknown) => {
+      log.error("agent", `${key} could not save thread archive state`, error);
     });
-    this.codexArchiveSyncs.set(key, sync);
+    this.archiveSyncs.set(key, sync);
     try {
       await sync;
     } finally {
-      this.codexArchiveSyncs.delete(key);
+      this.archiveSyncs.delete(key);
     }
   }
 
-  private async syncCodexThreads(key: string, done: boolean, attempt: number): Promise<void> {
-    const { store, onChange } = this.deps;
+  private async syncThreads(key: string, done: boolean, attempt: number): Promise<void> {
+    const { agent, store, onChange } = this.deps;
     let failed = false;
-    const threadIds = store.codexThreadsNeedingArchiveChange(key, done);
+    const threadIds = store
+      .threadsNeedingArchiveChange(key, done)
+      .flatMap(({ id, platform }) => (platform === agent.platform ? [id] : []));
     // Codex can cascade a parent archive. Handle the descendants we know about first.
     if (done) threadIds.reverse();
     for (const threadId of threadIds) {
       if (this.closed || store.isDone(key) !== done || this.queue.activity(key).running) return;
       try {
-        await this.setCodexThreadArchived(key, threadId, done);
+        await this.archiveThread(key, threadId, done);
       } catch (error: unknown) {
         failed = true;
         log.warn(
           "agent",
-          `${key} could not ${done ? "archive" : "unarchive"} a Codex thread: ${errorText(error)}`,
+          `${key} could not ${done ? "archive" : "unarchive"} a ${agent.name} thread: ${errorText(error)}`,
         );
       }
     }
     if (this.closed || store.isDone(key) !== done || this.queue.activity(key).running) return;
     if (!failed) {
-      store.finishCodexArchive(key);
+      store.finishThreadArchive(key);
       return;
     }
-    const delay = CODEX_ARCHIVE_RETRY_DELAYS_MS[attempt];
+    const delay = ARCHIVE_RETRY_DELAYS_MS[attempt];
     if (delay !== undefined) {
       const timer = setTimeout(() => {
-        this.codexArchiveRetries.delete(key);
-        void this.syncCodexArchive(key, attempt + 1);
+        this.archiveRetries.delete(key);
+        void this.syncThreadArchive(key, attempt + 1);
       }, delay);
-      this.codexArchiveRetries.set(key, timer);
+      this.archiveRetries.set(key, timer);
       return;
     }
     store.addMessage(
       key,
       "system",
-      `Could not ${done ? "archive" : "unarchive"} every linked thread in Codex.`,
+      `Could not ${done ? "archive" : "unarchive"} every linked thread in ${agent.name}.`,
     );
     onChange(key);
   }
 
-  private async setCodexThreadArchived(key: string, threadId: string, archived: boolean): Promise<void> {
+  private async archiveThread(key: string, threadId: string, archived: boolean): Promise<void> {
     const { agent, store } = this.deps;
     if (this.closed || !agent.setThreadArchived) return;
-    // Codex can apply the change even when we never receive its reply.
-    store.beginCodexArchiveChange(key, threadId);
+    // The agent can apply the change even when we never receive its reply.
+    store.beginThreadArchiveChange(key, threadId);
     try {
       await agent.setThreadArchived(threadId, archived);
     } catch (error: unknown) {
@@ -1201,10 +1215,10 @@ export class ReviewService {
         error.threadId !== threadId
       )
         throw error;
-      if (!this.closed) store.forgetCodexThread(key, threadId);
+      if (!this.closed) store.forgetThread(key, threadId);
       return;
     }
-    if (!this.closed) store.setCodexThreadArchived(key, threadId, archived);
+    if (!this.closed) store.setThreadArchived(key, threadId, archived);
   }
 
   showTip(key: string): Tip | null {
@@ -1776,7 +1790,7 @@ export class ReviewService {
       }
       this.queue.startPending();
       if (this.deps.agent.setThreadArchived) {
-        for (const key of store.codexArchivesToReconcile()) void this.syncCodexArchive(key);
+        for (const key of store.threadArchivesToReconcile()) void this.syncThreadArchive(key);
       }
     }
     void this.reviewerLogin().then(() => this.deps.onChange());
@@ -1784,11 +1798,11 @@ export class ReviewService {
     void this.pollAll();
   }
 
-  /** Stops polling and releases the Codex App Server connection. */
+  /** Stops polling and releases the agent. */
   close(): void {
     this.closed = true;
-    for (const timer of this.codexArchiveRetries.values()) clearTimeout(timer);
-    this.codexArchiveRetries.clear();
+    for (const timer of this.archiveRetries.values()) clearTimeout(timer);
+    this.archiveRetries.clear();
     this.chatTitles.abort();
     for (const { message, viewed, retry } of this.pendingTimeoutNotices.values()) {
       clearTimeout(retry);
@@ -2098,12 +2112,12 @@ export class ReviewService {
    * @param job Turn to run.
    */
   private async runTurn(key: string, job: TurnJob): Promise<void> {
-    const archiveSync = this.codexArchiveSyncs.get(key);
+    const archiveSync = this.archiveSyncs.get(key);
     if (archiveSync) await archiveSync;
     const tracked = this.deps.store.getPr(key);
     if (!tracked && !this.deps.store.hasChat(key)) return;
     if (this.deps.agent.setThreadArchived && this.deps.store.isDone(key)) {
-      this.deps.store.queueCodexArchive(key);
+      this.deps.store.queueThreadArchive(key);
     }
     const wave = new ReviewWave(tracked?.headSha ?? "", ++this.nextTurnId);
     this.waves.set(key, wave);
@@ -2112,7 +2126,7 @@ export class ReviewService {
     } finally {
       await wave.finish();
       this.waves.delete(key);
-      void this.syncCodexArchive(key);
+      void this.syncThreadArchive(key);
     }
   }
 
@@ -2147,6 +2161,7 @@ export class ReviewService {
                 job.messages,
                 await this.skills(true),
                 this.deps.agent.listSkills ? this.knownSkills : undefined,
+                (skill) => this.deps.agent.mentionSkill?.(skill) ?? "/" + skill,
               )
             : { messages: job.messages, skills: [] };
       wave.parent.signal.throwIfAborted();
@@ -2176,12 +2191,12 @@ export class ReviewService {
             (threadId && error.threadId !== threadId)
           )
             throw error;
-          store.setAgentThreadId(key, "");
+          store.setAgentThread(key, undefined);
           return send("");
         });
         onChatDelivery?.("accepted");
         store.transaction(() => {
-          if (reply.threadId) store.setAgentThreadId(key, reply.threadId);
+          if (reply.threadId) store.setAgentThread(key, this.agentThread(reply.threadId));
           if (reply.text.trim()) store.addMessage(key, "agent", reply.text);
         });
         this.deps.onChange(key);
@@ -2298,7 +2313,7 @@ export class ReviewService {
         reviewedSha = details.headSha;
         this.handOff(key, "first look", template);
       } else if (job.kind === "followUp") {
-        // An incremental diff only makes sense when Codex has the previous patch.
+        // An incremental diff only makes sense when the agent has the previous patch.
         const previousIncomplete = store.lastPatchIncomplete(key);
         const from: string = threadId && !lostPatch && !previousIncomplete ? pr.lastReviewedSha : "";
         const details = await this.prDetails(pr);
@@ -2417,7 +2432,8 @@ export class ReviewService {
         `${key} ${this.deps.agent.name} replied in ${elapsed(started)} (${reply.text.length} chars)`,
       );
       if (response) {
-        if (reply.threadId && reply.threadId !== threadId) store.setAgentThreadId(key, reply.threadId);
+        if (reply.threadId && reply.threadId !== threadId)
+          store.setAgentThread(key, this.agentThread(reply.threadId));
         this.answerIssueResponse(key, response, disputed!, reply.text);
         if (lostPatch) this.patchFiles.forgetMissing(key);
         this.deps.onChange(key);
@@ -2427,7 +2443,8 @@ export class ReviewService {
       const recommendation = directives.classification?.recommendation;
       const previous = job.kind === "followUp" && recommendation ? latestRecommendation(history) : undefined;
       store.transaction(() => {
-        if (reply.threadId && reply.threadId !== threadId) store.setAgentThreadId(key, reply.threadId);
+        if (reply.threadId && reply.threadId !== threadId)
+          store.setAgentThread(key, this.agentThread(reply.threadId));
         const message =
           reply.text.trim() || job.kind !== "chat"
             ? store.addMessage(key, "agent", reply.text, { reviewerRequestId: wave.requestId })
@@ -2668,7 +2685,7 @@ export class ReviewService {
           "Interrupted reviews: " + interrupted.join(", ") + ". Ask again to rerun them.",
         );
       if (reply) {
-        if (reply.threadId) store.setAgentThreadId(key, reply.threadId);
+        if (reply.threadId) store.setAgentThread(key, this.agentThread(reply.threadId));
         store.addMessage(key, "agent", reply.text, { reviewerRequestId: pending.id });
         this.applyDirectives(key, parseDirectives(reply.text));
       }
@@ -3013,14 +3030,13 @@ export class ReviewService {
           mainConversation: !reviewer,
           signal,
           tools,
-          onThread: (threadId) => this.deps.store.rememberCodexThread(key, threadId),
+          onThread: (threadId) => this.deps.store.rememberThread(key, this.agentThread(threadId)),
           beforeResumeThread: (threadId) =>
-            this.deps.store.codexThreadNeedsRestore(key, threadId)
-              ? this.setCodexThreadArchived(key, threadId, false)
+            this.deps.store.threadNeedsRestore(key, threadId)
+              ? this.archiveThread(key, threadId, false)
               : Promise.resolve(),
           settings: {
-            model: this.config.codex.model,
-            reasoningEffort: this.config.codex.reasoningEffort,
+            ...this.modelSettings(),
             sandboxMode: this.config.agent.sandboxMode,
             networkAccess: this.config.agent.networkAccess,
             maxToolCalls,
@@ -3063,10 +3079,10 @@ export class ReviewService {
           onNativeReviewer: (event) => {
             if (trackingSignal.aborted) return;
             try {
-              this.deps.store.rememberCodexThread(key, event.threadId);
+              this.deps.store.rememberThread(key, this.agentThread(event.threadId));
               this.recordNativeReviewer(conversation.prKey, event, reviewedHeadSha);
             } catch (error: unknown) {
-              log.error("agent", "could not record Codex child activity", error);
+              log.error("agent", "could not record subagent activity", error);
             }
           },
         },
@@ -3075,7 +3091,7 @@ export class ReviewService {
       signal.throwIfAborted();
       if (chat && wave.pending.size) throw new Error("Parent ended before its specialists finished.");
       if (pr && !this.deps.store.getPr(key)) throw new Error("PR is no longer tracked.");
-      if (maxToolCalls === 0 && !reviewer && !reply.threadId) this.deps.store.setAgentThreadId(key, "");
+      if (maxToolCalls === 0 && !reviewer && !reply.threadId) this.deps.store.setAgentThread(key, undefined);
       if (chat && wave.noTip && reply.text.trim() === "none") return { ...reply, text: "" };
       return reply;
     } catch (error: unknown) {
@@ -3125,7 +3141,7 @@ export class ReviewService {
     const reviewer =
       !event.name && previous
         ? previous
-        : `Codex · ${event.name || "Subagent"} · ${nativeThreadId.slice(-6)}`;
+        : `${this.deps.agent.name} · ${event.name || "Subagent"} · ${nativeThreadId.slice(-6)}`;
     let changed =
       event.status !== undefined &&
       this.setReviewerRunning(
@@ -3187,8 +3203,27 @@ export class ReviewService {
     return this.deps.store.listMessages(key, true);
   }
 
+  /** Thread to resume, or empty to start a new one. The running agent has only its own platform's. */
   private reviewThreadId(key: string): string {
-    return this.config.agent.maxToolCalls === 0 ? "" : this.deps.store.getAgentThreadId(key);
+    const thread = this.deps.store.getAgentThread(key);
+    return this.config.agent.maxToolCalls !== 0 && thread?.platform === this.deps.agent.platform
+      ? thread.id
+      : "";
+  }
+
+  private agentThread(id: string): AgentThread {
+    return { platform: this.deps.agent.platform, id };
+  }
+
+  /**
+   * Model settings of the platform that is running, which until a restart can differ from the saved
+   * platform.
+   */
+  private modelSettings(): Pick<AgentTurnSettings, "model" | "reasoningEffort"> {
+    const { platform } = this.deps.agent;
+    if (!isModelPlatform(platform)) return { model: "", reasoningEffort: "" };
+    const { model, reasoningEffort } = this.config[platform];
+    return { model, reasoningEffort };
   }
 
   private async specialistReviews(
@@ -3222,13 +3257,13 @@ export class ReviewService {
         );
       const selection = await select(threadId).catch((error: unknown) => {
         if (!(error instanceof ReviewThreadResumeError) || error.reason !== "missing") throw error;
-        store.setAgentThreadId(key, "");
+        store.setAgentThread(key, undefined);
         return select("");
       });
       const parsed: unknown = JSON.parse(selection.text)?.reviewers;
       if (!Array.isArray(parsed)) throw new Error("Invalid reviewer selection.");
       names = parsed;
-      if (selection.threadId) store.setAgentThreadId(key, selection.threadId);
+      if (selection.threadId) store.setAgentThread(key, this.agentThread(selection.threadId));
     } catch (error: unknown) {
       if (this.waves.get(key)?.parent.signal.aborted || !store.getPr(key)) return;
       log.warn("agent", `${key} reviewer selection failed`);
@@ -3238,7 +3273,7 @@ export class ReviewService {
           key,
           "system",
           error instanceof ReviewThreadResumeError && error.reason === "archived"
-            ? `The Codex conversation is archived. Run codex unarchive ${error.threadId}, then send “Retry reviewer selection”.`
+            ? `${error.message} ${error.recovery} Then send “Retry reviewer selection”.`
             : "ReviewBuddy could not select specialists. Send “Retry reviewer selection” to try again.",
         );
       });
@@ -3318,7 +3353,10 @@ export class ReviewService {
     const outcomes = new Map(request?.outcomes.map((message) => [message.reviewer, message]));
     const previewContext = this.withPatchPreview(context, patch);
     const results = await Promise.all(
-      selected.map(async ({ name, instruction, codex: { model, reasoning } }) => {
+      selected.map(async (specialist) => {
+        const { name, instruction } = specialist;
+        const { platform } = this.deps.agent;
+        const { model, reasoning } = isModelPlatform(platform) ? specialist[platform] : NO_MODEL;
         const previous = outcomes.get(name);
         if (previous) return previous.role === "agent" ? { name, feedback: previous.body } : null;
         const wave = this.waves.get(key)!;
@@ -3421,7 +3459,7 @@ export class ReviewService {
     }
     store.transaction(() => {
       if (reply) {
-        if (reply.threadId) store.setAgentThreadId(key, reply.threadId);
+        if (reply.threadId) store.setAgentThread(key, this.agentThread(reply.threadId));
         store.addMessage(key, "agent", reply.text, metadata);
         this.applyDirectives(key, parseDirectives(reply.text));
       }

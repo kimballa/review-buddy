@@ -1,6 +1,6 @@
-// Minimal internal agent interface so the app can run real (Codex) or fake agents interchangeably.
+// The interface through which the app runs any agent platform. Nothing here may be specific to one.
 
-import type { ConversationMessage, ToolCallDetails } from "../../shared/types";
+import type { AgentPlatform, ConversationMessage, ToolCallDetails } from "../../shared/types";
 import type { AgentTurnSettings } from "../config";
 
 /** Nobody answered a permission request. The message is passed on to the agent. */
@@ -19,9 +19,17 @@ export type ChatDelivery = "pending" | "dispatching" | "accepted";
 export class ReviewThreadBusyError extends Error {}
 
 export class ReviewStopTimeoutError extends Error {
-  constructor() {
-    super("Codex did not confirm that the stopped turn ended.");
+  constructor(agent: string = "The agent") {
+    super(`${agent} did not confirm that the stopped turn ended.`);
   }
+}
+
+/** A tool offered to the agent, which each adapter translates for its platform. */
+export interface ToolSpec {
+  name: string;
+  description: string;
+  /** JSON Schema of the arguments. */
+  inputSchema: object;
 }
 
 /** Conversation context handed to an agent for one turn. */
@@ -51,7 +59,7 @@ export interface AgentConversation {
     nativeThreadId?: string,
   ) => Promise<void>;
   reviewerNames?: string[];
-  tools?: { specs: object[]; call: (name: string, args: unknown) => Promise<unknown> };
+  tools?: { specs: ToolSpec[]; call: (name: string, args: unknown) => Promise<unknown> };
   onReasoning?: (summary: string) => void;
   onNativeReviewer?: (event: NativeReviewerEvent) => void;
   model?: string;
@@ -63,17 +71,20 @@ export interface AgentToolCall extends ToolCallDetails {
   disconnected?: boolean;
 }
 
-/** A confirmed reason a stored Codex conversation cannot be resumed. */
+/** A confirmed reason a stored agent conversation cannot be resumed. */
 export class ReviewThreadResumeError extends Error {
   constructor(
     readonly reason: "missing" | "archived",
     readonly threadId: string,
+    agent: string = "agent's",
+    /** What the user can do about it, as a sentence, when there is something. */
+    readonly recovery: string = "",
   ) {
-    super(`The Codex conversation is ${reason}.`);
+    super(`The ${agent} conversation is ${reason}.`);
   }
 }
 
-/** An observed event from a Codex child thread. */
+/** An observed event from a subagent the platform started itself. */
 export interface NativeReviewerEvent {
   threadId: string;
   name?: string;
@@ -96,6 +107,10 @@ export interface AgentReply {
 export interface ReviewAgent {
   /** Short display name, e.g. "Codex". */
   readonly name: string;
+  /** Platform its threads belong to. `unknown` when none could be chosen. */
+  readonly platform: AgentPlatform | "unknown";
+  /** How the platform's prompts mention a skill. The default is `/name`. */
+  mentionSkill?(name: string): string;
   close?(): void;
   setThreadArchived?(threadId: string, archived: boolean): Promise<void>;
   /** Permanently removes a thread; succeeds when it is already gone. */

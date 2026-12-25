@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { migrations } from "../src/main/migrations";
 import { initial } from "../src/main/migrations/initial";
+import { agentThreads } from "../src/main/migrations/agentThreads";
 import { integerKeys } from "../src/main/migrations/integerKeys";
 import { messageReview } from "../src/main/migrations/messageReview";
 import { patchFiles } from "../src/main/migrations/patchFiles";
@@ -32,6 +33,7 @@ afterEach(() => {
 
 /** Applies some of the migrations, leaving the database as an earlier version of the app would. */
 async function applyMigrations(db: DatabaseSync, applied: typeof migrations): Promise<void> {
+  db.exec("PRAGMA foreign_keys = OFF");
   db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)");
   for (const migration of applied) {
     await migration.up({ name: migration.name, context: db });
@@ -136,6 +138,7 @@ describe("SQLite migrations", () => {
       "028-done-at",
       "029-chat-retention",
       "030-integer-keys",
+      "031-agent-threads",
     ]);
     expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_context'").get()).toBeUndefined();
     check.close();
@@ -214,9 +217,9 @@ describe("SQLite migrations", () => {
     expect(store.pendingChatReview("o/r#1")).toMatchObject({ id: 2, head: "abc", context: "ctx" });
     expect(store.patchFiles("o/r#1")).toEqual(["/tmp/a.patch"]);
     expect(store.listPendingProposals().map(({ prKey }) => prKey)).toEqual(["o/r#1", ""]);
-    expect(store.getAgentThreadId("chat:a")).toBe("chat-thread");
-    expect(store.pendingCodexArchives()).toEqual(["chat:a"]);
-    expect(store.codexThreadsNeedingArchiveChange("o/r#1", true)).toEqual(["child"]);
+    expect(store.getAgentThread("chat:a")).toEqual({ platform: "codex", id: "chat-thread" });
+    expect(store.pendingThreadArchives()).toEqual(["chat:a"]);
+    expect(store.threadsNeedingArchiveChange("o/r#1", true)).toEqual([{ platform: "codex", id: "child" }]);
     expect(store.showTip("chat:a", ["mcp"], "2026-01-02")).toBe("mcp");
     // Ids are not reused, even those of rows that no longer exist.
     expect(store.addMessage("chat:a", "user", "again").id).toBe(41);
@@ -228,6 +231,46 @@ describe("SQLite migrations", () => {
     expect(check.prepare("SELECT added_at FROM motd_tips WHERE tip = 'mcp'").get()?.added_at).toBe(
       "2026-01-01T12:30:00.000Z",
     );
+    check.close();
+  });
+
+  it("keeps threads, and their links, when they gain a platform", async () => {
+    const file = tempDb();
+    const db = new DatabaseSync(file);
+    await applyMigrations(db, migrations.slice(0, migrations.indexOf(agentThreads)));
+    db.exec(`
+      INSERT INTO chats (id, key) VALUES (1, 'chat:a'), (2, 'chat:b');
+      INSERT INTO conversations (id, chat_id) VALUES (1, 1), (2, 2);
+      INSERT INTO codex_threads (id, conversation_id, thread_id, archived, in_codex)
+        VALUES (1, 1, 'main', 1, 1), (2, 1, 'child', 0, 1), (3, 2, 'fake-chat:b', 0, 0);
+      UPDATE conversations SET agent_codex_thread_id = CASE id WHEN 1 THEN 1 ELSE 3 END;
+      INSERT INTO reviewers (conversation_id, codex_thread_id, name) VALUES (1, 2, 'Sub');
+      INSERT INTO messages (conversation_id, role, body, created_at, launched_reviewer_id)
+        VALUES (1, 'activity', '', '', 1);
+      INSERT INTO codex_archive_pending (conversation_id) VALUES (1);
+      INSERT INTO codex_delete_pending (thread_id) VALUES ('gone');
+    `);
+    db.close();
+
+    const store = await Store.open(file);
+    expect(store.getAgentThread("chat:a")).toEqual({ platform: "codex", id: "main" });
+    expect(store.getAgentThread("chat:b")).toEqual({ platform: "fake", id: "fake-chat:b" });
+    expect(store.listMessages("chat:a")).toMatchObject([
+      { body: "Launching Sub...", launch: "Sub", nativeThreadId: "child" },
+    ]);
+    expect(store.pendingThreadArchives()).toEqual(["chat:a"]);
+    expect(store.threadsNeedingArchiveChange("chat:a", true)).toEqual([{ platform: "codex", id: "child" }]);
+    expect(store.threadsToDelete()).toEqual([{ platform: "codex", id: "gone" }]);
+    store.close();
+    const check = new DatabaseSync(file);
+    expect(check.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    expect(
+      check
+        .prepare(
+          "SELECT name FROM sqlite_schema WHERE name LIKE '%codex%' OR sql LIKE '%codex\\_%' ESCAPE '\\'",
+        )
+        .all(),
+    ).toEqual([]);
     check.close();
   });
 
@@ -496,8 +539,8 @@ describe("retention of finished PRs", () => {
       store.addIssueResponse(key, issue.id, "disagree", "abc");
       store.beginChatReview(key, "abc", "context");
       store.rememberPatchFile(key, "/tmp/x.patch");
-      store.rememberCodexThread(key, "thread");
-      store.queueCodexArchive(key);
+      store.rememberThread(key, { platform: "codex", id: "thread" });
+      store.queueThreadArchive(key);
       store.addProposal(key, "default_repo", "o/r", "why");
       store.showTip(key, ["mcp"], "2026-01-0" + key.at(-1));
       // These PR columns point back into the conversation.
@@ -517,7 +560,7 @@ describe("retention of finished PRs", () => {
     expect(store.issueResponses(gone)).toEqual([]);
     expect(store.patchFiles(gone)).toEqual([]);
     expect(store.pendingChatReview(gone)).toBeUndefined();
-    expect(store.pendingCodexArchives()).toEqual([kept]);
+    expect(store.pendingThreadArchives()).toEqual([kept]);
     expect(store.listPendingProposals().map(({ prKey }) => prKey)).toEqual([kept]);
     expect(store.getPr(kept)?.userTags).toEqual(["later"]);
     expect(store.listIssues(kept)).toHaveLength(1);
@@ -531,17 +574,17 @@ describe("retention of finished PRs", () => {
     store.createChat("chat:open");
     store.setChatDone("chat:archived", true);
     store.addMessage("chat:archived", "user", "hello");
-    store.rememberCodexThread("chat:archived", "parent");
-    store.rememberCodexThread("chat:archived", "child");
-    store.rememberCodexThread("chat:open", "kept");
+    store.rememberThread("chat:archived", { platform: "codex", id: "parent" });
+    store.rememberThread("chat:archived", { platform: "codex", id: "child" });
+    store.rememberThread("chat:open", { platform: "codex", id: "kept" });
 
     expect(store.expiredConversations("2999-01-01")).toEqual(["chat:archived"]);
     store.deleteConversation("chat:archived");
     expect(store.listChats().map(({ key }) => key)).toEqual(["chat:open"]);
     expect(store.listMessages("chat:archived")).toEqual([]);
-    expect(store.codexThreadsToDelete()).toEqual(["child", "parent"]);
-    store.finishCodexDelete("child");
-    expect(store.codexThreadsToDelete()).toEqual(["parent"]);
+    expect(store.threadsToDelete().map(({ id }) => id)).toEqual(["child", "parent"]);
+    store.finishThreadDelete("child");
+    expect(store.threadsToDelete().map(({ id }) => id)).toEqual(["parent"]);
 
     store.setChatDone("chat:open", true);
     store.setChatDone("chat:open", false);
@@ -558,7 +601,7 @@ it("follows the database rules in every table", async () => {
     .prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
     .all();
   // Ids that something outside the database assigns.
-  const external = ["codex_threads.thread_id", "codex_delete_pending.thread_id", "messages.tool_call_id"];
+  const external = ["agent_threads.thread_id", "agent_delete_pending.thread_id", "messages.tool_call_id"];
   for (const { name, sql } of tables) {
     const table = String(name);
     expect(sql, table).toMatch(/\bid INTEGER PRIMARY KEY AUTOINCREMENT\b/);

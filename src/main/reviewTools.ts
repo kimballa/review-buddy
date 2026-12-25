@@ -1,3 +1,4 @@
+import type { ToolSpec } from "./agents/agent";
 import { reviewersFor } from "./config";
 import { z } from "zod";
 import { REPO_PATTERN } from "../shared/prInput";
@@ -16,9 +17,13 @@ const fields = {
   priority: string,
   code: string,
 };
-function tool(name: string, description: string, properties: Record<string, unknown>, required: string[]) {
+function tool(
+  name: string,
+  description: string,
+  properties: Record<string, unknown>,
+  required: string[],
+): ToolSpec {
   return {
-    type: "function",
     name,
     description,
     inputSchema: { type: "object", properties, required, additionalProperties: false },

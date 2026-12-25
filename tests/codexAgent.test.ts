@@ -70,7 +70,7 @@ it("explains how to enable tools when only the SDK fallback is available", async
         prKey: "o/r#7",
         threadId: "",
         history: [],
-        tools: { specs: [{ name: "ListIssues" }], call: async () => [] },
+        tools: { specs: [{ name: "ListIssues", description: "", inputSchema: {} }], call: async () => [] },
       },
       "review",
     ),

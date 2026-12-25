@@ -331,7 +331,7 @@ export class CodexAppServer {
             readError.code === -32600 &&
             readError.message === `thread not loaded: ${threadId}`
           ) {
-            throw new ReviewThreadResumeError("missing", threadId);
+            throw new ReviewThreadResumeError("missing", threadId, "Codex");
           }
           throw readError;
         }),
@@ -339,7 +339,7 @@ export class CodexAppServer {
       const path = fields(result.thread).path;
       if (typeof path !== "string" || !isAbsolute(path)) throw error;
       // Metadata-only reads can return a path even after the rollout file is deleted.
-      if (!(await savedRolloutExists(path))) throw new ReviewThreadResumeError("missing", threadId);
+      if (!(await savedRolloutExists(path))) throw new ReviewThreadResumeError("missing", threadId, "Codex");
       const parts = path.split(/[\\/]/);
       const archivedOnDisk = parts.at(-2) === "archived_sessions";
       const activeOnDisk = parts.at(-5) === "sessions";
@@ -439,7 +439,12 @@ export class CodexAppServer {
       await (
         threadId
           ? this.resumeThread(threadId, params)
-          : this.startThread({ ...params, dynamicTools: options.isolatedDynamicTools ? [] : tools?.specs })
+          : this.startThread({
+              ...params,
+              dynamicTools: options.isolatedDynamicTools
+                ? []
+                : tools?.specs.map((spec) => ({ type: "function", ...spec })),
+            })
       ).catch((error: unknown) => {
         if (
           mainKey &&
@@ -543,7 +548,7 @@ export class CodexAppServer {
         stopDeadline = setTimeout(() => {
           // The thread can still be active even if its start response never arrived.
           rememberUnconfirmedTurn();
-          turn.reject(new ReviewStopTimeoutError());
+          turn.reject(new ReviewStopTimeoutError("Codex"));
         }, USER_STOP_DEADLINE_MS);
       }
       if (!turn.id || turn.cancelled) return;
@@ -637,13 +642,18 @@ export class CodexAppServer {
     } catch (error: unknown) {
       if (error instanceof AppServerError && error.code === -32600) {
         if (error.message === `no rollout found for thread id ${threadId}`) {
-          throw new ReviewThreadResumeError("missing", threadId);
+          throw new ReviewThreadResumeError("missing", threadId, "Codex");
         }
         if (
           error.message ===
           `session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`
         ) {
-          throw new ReviewThreadResumeError("archived", threadId);
+          throw new ReviewThreadResumeError(
+            "archived",
+            threadId,
+            "Codex",
+            `Run codex unarchive ${threadId}.`,
+          );
         }
       }
       throw error;

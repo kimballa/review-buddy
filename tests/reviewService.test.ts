@@ -60,8 +60,12 @@ interface FakePrState {
 }
 
 /** Fake agent that also records every prompt it receives. */
+const savedThread = (store: Store, key: string): string => store.getAgentThread(key)?.id ?? "";
+
 class RecordingAgent implements ReviewAgent {
   readonly name: string = "Recorder";
+  readonly platform = "codex";
+  readonly mentionSkill = (name: string): string => "$" + name;
   readonly contexts: AgentConversation[] = [];
   readonly prompts: string[] = [];
   private readonly inner: FakeAgent = new FakeAgent(0);
@@ -984,11 +988,11 @@ describe("ReviewService", () => {
     const original = service.messages(key).find(({ role }) => role === "agent");
     expect(original).toBeDefined();
     expect(store.getPr(key)?.lastReviewedSha).toBe(pr.head);
-    expect(store.getAgentThreadId(key)).not.toBe("discarded-selection");
+    expect(savedThread(store, key)).not.toBe("discarded-selection");
     expect(service.messages(key).at(-1)?.body).toContain("Retry reviewer selection");
     expect(service.messages(key).some(({ body }) => body.includes("could not run"))).toBe(false);
 
-    store.setAgentThreadId(key, "");
+    store.setAgentThread(key, undefined);
     try {
       service.turns.pause(key);
       service.sendMessage(key, "Retry reviewer selection");
@@ -1147,13 +1151,14 @@ describe("ReviewService", () => {
       if (conversation.reviewerNames) {
         selections.push({ threadId: conversation.threadId, prompt });
         if (selections.length === 1) return { threadId: conversation.threadId, text: "Invalid output" };
-        if (selections.length === 2) throw new ReviewThreadResumeError(reason, conversation.threadId);
+        if (selections.length === 2)
+          throw new ReviewThreadResumeError(reason, conversation.threadId, "Codex", "Run codex unarchive.");
       }
       return run(conversation, prompt);
     };
     await service.addPr(key);
     await service.turns.whenIdle(key);
-    const threadId = store.getAgentThreadId(key);
+    const threadId = savedThread(store, key);
 
     service.sendMessage(key, "Retry reviewer selection");
     await service.turns.whenIdle(key);
@@ -1166,8 +1171,10 @@ describe("ReviewService", () => {
       expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(["Docs"]);
     } else {
       expect(selections).toHaveLength(2);
-      expect(service.messages(key).at(-1)?.body).toContain(`codex unarchive ${threadId}`);
-      expect(store.getAgentThreadId(key)).toBe(threadId);
+      expect(service.messages(key).at(-1)?.body).toBe(
+        "The Codex conversation is archived. Run codex unarchive. Then send “Retry reviewer selection”.",
+      );
+      expect(savedThread(store, key)).toBe(threadId);
       expect(store.reviewerSelectionRetry(key)?.requestId).toBeUndefined();
       expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual([]);
     }
@@ -1506,7 +1513,7 @@ describe("ReviewService", () => {
         { id: started?.id, toolCall: "complete" },
       ]);
       expect(
-        service.messages(context.prKey).some(({ launch }) => launch === "Codex · Subagent · thread"),
+        service.messages(context.prKey).some(({ launch }) => launch === "Recorder · Subagent · thread"),
       ).toBe(true);
       context.onNativeReviewer?.({ threadId: "child-thread", status: "Running" });
       context.onNativeReviewer?.({ threadId: "child-thread", text: "Child review", status: "Complete" });
@@ -1522,14 +1529,16 @@ describe("ReviewService", () => {
       .messages("o/r#7")
       .filter(({ nativeThreadId }) => nativeThreadId === "child-thread");
     expect(native.map(({ role, body }) => [role, body])).toEqual([
-      ["activity", "Launching Codex · Safety · thread..."],
+      ["activity", "Launching Recorder · Safety · thread..."],
       ["activity", "Running"],
       ["tool", "Reading files."],
       ["reasoning", "Checking the patch."],
       ["activity", "Complete"],
       ["agent", "Child review"],
     ]);
-    expect(native.slice(1).map(({ reviewer }) => reviewer)).toEqual(Array(5).fill("Codex · Safety · thread"));
+    expect(native.slice(1).map(({ reviewer }) => reviewer)).toEqual(
+      Array(5).fill("Recorder · Safety · thread"),
+    );
     store.close();
 
     const reopened = await Store.open(path);
@@ -1540,7 +1549,7 @@ describe("ReviewService", () => {
         reopened
           .listMessages("o/r#7")
           .find(({ nativeThreadId, launch }) => nativeThreadId === "child-thread" && launch)?.launch,
-      ).toBe("Codex · Safety · thread");
+      ).toBe("Recorder · Safety · thread");
       const interrupted = reopened
         .listMessages("o/r#7")
         .findLast(
@@ -2595,7 +2604,7 @@ it.each(["chat", "followUp", "reviewers"])(
     await service.addPr(key);
     await service.turns.whenIdle(key);
     store.addMessage(key, "agent", "Prior specialist finding.", { reviewer: "Audit" });
-    store.setAgentThreadId(key, "");
+    store.setAgentThread(key, undefined);
     patchText = "diff --git a/full b/full\n+whole replacement patch";
     if (kind === "followUp") {
       pr.head = "bbbbbbb2";
@@ -2616,7 +2625,7 @@ it.each(["chat", "followUp", "reviewers"])(
     expect(prompt).toContain("Adds a status column");
     expect(prompt).toContain("Prior specialist finding.");
     expect(prompt).toContain("Audit");
-    expect(store.getAgentThreadId(key)).toBeTruthy();
+    expect(savedThread(store, key)).toBeTruthy();
     service.sendMessage(key, "And now?");
     await service.turns.whenIdle(key);
     expect(agent.prompts.at(-1)).not.toContain("whole replacement patch");
@@ -2835,7 +2844,7 @@ describe("chat review controls", () => {
     store.addMessage(key, "agent", "Prior report", { reviewer: "Docs", reviewerRequestId: id });
     service.sendMessage(key, interrupted[0]);
     service.sendMessage(key, interrupted[1]);
-    finishFirst({ text: "First answer", threadId: store.getAgentThreadId(key) });
+    finishFirst({ text: "First answer", threadId: savedThread(store, key) });
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
     expect(run.mock.calls[1][1]).toContain("Recover interrupted triage");
     service.sendMessage(key, interrupted[2]);
@@ -3807,7 +3816,7 @@ it("deletes an expired chat and retries Codex threads it could not delete", asyn
   });
   agent.deleteThread = deleteThread;
   const key = service.newChat();
-  store.rememberCodexThread(key, "chat-thread");
+  store.rememberThread(key, { platform: "codex", id: "chat-thread" });
   service.setChatDone(key, true);
   expect(service.deleteOldConversations()).toEqual({ ok: true, prs: 0, chats: 0 });
 
@@ -3816,17 +3825,17 @@ it("deletes an expired chat and retries Codex threads it could not delete", asyn
   expect(service.deleteOldConversations()).toEqual({ ok: true, prs: 0, chats: 1 });
   expect(service.snapshot().chats).toEqual([]);
   await vi.waitFor(() => expect(deleteThread).toHaveBeenCalledWith("chat-thread"));
-  expect(store.codexThreadsToDelete()).toEqual(["chat-thread"]);
+  expect(store.threadsToDelete().map(({ id }) => id)).toEqual(["chat-thread"]);
   expect(await service.checkForOldConversations()).toEqual({
     ok: true,
     prs: 0,
     chats: 0,
-    codexThreadsLeft: true,
+    threadsLeft: true,
   });
 
   available = true;
   expect(await service.checkForOldConversations()).toEqual({ ok: true, prs: 0, chats: 0 });
-  expect(store.codexThreadsToDelete()).toEqual([]);
+  expect(store.threadsToDelete().map(({ id }) => id)).toEqual([]);
   vi.useRealTimers();
   service.close();
   store.close();
@@ -3838,7 +3847,7 @@ it("archives a standalone chat after its turn and restores its linked Codex thre
   const setArchived = vi.fn(async () => undefined);
   agent.setThreadArchived = setArchived;
   const key = service.newChat();
-  store.rememberCodexThread("chat:unrelated", "other-thread");
+  store.rememberThread("chat:unrelated", { platform: "codex", id: "other-thread" });
   let finish!: (reply: AgentReply) => void;
   const turn = new Promise<AgentReply>((resolve) => {
     finish = resolve;
@@ -3853,7 +3862,7 @@ it("archives a standalone chat after its turn and restores its linked Codex thre
   expect(service.snapshot().chats).toEqual([{ key, detached: true, title: "hello", done: true }]);
   expect(setArchived).not.toHaveBeenCalled();
   finish({ threadId: "chat-thread", text: "Saved reply" });
-  await vi.waitFor(() => expect(store.pendingCodexArchives()).toEqual([]));
+  await vi.waitFor(() => expect(store.pendingThreadArchives()).toEqual([]));
   expect(setArchived.mock.calls).toEqual([
     ["child-thread", true],
     ["chat-thread", true],
@@ -3865,7 +3874,7 @@ it("archives a standalone chat after its turn and restores its linked Codex thre
   const next = makeService(reopened);
   expect(next.snapshot().chats[0].done).toBe(true);
   next.setChatDone(key, false);
-  await vi.waitFor(() => expect(reopened.pendingCodexArchives()).toEqual([]));
+  await vi.waitFor(() => expect(reopened.pendingThreadArchives()).toEqual([]));
   expect(setArchived.mock.calls.slice(2)).toEqual([
     ["chat-thread", false],
     ["child-thread", false],
@@ -3881,7 +3890,7 @@ it.each([false, true])(
     const store = await Store.open(":memory:");
     const service = makeService(store);
     const key = service.newChat();
-    store.rememberCodexThread(key, "chat-thread");
+    store.rememberThread(key, { platform: "codex", id: "chat-thread" });
     let archivedInCodex = false;
     const setArchived = vi.fn(async (_id: string, archived: boolean) => {
       archivedInCodex = archived;
@@ -3898,13 +3907,15 @@ it.each([false, true])(
       service.setChatDone(key, !wasArchived);
       await vi.advanceTimersByTimeAsync(0);
       expect(archivedInCodex).toBe(!wasArchived);
-      expect(store.pendingCodexArchives()).toEqual([key]);
-      expect(store.codexThreadsNeedingArchiveChange(key, wasArchived)).toEqual(["chat-thread"]);
+      expect(store.pendingThreadArchives()).toEqual([key]);
+      expect(store.threadsNeedingArchiveChange(key, wasArchived)).toEqual([
+        { platform: "codex", id: "chat-thread" },
+      ]);
 
       service.setChatDone(key, wasArchived);
       await vi.advanceTimersByTimeAsync(0);
       expect(archivedInCodex).toBe(wasArchived);
-      expect(store.pendingCodexArchives()).toEqual([]);
+      expect(store.pendingThreadArchives()).toEqual([]);
       await vi.runAllTimersAsync();
       expect(setArchived.mock.calls).toEqual([
         ["chat-thread", !wasArchived],
@@ -3922,7 +3933,7 @@ it("retries a busy Codex archive after the thread becomes idle", async () => {
   const store = await Store.open(":memory:");
   const service = makeService(store);
   const key = service.newChat();
-  store.rememberCodexThread(key, "chat-thread");
+  store.rememberThread(key, { platform: "codex", id: "chat-thread" });
   const setArchived = vi.fn(async () => undefined).mockRejectedValueOnce(new ReviewThreadBusyError());
   agent.setThreadArchived = setArchived;
   vi.useFakeTimers();
@@ -3930,12 +3941,12 @@ it("retries a busy Codex archive after the thread becomes idle", async () => {
     service.setChatDone(key, true);
     await vi.advanceTimersByTimeAsync(0);
     expect(setArchived).toHaveBeenCalledTimes(1);
-    expect(store.pendingCodexArchives()).toEqual([key]);
+    expect(store.pendingThreadArchives()).toEqual([key]);
 
     await vi.advanceTimersByTimeAsync(1_000);
     expect(setArchived).toHaveBeenCalledTimes(2);
-    expect(store.pendingCodexArchives()).toEqual([]);
-    expect(store.codexThreadNeedsRestore(key, "chat-thread")).toBe(true);
+    expect(store.pendingThreadArchives()).toEqual([]);
+    expect(store.threadNeedsRestore(key, "chat-thread")).toBe(true);
   } finally {
     service.close();
     vi.useRealTimers();
@@ -3951,21 +3962,21 @@ it("archives linked PR and specialist threads on entry to Done, including after 
   const key = "o/r#7";
   await service.addPr("7");
   await service.turns.whenIdle(key);
-  store.rememberCodexThread(key, "review-thread");
-  store.rememberCodexThread(key, "specialist-thread");
+  store.rememberThread(key, { platform: "codex", id: "review-thread" });
+  store.rememberThread(key, { platform: "codex", id: "specialist-thread" });
 
   service.movePr(key, "done", 0);
-  await vi.waitFor(() => expect(store.pendingCodexArchives()).toEqual([]));
+  await vi.waitFor(() => expect(store.pendingThreadArchives()).toEqual([]));
   expect(setArchived.mock.calls).toEqual([
     ["specialist-thread", true],
     ["review-thread", true],
   ]);
   service.movePr(key, "needsReview", 0);
-  await vi.waitFor(() => expect(store.pendingCodexArchives()).toEqual([]));
+  await vi.waitFor(() => expect(store.pendingThreadArchives()).toEqual([]));
   setArchived.mockClear();
   pr.state = "MERGED";
   await service.syncPr(key);
-  await vi.waitFor(() => expect(store.pendingCodexArchives()).toEqual([]));
+  await vi.waitFor(() => expect(store.pendingThreadArchives()).toEqual([]));
   expect(store.getPr(key)?.section).toBe("done");
   expect(setArchived.mock.calls).toEqual([
     ["specialist-thread", true],
@@ -3987,19 +3998,19 @@ it("reconciles unfinished and previously unqueued Codex archives on startup", as
   await service.addPr(key);
   await service.turns.whenIdle(key);
   store.movePr(key, "done", 0);
-  store.rememberCodexThread(key, "review-thread");
-  store.rememberCodexThread(key, "already-archived");
-  store.setCodexThreadArchived(key, "already-archived", true);
+  store.rememberThread(key, { platform: "codex", id: "review-thread" });
+  store.rememberThread(key, { platform: "codex", id: "already-archived" });
+  store.setThreadArchived(key, "already-archived", true);
   store.setChatDone(interruptedChat, true);
-  store.rememberCodexThread(interruptedChat, "interrupted-thread");
-  store.beginCodexArchiveChange(interruptedChat, "interrupted-thread");
+  store.rememberThread(interruptedChat, { platform: "codex", id: "interrupted-thread" });
+  store.beginThreadArchiveChange(interruptedChat, "interrupted-thread");
   store.setChatDone(unqueuedChat, true);
-  store.rememberCodexThread(unqueuedChat, "unqueued-chat-thread");
-  store.rememberCodexThread(openChat, "open-thread");
-  store.rememberCodexThread(restoringChat, "restoring-thread");
-  store.setCodexThreadArchived(restoringChat, "restoring-thread", true);
-  store.beginCodexArchiveChange(restoringChat, "restoring-thread");
-  expect(store.pendingCodexArchives()).toEqual([interruptedChat, restoringChat]);
+  store.rememberThread(unqueuedChat, { platform: "codex", id: "unqueued-chat-thread" });
+  store.rememberThread(openChat, { platform: "codex", id: "open-thread" });
+  store.rememberThread(restoringChat, { platform: "codex", id: "restoring-thread" });
+  store.setThreadArchived(restoringChat, "restoring-thread", true);
+  store.beginThreadArchiveChange(restoringChat, "restoring-thread");
+  expect(store.pendingThreadArchives()).toEqual([interruptedChat, restoringChat]);
   service.close();
   store.close();
 
@@ -4009,7 +4020,7 @@ it("reconciles unfinished and previously unqueued Codex archives on startup", as
   agent.setThreadArchived = setArchived;
   try {
     restarted.startPolling();
-    await vi.waitFor(() => expect(reopened.codexArchivesToReconcile()).toEqual([]));
+    await vi.waitFor(() => expect(reopened.threadArchivesToReconcile()).toEqual([]));
     expect(setArchived.mock.calls).toEqual(
       expect.arrayContaining([
         ["review-thread", true],
@@ -4031,8 +4042,8 @@ it("can reopen and send to a chat whose Codex rollout was missing during the sta
   const service = makeService(store);
   const key = service.newChat();
   store.setChatDone(key, true);
-  store.setAgentThreadId(key, "missing-thread");
-  store.rememberCodexThread(key, "missing-thread");
+  store.setAgentThread(key, { platform: "codex", id: "missing-thread" });
+  store.rememberThread(key, { platform: "codex", id: "missing-thread" });
   service.close();
   store.close();
 
@@ -4054,14 +4065,14 @@ it("can reopen and send to a chat whose Codex rollout was missing during the sta
   });
   try {
     restarted.startPolling();
-    await vi.waitFor(() => expect(reopened.codexArchivesToReconcile()).toEqual([]));
+    await vi.waitFor(() => expect(reopened.threadArchivesToReconcile()).toEqual([]));
     restarted.setChatDone(key, false);
     restarted.sendMessage(key, "Continue the conversation");
     await restarted.turns.whenIdle(key);
 
     expect(agent.setThreadArchived).toHaveBeenCalledExactlyOnceWith("missing-thread", true);
     expect(runTurn.mock.calls.map(([context]) => context.threadId)).toEqual(["missing-thread", ""]);
-    expect(reopened.getAgentThreadId(key)).toBe("replacement-thread");
+    expect(savedThread(reopened, key)).toBe("replacement-thread");
     expect(restarted.messages(key).at(-1)?.body).toBe("Recovered reply");
   } finally {
     restarted.close();
@@ -4082,7 +4093,7 @@ it("starts detached chats on user input, resumes the thread and requires approva
   expect(agent.contexts[0].workingDirectory).toBeUndefined();
   expect(agent.contexts[0].tools?.specs).not.toContainEqual(expect.objectContaining({ name: "CreateIssue" }));
   expect(store.listChats()[0].title).toBe("hello");
-  const previous = store.getAgentThreadId(key);
+  const previous = savedThread(store, key);
   expect(previous).toBeTruthy();
   let denied = "";
   agent.runTurn = async ({ tools, threadId }) => {
@@ -4130,7 +4141,7 @@ it("updates a new chat's title once after the main conversation has already proc
     expect(agentMessages(store, key)).toBe(0);
     finishMainTurn();
     await service.turns.whenIdle(key);
-    const mainThread = store.getAgentThreadId(key);
+    const mainThread = savedThread(store, key);
     expect(mainThread).toBeTruthy();
     service.sendMessage(key, "The table has 30 million rows.");
     await service.turns.whenIdle(key);
@@ -4138,7 +4149,7 @@ it("updates a new chat's title once after the main conversation has already proc
     expect(summarizeChat).toHaveBeenCalledExactlyOnceWith(opener, expect.any(AbortSignal));
     finishTitle("Assessing migration risk");
     await vi.waitFor(() => expect(service.snapshot().chats[0].title).toBe("Assessing migration risk"));
-    expect(store.getAgentThreadId(key)).toBe(mainThread);
+    expect(savedThread(store, key)).toBe(mainThread);
   } finally {
     service.close();
     store.close();
@@ -4616,7 +4627,7 @@ it.each(["missing", "archived", "dispatching"] as const)(
     service.sendMessage(key, "earlier");
     await service.turns.whenIdle(key);
     expect(agent.contexts[0].history).toEqual([]);
-    store.setAgentThreadId(key, "old");
+    store.setAgentThread(key, { platform: "codex", id: "old" });
     agent.runTurn = async (c) => {
       agent.contexts.push(c);
       if (c.threadId) {
@@ -4630,7 +4641,7 @@ it.each(["missing", "archived", "dispatching"] as const)(
     expect(agent.contexts.slice(1).map((c) => c.threadId)).toEqual(
       reason === "missing" ? ["old", ""] : ["old"],
     );
-    expect(store.getAgentThreadId(key)).toBe(reason === "missing" ? "new" : "old");
+    expect(savedThread(store, key)).toBe(reason === "missing" ? "new" : "old");
     const history = agent.contexts.at(-1)!.history;
     expect(history.filter((m) => m.role === "user").map((m) => m.body)).toEqual(["earlier"]);
     expect(history.some((m) => m.role === "agent")).toBe(true);
@@ -4666,7 +4677,7 @@ it("suppresses only the empty tip sentinel and keeps other answers", async () =>
   vi.spyOn(service, "showTip").mockReturnValue(null);
   const key = service.newChat();
   for (const text of ["none", "Here is the answer.", "none"]) {
-    const check = text !== "none" || !store.getAgentThreadId(key);
+    const check = text !== "none" || !savedThread(store, key);
     agent.runTurn = async ({ tools }) => {
       if (check) await tools!.call("ShowTip", {});
       return { text, threadId: "thread" };
