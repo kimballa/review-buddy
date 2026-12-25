@@ -60,19 +60,18 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
 
 ## Using it
 
-- Type `/` in the composer to search skills. Use ↑ and ↓ to choose one, Enter or Tab to insert it, and Escape to dismiss.
+- **+** adds a PR: a number (in `default_repo`), `owner/repo#123`, or a GitHub PR URL.
 - **New conversation** starts a private chat without a PR. Its title starts with the first line.
   A Codex CLI with isolated tool support can summarize the first accepted message in the background.
-  The first-line title stays in place when managed Codex policy requires hooks.
-- **+** adds a PR: a number (in `default_repo`), `owner/repo#123`, or a GitHub PR URL.
 - The left pane groups PRs into categories. Drag rows to reorder them or move them between any two
   sections. Closed and merged PRs move to Done automatically and stop being polled.
 - The right pane is a conversation with the agent: first look, follow-ups, your questions, and an
   activity feed. The agent revisits its recommendation when new commits arrive.
+  - Type `/` in the composer to search skills. Use ↑ and ↓ to choose one, Enter or Tab to insert it, and Escape to dismiss.
+- Ask ReviewBuddy in chat to launch a specialist reviewer for a focused review.
 - Agents tag PRs and give you a short read on what changed and where to look.
 - Use **+ TAG** (in the PR row or the conversation header) to add your own tags beside
   agent-managed tags.
-- Ask ReviewBuddy in chat to launch a specialist reviewer for a focused review.
 - Use **Issues** to track findings from you, ReviewBuddy, and its specialist reviewers within each PR.
 - [Connect Codex or Claude Code via MCP](#mcp-setup) so your coding agent can add PRs and read ReviewBuddy’s
   findings, fix them in your checkout, and answer the ones it disagrees with.
