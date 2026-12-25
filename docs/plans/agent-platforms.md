@@ -99,12 +99,10 @@ arguments still prints help. Repeat `-X` as often as needed.
 - **`agent.github_token` is refused.** Command lines are visible to other users and saved in shell
   history.
 - **Overrides are never written to the file.** `ConfigFile.read()` and `update()` keep handling only
-  what is on disk. A new `effective(config)` lays the overrides on top, and `ReviewService.config`
-  always holds its result. Two places need care:
-  - `updateConfig` assigns the saved file config to `this.config`, which would drop the overrides on
-    any save.
-  - `deleteOldConversations` rereads the file. It must honor `-X:delete_after_days=0`, since getting
-    that wrong deletes data.
+  what is on disk. The overrides are laid on top of the loaded config.
+  `deleteOldConversations` rereads the file, so it applies them again: it must honor
+  `-X:delete_after_days=0`, since getting that wrong deletes data. Saving settings needs no such care,
+  because only the app saves them and it never has overrides.
 - **They last for one process.** An app that takes over from a daemon does not inherit them. If
   ReviewBuddy is already running, `-X` is an error, because it would otherwise be ignored.
 
@@ -124,9 +122,6 @@ ReviewService ── ReviewAgent ─┬─ CodexAgent ── Codex SDK / App Ser
 ```
 
 - Add `platform: "codex" | "claude" | "fake"`. Messages use `name`, never a literal "Codex".
-- Add `platforms.ts`, a small table giving each platform's label, path
-  lookup, install help, skill folders and agent factory. `serviceHost.ts`, `mcpSetup.ts`
-  and the settings dialog read it.
 - Give errors neutral text, and let the adapter supply its own recovery hint, such as the
   `codex unarchive` command.
 - Make tool specs plain `{ name, description, inputSchema }`. The Codex adapter adds `type`.
@@ -201,9 +196,9 @@ working threads. Superseded threads stay archived when a PR comes back from Done
 immediate because `-X:agent_platform=claude` may be a one-day trial.
 
 **Cleanup reaches the inactive platform.** Only the active platform runs turns, but archive and delete
-requests go to whichever platform owns the thread. ReviewBuddy opens that adapter only when it has
-such work and closes it afterwards. It never sends a prompt through it. For Claude this only touches
-local files. For Codex it briefly starts App Server.
+requests go to whichever platform owns the thread. Both adapters exist, but neither starts anything until
+it is used, and ReviewBuddy never sends a prompt through the inactive one. For Claude this only touches
+local files. For Codex it starts App Server, which closes after the cleanup.
 
 ### Specialist reviewers
 
@@ -254,18 +249,20 @@ those settings already allow something, ReviewBuddy does not ask about it again.
 
 | `sandbox_mode` | Claude |
 | --- | --- |
-| `read-only` | No Edit or Write tools. The shell has no network access and works in a temporary copy of the runtime directory, deleted after the turn |
+| `read-only` | No Edit or Write tools. The shell has no network access and cannot write to the runtime directory or checkout |
 | `workspace-write` | Adds Edit and Write, allowed in the runtime directory. Network access for the shell follows `network_access` |
 | `danger-full-access` | `bypassPermissions`, no sandbox |
 
 - **Prompts:** when Claude asks for permission, its `canUseTool` callback shows ReviewBuddy's approval
-  card. Approving a read lasts for the turn; anything else is approved once.
+  card. Each approval covers one call. Claude also suggests rules for the rest of the session, but they
+  cover whole folders that the card does not show, so ReviewBuddy does not apply them.
 - **Shell:** in the first two modes, commands run in Claude's sandbox. They cannot read the home folder, apart
   from the runtime, checkout, patch, skill and plugin folders, and cannot write to the checkout. If the sandbox is unavailable
   the turn fails; on Linux it needs `bubblewrap` and `socat`.
-- **Read-only copy:** Claude's sandbox always lets commands write to the working directory, so a
-  `read-only` turn gets a copy. A session resumes from a different directory without trouble. Codex's
-  read-only sandbox already blocks those writes, so Codex needs no copy.
+- **Read-only:** Claude's sandbox lets commands write to the working directory unless it is in `denyWrite`,
+  so `read-only` adds it there.
+- **Without tools:** when `max_tool_calls` is `0` the agent cannot open a skill, on either platform.
+  ReviewBuddy puts the text of the skills a prompt names into the prompt instead.
 
 This differs from Codex, and `docs/config.md` should say so:
 
@@ -333,7 +330,7 @@ Each step is one PR that leaves the app working.
   switch and after a reset; a pending specialist runs on the new platform with that platform's model.
 - **Claude adapter:** a stand-in for the SDK, covering resume, missing threads, cancellation, tool limits,
   approvals and structured output.
-- **Claude options:** what each sandbox mode sets, and that the read-only copy is always removed.
+- **Claude options:** what each sandbox mode sets.
 
 ## What has been tested, and what has not
 
@@ -341,8 +338,7 @@ Checked on Linux with SDK 0.3.358 and CLI 2.1.358: running an external CLI witho
 resuming, the missing-session message, archiving and deleting, JSON Schema tools, structured output
 with tools off, the skills plugin and its priority, MCP server filtering, and the permission behavior described above.
 
-The adapter was then run on Linux with the shell sandbox on. That covered resuming from another
-directory, approving and denying reads, the limits on the shell, and stopping a turn. Tool calls and
+The adapter was then run on Linux with the shell sandbox on. That covered resuming, approving and denying reads, the limits on the shell, and stopping a turn. Tool calls and
 approvals that take 200 seconds also work. Nothing has been run on macOS.
 
 ## Decisions
