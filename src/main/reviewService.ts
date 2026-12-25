@@ -1,5 +1,6 @@
 // Core application service: queue operations, GitHub polling, agent turns, and config proposals.
 
+import { COULD_NOT_RUN, RECOVERY_FAILED } from "./readPrs";
 import { createHash, randomUUID } from "node:crypto";
 import { nextLastCiResult } from "../shared/ciStatus";
 import { findFile, hunkRanges } from "../shared/codeRefs";
@@ -779,9 +780,8 @@ export class ReviewService {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
 
-    let addedKey: string | undefined;
     let trackedKey: string | undefined;
-    let added: number = 0;
+    const added: string[] = [];
     const failures: string[] = [];
     for (const prNumber of new Set(numbers)) {
       const ref: PrRef = { repo, number: prNumber };
@@ -792,16 +792,15 @@ export class ReviewService {
       }
       const result: AddPrResult = await this.addPrRef(ref);
       if (result.ok) {
-        addedKey ??= result.key;
-        added += 1;
+        added.push(result.key);
       } else {
         failures.push(`#${prNumber}: ${result.error}`);
       }
     }
     if (failures.length) {
-      return { ok: false, error: `Added ${added} PR(s). Could not add ${failures.join("; ")}` };
+      return { ok: false, error: `Added ${added.length} PR(s). Could not add ${failures.join("; ")}` };
     }
-    const key: string | undefined = addedKey ?? trackedKey;
+    const key: string | undefined = added[0] ?? trackedKey;
     return key ? { ok: true, key, added } : { ok: false, error: "This stack has no pull requests." };
   }
 
@@ -1360,6 +1359,12 @@ export class ReviewService {
       wave.specialists.abort(USER_STOPPED_TURN);
     }
     this.deps.onChange(key);
+  }
+
+  /** Whether a turn is running, or queued and free to run. */
+  isWorking(key: string): boolean {
+    const { running, paused } = this.queue.activity(key);
+    return running || (!paused && this.queue.hasWork(key));
   }
 
   resumeTurns(key: string): void {
@@ -2463,7 +2468,7 @@ export class ReviewService {
       }
       const message: string = error instanceof Error ? error.message : String(error);
       log.error("agent", `${key} ${this.deps.agent.name} turn failed`, error);
-      let failure = `${this.deps.agent.name} could not run: ${message}`;
+      let failure = this.deps.agent.name + COULD_NOT_RUN + message;
       const savedFollowUp = job.kind === "followUp" ? store.deferredFollowUp(key) : undefined;
       const failedRevisionPrerequisite =
         job.kind === "followUp" &&
@@ -2478,10 +2483,9 @@ export class ReviewService {
       }
       if (wave.recovering && job.kind === "chat") {
         this.queue.pauseChat(key);
-        failure =
-          "Specialist triage recovery failed. Your messages are queued. Send “Retry chat” to try again.";
+        failure = RECOVERY_FAILED + " Your messages are queued. Send “Retry chat” to try again.";
       } else if (wave.recovering) {
-        failure = "Specialist triage recovery failed. Send “Retry specialist triage” to try again.";
+        failure = RECOVERY_FAILED + " Send “Retry specialist triage” to try again.";
       } else if (wave.chatDelivery === "pending") {
         this.queue.pauseChat(key);
         failure += " Your messages are queued. Send “Retry chat” to try again.";

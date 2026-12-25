@@ -2236,7 +2236,7 @@ describe("ReviewService", () => {
     await service.turns.whenIdle("o/r#7");
 
     const url: string = "https://github.com/O/R/stack/42?source=review";
-    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#8", added: 2 });
+    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#8", added: ["o/r#8", "o/r#9"] });
     await Promise.all([service.turns.whenIdle("o/r#8"), service.turns.whenIdle("o/r#9")]);
     expect(
       store
@@ -2246,7 +2246,7 @@ describe("ReviewService", () => {
     ).toEqual(["o/r#7", "o/r#8", "o/r#9"]);
 
     const beforeReimport: number = calls.length;
-    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#7", added: 0 });
+    expect(await service.addPr(url)).toEqual({ ok: true, key: "o/r#7", added: [] });
     expect(calls.slice(beforeReimport)).toEqual([
       ["api", "-H", "X-GitHub-Api-Version: 2026-03-10", "repos/o/r/stacks/42", "--hostname", "github.com"],
     ]);
@@ -3509,13 +3509,14 @@ it("carries out CLI commands through the running service", async () => {
   const json = async (...argv: string[]): Promise<unknown> => JSON.parse(await run(...argv, "--json"));
   expect(await run("pr", "add", "7")).toMatch(/not running.*review-buddy start/);
   expect(await json("pr", "add", "7")).toEqual({ error: expect.stringMatching(/not running/) });
+  const lock = lockReviewService(paths.databaseFile)!;
   const stopIntake = await startPrIntake(paths.databaseFile, intakeHandlers(service));
   try {
     expect(await run("pr", "add", "7")).toBe("Added o/r#7. ReviewBuddy is taking a first look.\n");
     await service.turns.whenIdle("o/r#7");
     expect(agent.prompts.some((prompt) => prompt.includes("[skill:first-look]"))).toBe(true);
     expect(await run("pr", "add", "https://github.com/O/R/pull/7")).toBe("o/r#7 is already tracked.\n");
-    expect(await run("pr", "add", "https://github.com/o/r/stack/42")).toMatch(/Added 2 new/);
+    expect(await run("pr", "add", "https://github.com/o/r/stack/42")).toBe("o/r#8\no/r#9\n");
 
     expect(await run("issue", "add", "--pr", "7", "Batch the backfill")).toMatch(
       /Added issue #\d+ to o\/r#7/,
@@ -3532,6 +3533,26 @@ it("carries out CLI commands through the running service", async () => {
     expect(await run("pr", "drop", "9")).toBe("Stopped tracking o/r#9.\n");
     expect(await run("pr", "drop", "9")).toMatch(/o\/r#9 is not tracked/);
 
+    // Turn status comes from the service while it works, and from the database after.
+    const result = { body: expect.any(String), created_at: expect.any(String) };
+    expect(await json("pr", "latest", "7")).toEqual({ status: "finished", result });
+    let finish!: (error?: Error) => void;
+    const { runTurn } = agent;
+    agent.runTurn = ({ threadId }) =>
+      new Promise((resolve, reject) => {
+        finish = (error) => (error ? reject(error) : resolve({ threadId, text: "Second reply" }));
+      });
+    service.sendMessage("o/r#7", "Look again");
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    expect(await json("pr", "latest", "7")).toEqual({ status: "in progress", previous: result });
+    finish(new Error("no credits"));
+    await service.turns.whenIdle("o/r#7");
+    expect(await json("pr", "latest", "7")).toEqual({
+      status: "error",
+      error: expect.stringMatching(/could not run: no credits/),
+    });
+    agent.runTurn = runTurn;
+
     const added = await json("issue", "add", "--pr", "7", "Second");
     const issue = service.issues("o/r#7").find(({ body }) => body === "Second")!.id;
     expect(added).toEqual({ changed: true, pr: "o/r#7", issue });
@@ -3539,12 +3560,17 @@ it("carries out CLI commands through the running service", async () => {
     expect(await json("issue", "close", `${issue}`)).toEqual({ changed: false, pr: "o/r#7", issue });
     expect(await json("pr", "add", "7")).toEqual({ changed: false, pr: "o/r#7" });
     // PR 9 was dropped above; 7 and 8 are still tracked.
-    expect(await json("pr", "add", "https://github.com/o/r/stack/42")).toEqual({ changed: true, added: 1 });
+    expect(await json("pr", "add", "https://github.com/o/r/stack/42")).toEqual({
+      changed: true,
+      prs: ["o/r#9"],
+    });
+    expect(await json("pr", "add", "https://github.com/o/r/stack/42")).toEqual({ changed: false, prs: [] });
     expect(await json("pr", "close", "8")).toEqual({ changed: false, pr: "o/r#8" });
     expect(await json("pr", "close", "9")).toEqual({ changed: true, pr: "o/r#9" });
     expect(await json("pr", "drop", "9")).toEqual({ changed: true, pr: "o/r#9" });
   } finally {
     stopIntake();
+    lock.close();
     service.close();
     store.close();
   }

@@ -663,9 +663,12 @@ export function App(): ReactElement {
             const { key, added } = result;
             setSelectedKey(key);
             setToast(
-              added === 0
+              added?.length === 0
                 ? { kind: "info", message: "Already tracking this stack." }
-                : { kind: "success", message: `Now tracking ${added && added > 1 ? `${added} PRs` : key}.` },
+                : {
+                    kind: "success",
+                    message: `Now tracking ${added && added.length > 1 ? `${added.length} PRs` : key}.`,
+                  },
             );
           }}
         />

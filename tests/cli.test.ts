@@ -93,7 +93,13 @@ it("shows a PR's recommendation, issue counts, and latest reply", async () => {
     "```reviewbuddy-classification\n" +
     JSON.stringify({ section: "needsReview", tag: "", recommendation, reason, summary: "" }) +
     "\n```";
-  expect((await run("pr", "latest", "o/r#1")).stdout).toBe("No reply on o/r#1 yet.\n");
+  const latest = async () => JSON.parse((await run("pr", "latest", "o/r#1", "--json")).stdout);
+  expect(await latest()).toEqual({ status: "error" });
+  store.setFirstLookPending(key, true);
+  expect(await latest()).toEqual({ status: "in progress" });
+  store.addMessage(key, "system", "Codex could not run: no credits");
+  expect(await latest()).toEqual({ status: "error", error: "Codex could not run: no credits" });
+  store.setFirstLookPending(key, false);
   expect((await run("pr", "status", "o/r#1")).stdout).toMatch(/Recommendation: none yet/);
 
   store.addMessage(key, "agent", "First look\n\n" + classification("reject", "Breaks billing."));
@@ -108,6 +114,13 @@ it("shows a PR's recommendation, issue counts, and latest reply", async () => {
     issues: { open: 1, closed: 1 },
   });
   expect((await run("pr", "latest", "o/r#1")).stdout).toMatch(/\n\nAnswering your question\.\n$/);
+
+  const result = { body: "Answering your question.", created_at: expect.any(String) };
+  // A specialist's failure is not the turn's.
+  store.addMessage(key, "system", "DB could not run.");
+  expect(await latest()).toEqual({ status: "finished", result });
+  store.addMessage(key, "system", "Codex could not run: no credits");
+  expect(await latest()).toMatchObject({ status: "error" });
 
   store.movePr(key, "done", 0);
   expect((await run("pr", "list")).stdout).toBe("No tracked pull requests outside Done.\n");

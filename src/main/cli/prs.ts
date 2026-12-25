@@ -5,7 +5,8 @@ import { classificationReason, parseDirectives, withoutDirectives } from "../../
 import { RECOMMENDATION_TITLES, SECTION_TITLES } from "../../shared/types";
 import type { Recommendation, TrackedPr } from "../../shared/types";
 import { readIssues } from "../readIssues";
-import { readAgentReplies, readTrackedPrs } from "../readPrs";
+import { readAgentReplies, readLatestTurn, readTrackedPrs } from "../readPrs";
+import type { LatestTurn } from "../readPrs";
 import { readDatabase, trackedPr } from "./database";
 import { count, oneLine, wrapBody } from "./text";
 
@@ -82,24 +83,9 @@ export function prStatus(databaseFile: string, key: string): PrOverview {
   return readDatabase(databaseFile, (db) => overview(db, trackedPr(db, key)));
 }
 
-/** The agent's most recent reply in a PR's main conversation. */
-export interface LatestReply {
-  pr: string;
-  createdAt: string;
-  /** Markdown, without the blocks that are meant for ReviewBuddy. */
-  body: string;
-}
-
-/** Reads the latest reply, or null before the first one; throws when the PR is not tracked. */
-export function latestReply(databaseFile: string, key: string): LatestReply | null {
-  return readDatabase(databaseFile, (db) => {
-    const pr = trackedPr(db, key);
-    const [reply] = readAgentReplies(db, pr.key, 1);
-    if (!reply) return null;
-    // A reply may hold nothing but a classification, whose reason then says what the agent found.
-    const body = withoutDirectives(reply.body) || parseDirectives(reply.body).classification?.reason || "";
-    return { pr: pr.key, createdAt: reply.created_at, body };
-  });
+/** Reads how the latest turn on a PR went; throws when the PR is not tracked. */
+export function latestTurn(databaseFile: string, key: string, working: boolean): LatestTurn {
+  return readDatabase(databaseFile, (db) => readLatestTurn(db, trackedPr(db, key).key, working));
 }
 
 function ciText({ status, detail }: PrOverview["ci"]): string {
@@ -163,8 +149,18 @@ export function formatPrStatus(pr: PrOverview, width: number): string {
 }
 
 /** Formats `pr latest`. */
-export function formatLatest(key: string, reply: LatestReply | null, width: number): string {
-  if (!reply) return `No reply on ${key} yet.`;
-  const at = new Date(reply.createdAt).toLocaleString();
-  return [`${reply.pr}  ${at}`, "", ...(reply.body ? wrapBody(reply.body, width) : ["(no text)"])].join("\n");
+export function formatLatest(key: string, turn: LatestTurn, width: number): string {
+  if (turn.status === "error")
+    return [`${key}  Error`, "", ...wrapBody(turn.error || "The latest turn failed.", width)].join("\n");
+  const reply = turn.status === "finished" ? turn.result : turn.previous;
+  const progress = turn.status === "in progress" ? "In progress" : "";
+  if (!reply) return `${key}  ${progress}`;
+  const at = new Date(reply.created_at).toLocaleString();
+  // A reply may hold nothing but a classification, whose reason then says what the agent found.
+  const body = withoutDirectives(reply.body) || parseDirectives(reply.body).classification?.reason;
+  return [
+    `${key}  ${progress ? `${progress}. Previous reply, ${at}:` : at}`,
+    "",
+    ...(body ? wrapBody(body, width) : ["(no text)"]),
+  ].join("\n");
 }

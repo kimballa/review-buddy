@@ -11,7 +11,7 @@ import type { AppPaths } from "../paths";
 import { isServiceRunning, stopRunningService } from "../reviewServiceLock";
 import { checkToolPath } from "../toolPaths";
 import { formatIssues, listIssues } from "./issueList";
-import { formatLatest, formatPrList, formatPrStatus, latestReply, listPrs, prStatus } from "./prs";
+import { formatLatest, formatPrList, formatPrStatus, latestTurn, listPrs, prStatus } from "./prs";
 import { daemonLogFile, startDaemon } from "./service";
 
 const USAGE = `Usage: review-buddy <command> [options]
@@ -23,11 +23,12 @@ Service:
 
 Pull requests:
   pr list [--all]             List tracked pull requests; --all includes Done
-  pr add <pr or URL>          Track a pull request and start its first look
+  pr add <pr or URL>          Track a pull request and start its first look; a stack
+                              URL adds the whole stack and prints each new one
   pr drop <pr>                Stop tracking a pull request
   pr close <pr>               Move a pull request to Done (it stays as it is on GitHub)
   pr status <pr>              Show the recommendation, issue counts, CI, and summary
-  pr latest <pr>              Show ReviewBuddy's latest reply
+  pr latest <pr>              Show the latest turn's status and reply
 
 Issues:
   issue list [--all] [--pr <pr>]
@@ -129,6 +130,12 @@ async function change(call: Invocation, command: ServiceCommand): Promise<string
   return show(call, result.data, () => result.message);
 }
 
+async function isWorking(databaseFile: string, pr: string): Promise<boolean> {
+  const result = await commandThroughApp(databaseFile, { type: "pr-activity", pr });
+  if (!result.ok) throw new Error(result.error);
+  return !!result.data.working;
+}
+
 function show<T>(call: Invocation, value: T, format: (value: T) => string): string {
   return call.json ? JSON.stringify(value, null, 2) : format(value);
 }
@@ -192,8 +199,11 @@ const COMMANDS: Record<string, Command> = {
     argument: "a pull request",
     run: async (call) => {
       const key = await fullKey(call.argument, call.env);
-      return show(call, latestReply(call.env.paths.databaseFile, key), (reply) =>
-        formatLatest(key, reply, call.width),
+      const { databaseFile } = call.env.paths;
+      // Asked before reading, so a turn that ends in between is not reported as an older reply.
+      const working = isServiceRunning(databaseFile) && (await isWorking(databaseFile, key));
+      return show(call, latestTurn(databaseFile, key, working), (turn) =>
+        formatLatest(key, turn, call.width),
       );
     },
   },

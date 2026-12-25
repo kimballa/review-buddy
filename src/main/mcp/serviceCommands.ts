@@ -11,6 +11,8 @@ export const commandSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("pr-add"), pr }),
   z.strictObject({ type: z.literal("pr-drop"), pr }),
   z.strictObject({ type: z.literal("pr-close"), pr }),
+  /** Changes nothing: asks whether a turn is under way, which is not in the database. */
+  z.strictObject({ type: z.literal("pr-activity"), pr }),
   z.strictObject({ type: z.literal("issue-add"), pr, body: z.string().trim().min(1).max(32_000) }),
   z.strictObject({ type: z.literal("issue-close"), id: z.int().positive() }),
 ]);
@@ -23,8 +25,10 @@ const commandDataSchema = z.object({
   pr: z.string().optional(),
   /** The issue's number, for the issue commands. */
   issue: z.number().optional(),
-  /** How many PRs a stack added. */
-  added: z.number().optional(),
+  /** Keys of the PRs a stack added; PRs already tracked are left out. */
+  prs: z.array(z.string()).optional(),
+  /** For `pr-activity`: whether a turn is running or queued. */
+  working: z.boolean().optional(),
 });
 
 export const commandResultSchema = z.discriminatedUnion("ok", [
@@ -40,11 +44,11 @@ async function addPr(service: ReviewService, input: string): Promise<CommandResu
   const result = parsed.stack ? await service.addPr(input) : await service.trackPr(parsed.ref);
   if (!result.ok) return result;
   if (parsed.stack) {
-    const added = result.added ?? 0;
+    const prs = result.added ?? [];
     return {
       ok: true,
-      message: `Added ${added} new pull request(s) from the stack.`,
-      data: { changed: added > 0, added },
+      message: prs.length ? prs.join("\n") : "Every pull request in the stack is already tracked.",
+      data: { changed: prs.length > 0, prs },
     };
   }
   return {
@@ -79,6 +83,14 @@ export async function runServiceCommand(
   if (!tracked) return { ok: false, error: `${prKey(parsed.ref)} is not tracked in ReviewBuddy.` };
   const { key } = tracked;
   switch (command.type) {
+    case "pr-activity": {
+      const working = service.isWorking(key);
+      return {
+        ok: true,
+        message: working ? "Working." : "Idle.",
+        data: { changed: false, pr: key, working },
+      };
+    }
     case "pr-drop":
       service.stopTracking(key);
       return { ok: true, message: `Stopped tracking ${key}.`, data: { changed: true, pr: key } };
