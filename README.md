@@ -67,7 +67,7 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
   sections. Closed and merged PRs move to Done automatically and stop being polled.
 - The right pane is a conversation with the agent: first look, follow-ups, your questions, and an
   activity feed. The agent revisits its recommendation when new commits arrive.
-  - Type `/` in the composer to search skills. Use ↑ and ↓ to choose one, Enter or Tab to insert it, and Escape to dismiss.
+- Type `/` in the composer to search skills.
 - Ask ReviewBuddy in chat to launch a specialist reviewer for a focused review.
 - Agents tag PRs and give you a short read on what changed and where to look.
 - Use **+ TAG** (in the PR row or the conversation header) to add your own tags beside
