@@ -119,6 +119,7 @@ import {
 import { formatMemories, globalMemoriesDir, loadMemories, saveMemory } from "./memories";
 import { hasMcp, registerMcp } from "./mcp/mcpSetup";
 import { ReviewWave, type ReviewSnapshot } from "./reviewWave";
+import { isCodexInstalled, resolveClaudePath } from "./toolPaths";
 import { TurnQueue } from "./turnQueue";
 import type { TurnJob } from "./turnQueue";
 
@@ -1343,6 +1344,8 @@ export class ReviewService {
       if (!this.config.repositories[pr.repo.toLowerCase()]?.workingDirectory) eligible.push("checkout");
       else if (!reviewersFor(this.config.reviewAgents, pr.repo).length) eligible.push("reviewers");
     }
+    const { codex, claude } = this.config;
+    if (!demo && isCodexInstalled(codex.path) && resolveClaudePath(claude.path).ok) eligible.push("platform");
     return store.showTip(key, eligible, this.now().toLocaleDateString("sv-SE"));
   }
 

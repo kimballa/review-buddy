@@ -110,6 +110,17 @@ export function resolveCodexPath(
     : { ok: true, path: undefined, source: "sdk" };
 }
 
+/**
+ * Whether the user has a Codex CLI: `[codex] path`, or `codex` on PATH. The one installed with the SDK
+ * does not count, since every source checkout has it.
+ *
+ * @param configured `[codex] path`; empty means "find it".
+ */
+export function isCodexInstalled(configured: string): boolean {
+  const codex = resolveCodexPath(configured);
+  return codex.ok && (codex.source === "config" || codex.source === "path");
+}
+
 function bundledCodexPath(): string | undefined {
   if (process.platform === "win32") return undefined;
   try {

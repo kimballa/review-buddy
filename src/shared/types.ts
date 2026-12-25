@@ -69,7 +69,7 @@ export interface Chat {
   title: string;
   done: boolean;
 }
-export type Tip = "mcp" | "checkout" | "reviewers";
+export type Tip = "mcp" | "checkout" | "reviewers" | "platform";
 
 /** One pull request tracked in the queue, as persisted in the state database. */
 export interface TrackedPr {

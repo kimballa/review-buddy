@@ -45,6 +45,7 @@ import type {
   ThemePreference,
 } from "../shared/types";
 import { log } from "./log";
+import { isCodexInstalled, resolveClaudePath } from "./toolPaths";
 
 /** Settings from the `[codex]` or `[claude]` table. */
 export interface PlatformConfig {
@@ -209,6 +210,13 @@ export function defaultConfig(): AppConfig {
     },
     tools: { ghPath: "" },
   };
+}
+
+/** Defaults for a new config file, with Claude as the agent when it is the only one installed. */
+function firstConfig(): AppConfig {
+  const defaults = defaultConfig();
+  const onlyClaude = !isCodexInstalled("") && resolveClaudePath("").ok;
+  return onlyClaude ? { ...defaults, agentPlatform: "claude" } : defaults;
 }
 
 function str(value: unknown, fallback: string): string {
@@ -929,7 +937,8 @@ export class ConfigFile {
   }
 
   /**
-   * Loads the configuration, writing a commented default file when none exists.
+   * Loads the configuration, writing a commented default file when none exists. That file's agent
+   * depends on which CLIs are on PATH, so load the login shell's PATH first.
    *
    * @returns The configuration; defaults (with `loadError` set) when loading fails. A file that could
    *   not be read leaves the platform `unknown`.
@@ -941,15 +950,16 @@ export class ConfigFile {
         log.info("config", `loaded ${this.path}`);
         return config;
       }
-      const defaults = defaultConfig();
+      const defaults = firstConfig();
       this.save(defaults);
-      log.info("config", `created default config ${this.path}`);
+      log.info("config", `created default config ${this.path} for ${defaults.agentPlatform}`);
       return defaults;
     } catch (error: unknown) {
-      const agentPlatform = this.loadError ? "unknown" : "codex";
+      const defaults = firstConfig();
+      const agentPlatform = this.loadError ? "unknown" : defaults.agentPlatform;
       this.loadError ||= `Could not create the config file at ${this.path}.`;
       log.error("config", `ignoring invalid config ${this.path}; using defaults and refusing to save`, error);
-      return { ...defaultConfig(), agentPlatform };
+      return { ...defaults, agentPlatform };
     }
   }
 

@@ -4381,11 +4381,14 @@ it("adds a checkout and reviewer only on approval and preserves other repo setti
   store.close();
 });
 
-it("chooses tips from Codex registration, checkout and applicable reviewers", async () => {
+it("chooses tips from Codex registration, checkout, applicable reviewers and installed agents", async () => {
   const store = await Store.open(":memory:");
   const codexHome = join(dir, "codex");
   mkdirSync(codexHome);
   vi.stubEnv("CODEX_HOME", codexHome);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  vi.stubEnv("PATH", bin);
   try {
     const service = makeService(store);
     const chat = service.newChat();
@@ -4407,6 +4410,10 @@ it("chooses tips from Codex registration, checkout and applicable reviewers", as
     expect(service.showTip(add(2))).toBe("reviewers");
     service.saveReviewers([{ repo: "", name: "DB", instruction: "Check locks", trigger: "sql" }]);
     expect(service.showTip(add(3))).toBeNull();
+    writeFileSync(join(bin, "claude"), "", { mode: 0o755 });
+    expect(service.showTip(add(4))).toBeNull();
+    writeFileSync(join(bin, "codex"), "", { mode: 0o755 });
+    expect(service.showTip(add(5))).toBe("platform");
   } finally {
     vi.unstubAllEnvs();
     store.close();

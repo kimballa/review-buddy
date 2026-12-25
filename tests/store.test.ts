@@ -140,6 +140,7 @@ describe("SQLite migrations", () => {
       "030-integer-keys",
       "031-agent-threads",
       "032-superseded-threads",
+      "033-platform-tip",
     ]);
     expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_context'").get()).toBeUndefined();
     check.close();
@@ -498,6 +499,8 @@ it("persists one card per conversation, with daily and permanent suppression acr
   expect(reopened.showTip("chat:a", ["mcp", "checkout"], "2026-01-02")).toBeNull();
   expect(reopened.showTip("chat:c", ["checkout", "mcp"], "2026-01-02")).toBe("mcp");
   expect(reopened.showTip("chat:c", ["mcp"], "2026-01-03")).toBeNull();
+  reopened.createChat("chat:d");
+  expect(reopened.showTip("chat:d", ["platform"], "2026-01-03")).toBe("platform");
   reopened.close();
 });
 

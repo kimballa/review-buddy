@@ -151,7 +151,9 @@ messages.
 
 To try the other agent for one background run, use `review-buddy start -X:agent_platform=claude`.
 
-**Codex** (the default)
+On first startup ReviewBuddy picks Codex, or Claude if that is the only one installed.
+
+**Codex**
 
 1. Install the Codex CLI: `npm install -g @openai/codex` or `brew install codex`.
 2. Run `codex login`.

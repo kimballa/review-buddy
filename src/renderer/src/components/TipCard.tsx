@@ -5,6 +5,8 @@ const tips: Record<Tip, string> = {
   mcp: "Use /setup-mcp to let Codex or Claude Code read your ReviewBuddy findings.",
   checkout: "Send /connect-repo with the local checkout path so ReviewBuddy can inspect this repository.",
   reviewers: "Try /propose-reviewers to design specialist reviewers for this codebase.",
+  platform:
+    "Codex and Claude are both installed. Switch between them under Edit config → Agent → Platform, then restart.",
 };
 
 export function TipCard({
