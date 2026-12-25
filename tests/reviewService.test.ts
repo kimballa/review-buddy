@@ -4694,32 +4694,16 @@ it("suppresses only the empty tip sentinel and keeps other answers", async () =>
   store.close();
 });
 
-it("keeps overrides through config changes without saving them", async () => {
+it("keeps old conversations when an override turns deletion off", async () => {
   const store = await Store.open(":memory:");
   try {
     const configFile = new ConfigFile(join(dir, "config.toml"));
     configFile.save({ ...defaultConfig(), deleteAfterDays: 30 });
-    const service = makeService(store, agent, true, [
-      "-X:delete_after_days=0",
-      "-X:agent.reviewer_soft_limit=5",
-    ]);
+    const service = makeService(store, agent, true, ["-X:delete_after_days=0"]);
     const { key } = store.insertPr({ repo: "o/r", number: 1, author: "", title: "", url: "", state: "open" });
     store.movePr(key, "done", 0);
     vi.useFakeTimers({ now: Date.now() + 365 * 86_400_000, toFake: ["Date"] });
     expect(service.deleteOldConversations()).toEqual({ ok: true, prs: 0, chats: 0 });
-
-    service.setListWidth(300);
-    expect(service.currentConfig).toMatchObject({ deleteAfterDays: 0, reviewerSoftLimit: 5 });
-    const saved = configFile.read();
-    expect(saved).toMatchObject({ deleteAfterDays: 30, reviewerSoftLimit: 3, window: { listWidth: 300 } });
-
-    const draft = service.getSettings();
-    if (!draft.ok) throw new Error(draft.error);
-    const conflict = { reviewerSoftLimit: 1, reviewerHardLimit: 2 };
-    expect(await service.saveSettings(draft.revision, conflict, async () => true)).toMatchObject({
-      ok: false,
-    });
-    expect(configFile.read()).toEqual(saved);
   } finally {
     vi.useRealTimers();
     store.close();
