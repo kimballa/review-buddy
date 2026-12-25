@@ -42,7 +42,7 @@ import {
 import { FakeAgent } from "../src/main/agents/fakeAgent";
 import { ConfigFile, defaultConfig } from "../src/main/config";
 import { applyOverrides, parseOverrides } from "../src/main/configOverrides";
-import { GhCliClient, GhCommentError } from "../src/main/github";
+import { GitHubCli, GhCommentError } from "../src/main/github";
 import { log } from "../src/main/log";
 import { loadMemories, saveMemory } from "../src/main/memories";
 import { ReviewService } from "../src/main/reviewService";
@@ -236,7 +236,7 @@ function makeService(
     promptsDir: dir,
     personalSkillRoots: [join(dir, "skills")],
     store,
-    github: new GhCliClient(stubGh),
+    github: new GitHubCli(stubGh),
     agent: reviewAgent,
     inactiveAgents,
     configFile,
@@ -288,11 +288,11 @@ it("adds a PR and starts one first look through MCP, including concurrent and re
   const client = new Client({ name: "test", version: "1" });
   const key = "o/r#7";
   const track = vi.spyOn(service, "trackPr");
-  const originalFetchPr = GhCliClient.prototype.fetchPr;
+  const originalFetchPr = GitHubCli.prototype.fetchPr;
   let releaseFetch!: () => void;
   const held = new Promise<void>((resolve) => (releaseFetch = resolve));
-  const fetchPr = vi.spyOn(GhCliClient.prototype, "fetchPr").mockImplementationOnce(async function (
-    this: GhCliClient,
+  const fetchPr = vi.spyOn(GitHubCli.prototype, "fetchPr").mockImplementationOnce(async function (
+    this: GitHubCli,
     ...args
   ) {
     await held;
@@ -2719,12 +2719,12 @@ describe("chat review controls", () => {
   it("ignores a stale poll after restoration and reviews same-head activity once", async () => {
     const { store, service } = await setup();
     const before = agent.prompts.length;
-    const old = await new GhCliClient(stubGh).fetchPr({ repo: "o/r", number: 7 }, "reviewer");
+    const old = await new GitHubCli(stubGh).fetchPr({ repo: "o/r", number: 7 }, "reviewer");
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const fetch = vi.spyOn(GhCliClient.prototype, "fetchPr").mockImplementationOnce(async () => {
+    const fetch = vi.spyOn(GitHubCli.prototype, "fetchPr").mockImplementationOnce(async () => {
       await gate;
       return { ...old, headSha: "obsolete" };
     });
@@ -3302,7 +3302,7 @@ describe("chat review controls", () => {
       pr.comments = 3;
       await service.pollPr(key);
       if (kind === "new revision") {
-        vi.spyOn(GhCliClient.prototype, "fetchCompareDiff").mockRejectedValueOnce(
+        vi.spyOn(GitHubCli.prototype, "fetchCompareDiff").mockRejectedValueOnce(
           new Error("Compare diff temporarily unavailable"),
         );
         service.resumeTurns(key);
@@ -3601,9 +3601,9 @@ it("carries out CLI commands through the running service", async () => {
     // One PR of a stack failing still reports the ones that were added.
     await run("pr", "drop", "8");
     await run("pr", "drop", "9");
-    const fetched = GhCliClient.prototype.fetchPr;
-    const failing = vi.spyOn(GhCliClient.prototype, "fetchPr").mockImplementation(function (
-      this: GhCliClient,
+    const fetched = GitHubCli.prototype.fetchPr;
+    const failing = vi.spyOn(GitHubCli.prototype, "fetchPr").mockImplementation(function (
+      this: GitHubCli,
       ref,
       ...rest
     ) {

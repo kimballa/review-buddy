@@ -8,6 +8,7 @@ restart ReviewBuddy. The app saves each field as you leave it, and saving regene
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `agent_platform` | `"codex"` | Program that reviews PRs: `codex`, `claude`, or `fake` (canned replies). Any other value keeps the agent off |
+| `github_adapter` | `"gh"` | How GitHub is reached: `gh`, or `claude-cloud` in a Claude Code cloud session, whose proxy refuses GraphQL |
 | `default_repo` | `""` | `owner/name` used for bare PR numbers |
 | `theme` | `"system"` | `system`, `light`, or `dark` (also set from the top bar) |
 | `cursor` | `"bar"` | Chat composer cursor shape (`bar`, `block`, or `underscore`) |
@@ -43,8 +44,8 @@ that directory when you stop tracking the PR.
 Set `gh_path`, `[codex] path`, or `[claude] path` only if ReviewBuddy cannot find that program, or you want a specific one.
 Use an absolute path or a path starting with `~/`. Run `which gh` (or `which codex`, `which claude`) in a terminal to
 find the path. An invalid path shows up in the GitHub banner (for `gh_path`) or as a failed agent
-turn (for an agent's path). Restart ReviewBuddy after changing tool paths, the agent platform, or the GitHub
-token. Model, reasoning, sandbox, and network changes made in **Edit config** apply on the next
+turn (for an agent's path). Restart ReviewBuddy after changing tool paths, the agent platform, the GitHub adapter, or the
+GitHub token. Model, reasoning, sandbox, and network changes made in **Edit config** apply on the next
 agent turn.
 
 ## Overrides for one run

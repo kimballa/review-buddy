@@ -6,7 +6,7 @@ import type { CheckContext } from "../shared/ciStatus";
 import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
 import type { CiResult, MessageRole, PrRef, PrState, SectionId, ToolCallDetails } from "../shared/types";
 import { issueDiscussion } from "../shared/issueDiscussion";
-import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot, ReviewPatch } from "./github";
+import type { ChangedFile, GitHubAdapter, IncrementCheck, PrSnapshot, ReviewPatch } from "./github";
 import type { Store } from "./store";
 
 interface DemoPr {
@@ -244,7 +244,7 @@ const DEMO_AUTH_ERRORS: Readonly<Record<GhAuthProblem, string>> = {
 };
 
 /** Fake GitHub serving the seeded demo PRs; running CI completes after a few polls. */
-export class DemoGitHub implements GitHubClient {
+export class DemoGitHub implements GitHubAdapter {
   private readonly polls: Map<string, number> = new Map();
   private readonly authFailure: GhAuthProblem | undefined;
 

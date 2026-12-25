@@ -9,8 +9,9 @@ import { CodexAgent } from "./agents/codexAgent";
 import { FakeAgent } from "./agents/fakeAgent";
 import { UnavailableAgent } from "./agents/unavailableAgent";
 import type { AppConfig } from "./config";
-import { GhCliClient, ghRunner } from "./github";
-import type { GhRunner, GitHubClient } from "./github";
+import { GitHubCli, ghRunner } from "./github";
+import { GitHubClaudeCloud } from "./githubClaudeCloud";
+import type { GhRunner, GitHubAdapter } from "./github";
 import { log } from "./log";
 import type { AppPaths } from "./paths";
 import type { ReviewServiceDeps } from "./reviewService";
@@ -118,12 +119,12 @@ export function createAgents(
   };
 }
 
-export function createGitHub(config: AppConfig): GitHubClient {
+export function createGitHub(config: AppConfig): GitHubAdapter {
   const gh: ToolPathCheck = checkToolPath(config.tools.ghPath, "[tools] gh_path");
   if (!gh.ok) log.warn("app", gh.error);
   // A bad gh_path fails every call with an error naming the key; the auth banner reports it.
   const run: GhRunner = gh.ok ? ghRunner(gh.path ?? "gh") : () => Promise.reject(new Error(gh.error));
-  return new GhCliClient(run);
+  return config.githubAdapter === "claude-cloud" ? new GitHubClaudeCloud(run) : new GitHubCli(run);
 }
 
 /** Logs which gh and agent binaries will run; called once the login-shell PATH is in place. */
@@ -133,6 +134,7 @@ export function logToolPaths(config: AppConfig, packaged: boolean): void {
     const resolved: string = gh.path ?? findOnPath("gh") ?? "not found on PATH";
     log.info("app", `gh: ${resolved}${gh.path ? " (from [tools] gh_path)" : ""}`);
   }
+  log.info("app", `github adapter: ${config.githubAdapter}`);
   log.info("app", `agent platform: ${config.agentPlatform}`);
   if (config.agentPlatform === "claude") {
     const claude = resolveClaudePath(config.claude.path);

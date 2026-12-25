@@ -13,11 +13,11 @@ import { diffFileContents, hasAllHunks, patchFromFiles } from "./filePatch";
 
 const GITHUB_HOST = "github.com";
 export const MAX_PR_DIFF_FILES = 300;
-const FILES_PER_PAGE = 100;
-const MAX_LISTED_FILES = 3_000;
+export const FILES_PER_PAGE = 100;
+export const MAX_LISTED_FILES = 3_000;
 const MAX_RECONSTRUCTED_HUNK_BYTES = 32 * 1024 * 1024;
 const MAX_RECONSTRUCTED_BLOB_RESPONSE = 16 * 1024 * 1024;
-const FILE_FIELDS = ".[] | {filename, previous_filename, status, patch, additions, deletions, sha}";
+export const FILE_FIELDS = ".[] | {filename, previous_filename, status, patch, additions, deletions, sha}";
 
 export function isDiffTooLarge(error: unknown): boolean {
   return (
@@ -134,8 +134,8 @@ export function diffAnchor(path: string): string {
   return `diff-${createHash("sha256").update(path).digest("hex")}`;
 }
 
-/** GitHub operations ReviewBuddy needs; implemented by `gh` and by a demo fake. */
-export interface GitHubClient {
+/** GitHub operations ReviewBuddy needs; implemented over `gh` and by a demo fake. */
+export interface GitHubAdapter {
   /** Fetches the PR numbers in a stack, in GitHub's order. */
   fetchStack(repo: string, stackNumber: number): Promise<number[]>;
   /**
@@ -348,9 +348,9 @@ function commentError(error: ExecFileException, stderr: string): GhCommentError 
   return new GhCommentError(COMMENT_OUTCOME_UNKNOWN, true);
 }
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
-function obj(value: unknown): Json {
+export function obj(value: unknown): Json {
   return typeof value === "object" && value !== null ? (value as Json) : {};
 }
 
@@ -359,7 +359,7 @@ function nodes(value: unknown): Json[] {
   return Array.isArray(list) ? list.map(obj) : [];
 }
 
-function text(value: unknown): string {
+export function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
@@ -505,13 +505,13 @@ export function parsePrResponse(
   };
 }
 
-/** GitHub client backed by the `gh` CLI and its existing authentication. */
-export class GhCliClient implements GitHubClient {
-  private readonly run: GhRunner;
+/** GitHub access through the `gh` CLI and its existing authentication. */
+export class GitHubCli implements GitHubAdapter {
+  protected readonly run: GhRunner;
   private cachedLogin: string = "";
 
   /**
-   * Creates a client.
+   * Creates an adapter.
    *
    * @param run Command runner; tests inject a stub.
    */
@@ -541,24 +541,7 @@ export class GhCliClient implements GitHubClient {
 
   /** @inheritdoc */
   async fetchPr(ref: PrRef, reviewerLogin: string, previousHeadSha?: string): Promise<PrSnapshot> {
-    const [owner, name] = ref.repo.split("/");
-    const stdout: string = await this.run([
-      "api",
-      "graphql",
-      "-f",
-      `query=${PR_QUERY}`,
-      // -f keeps owner/name as strings even when they look numeric; -F types the number.
-      "-f",
-      `owner=${owner}`,
-      "-f",
-      `name=${name}`,
-      "-F",
-      `number=${ref.number}`,
-      "-F",
-      `hasPrevious=${previousHeadSha ? "true" : "false"}`,
-      ...(previousHeadSha ? ["-f", `previousOid=${previousHeadSha}`] : []),
-    ]);
-    const response: unknown = JSON.parse(stdout);
+    const response: unknown = await this.queryPr(ref, previousHeadSha);
     const repository = obj(obj(obj(response).data).repository);
     const pr = obj(repository.pullRequest);
     const head = obj(nodes(pr.commits)[0]?.commit);
@@ -579,6 +562,28 @@ export class GhCliClient implements GitHubClient {
       snapshot.previousHeadCiUnavailable = true;
     }
     return snapshot;
+  }
+
+  /** Reads the PR with `PR_QUERY`, returning the response as `parsePrResponse` takes it. */
+  protected async queryPr(ref: PrRef, previousHeadSha?: string): Promise<unknown> {
+    const [owner, name] = ref.repo.split("/");
+    const stdout: string = await this.run([
+      "api",
+      "graphql",
+      "-f",
+      `query=${PR_QUERY}`,
+      // -f keeps owner/name as strings even when they look numeric; -F types the number.
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `name=${name}`,
+      "-F",
+      `number=${ref.number}`,
+      "-F",
+      `hasPrevious=${previousHeadSha ? "true" : "false"}`,
+      ...(previousHeadSha ? ["-f", `previousOid=${previousHeadSha}`] : []),
+    ]);
+    return JSON.parse(stdout);
   }
 
   private async workflowRunInfo(repo: string, commit: Json): Promise<Map<string, WorkflowRunInfo> | null> {
@@ -620,16 +625,21 @@ export class GhCliClient implements GitHubClient {
 
   /** @inheritdoc */
   async fetchChangedFiles(ref: PrRef, headSha: string): Promise<ChangedFile[]> {
-    const stdout: string = await this.run([
+    const stdout: string = await this.listFiles(ref);
+    const currentHead = await this.run(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", ".head.sha"]);
+    if (currentHead.trim() !== headSha) throw new Error("The PR head changed while loading the diff.");
+    return this.parseChangedFiles(stdout);
+  }
+
+  /** Lists every changed file, one `FILE_FIELDS` JSON object per line. */
+  protected listFiles(ref: PrRef): Promise<string> {
+    return this.run([
       "api",
       "--paginate",
       `repos/${ref.repo}/pulls/${ref.number}/files?per_page=${FILES_PER_PAGE}`,
       "--jq",
       FILE_FIELDS,
     ]);
-    const currentHead = await this.run(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", ".head.sha"]);
-    if (currentHead.trim() !== headSha) throw new Error("The PR head changed while loading the diff.");
-    return this.parseChangedFiles(stdout);
   }
 
   private parseChangedFiles(stdout: string): ChangedFile[] {
@@ -846,12 +856,17 @@ export class GhCliClient implements GitHubClient {
    */
   async authStatus(): Promise<GhAuthStatus> {
     try {
-      await this.run(["auth", "status", "--hostname", GITHUB_HOST]);
+      await this.checkAuth();
       return { problem: "none", detail: "" };
     } catch (error: unknown) {
       const message: string = error instanceof Error ? error.message : String(error);
       const problem: GhAuthProblem | undefined = classifyGhError(message);
       return problem ? { problem, detail: ghErrorDetail(message) } : { problem: "none", detail: "" };
     }
+  }
+
+  /** Fails when `gh` cannot reach GitHub as a signed-in user. */
+  protected async checkAuth(): Promise<void> {
+    await this.run(["auth", "status", "--hostname", GITHUB_HOST]);
   }
 }

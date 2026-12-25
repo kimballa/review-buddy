@@ -94,12 +94,16 @@ export interface ToolsConfig {
   ghPath: string;
 }
 
+/** How GitHub is reached: `gh` as it is, or REST only for Claude Code cloud sessions. */
+export type GitHubAdapterName = "gh" | "claude-cloud";
+
 /** Parsed preferences with defaults applied. */
 export interface AppConfig {
   /** Agent program to run. `unknown` when the config could not be loaded, which keeps the agent off. */
   agentPlatform: AgentPlatform | "unknown";
   codex: PlatformConfig;
   claude: PlatformConfig;
+  githubAdapter: GitHubAdapterName;
   reviewAgents: Reviewer[];
   autoApprove: boolean;
   permissionPanelTimeout: number;
@@ -176,6 +180,7 @@ export function defaultConfig(): AppConfig {
     agentPlatform: "codex",
     codex: { path: "", model: "", reasoningEffort: "" },
     claude: { path: "", model: "", reasoningEffort: "" },
+    githubAdapter: "gh",
     reviewAgents: [],
     autoApprove: false,
     permissionPanelTimeout: 120,
@@ -236,6 +241,12 @@ function parsePlatform(value: unknown, legacyKind: unknown): AgentPlatform {
   throw new ConfigValueError('agent_platform must be "codex" or "claude".');
 }
 
+function parseGitHubAdapter(value: unknown): GitHubAdapterName {
+  if (value === undefined) return "gh";
+  if (value === "gh" || value === "claude-cloud") return value;
+  throw new ConfigValueError('github_adapter must be "gh" or "claude-cloud".');
+}
+
 /** Reads a platform's table; `legacy` has the values of keys it replaced. */
 function parsePlatformConfig(value: unknown, legacy: Partial<PlatformConfig> = {}): PlatformConfig {
   const { path, model, reasoning } = table(value);
@@ -290,6 +301,7 @@ export function parseConfig(text: string): AppConfig {
       reasoningEffort: str(data.reasoning, str(agent.reasoning_effort, "")),
     }),
     claude: parsePlatformConfig(data.claude),
+    githubAdapter: parseGitHubAdapter(data.github_adapter),
     reviewAgents: parseReviewers(data),
     autoApprove: agent.auto_approve === true,
     permissionPanelTimeout:
@@ -392,6 +404,10 @@ export function renderConfig(config: AppConfig): string {
 
 # Program that reviews PRs: "codex" or "claude", which run your own CLI and login. Restart to apply.
 agent_platform = ${tomlValue(config.agentPlatform)}
+
+# How to reach GitHub: "gh", or "claude-cloud" in a Claude Code cloud session, whose proxy refuses
+# GraphQL. Restart to apply.
+github_adapter = ${tomlValue(config.githubAdapter)}
 
 # Repository used when you add a bare PR number, e.g. "kimballa/review-buddy".
 default_repo = ${tomlValue(config.defaultRepo)}
@@ -811,6 +827,7 @@ export function applySettings(config: AppConfig, value: unknown, baseline: AppCo
 export function executionSettings(config: AppConfig): string {
   return JSON.stringify([
     config.tools.ghPath,
+    config.githubAdapter,
     config.agentPlatform,
     config.codex.path,
     config.claude.path,

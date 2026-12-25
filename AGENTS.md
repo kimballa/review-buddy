@@ -75,7 +75,7 @@ Start the daemon with the line for your environment (it installs and builds firs
 
 ```sh
 # Claude Code cloud. Claude's sandbox needs: apt-get install -y bubblewrap socat
-bin/review-buddy-prod start -X:agent_platform=claude -X:claude.model=sonnet
+bin/review-buddy-prod start -X:agent_platform=claude -X:claude.model=sonnet -X:github_adapter=claude-cloud
 # OpenAI Codex cloud
 bin/review-buddy-prod start -X:agent_platform=codex -X:codex.model=gpt-6.2-sol
 ```
@@ -88,9 +88,6 @@ bin/review-buddy pr latest <pr> --json   # repeat until status is not "in progre
 bin/review-buddy issue list --pr <pr>
 bin/review-buddy stop                    # when finished, if you started it
 ```
-
-Known limit: Claude Code cloud's GitHub proxy refuses GraphQL, which ReviewBuddy uses to fetch PRs, so
-`pr add` fails there until ReviewBuddy can fetch without it.
 
 ### MCP
 
