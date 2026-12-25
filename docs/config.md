@@ -30,7 +30,7 @@ restart ReviewBuddy. The app saves each field as you leave it, and saving regene
 | `[agent] max_patch_preview_bytes` | `120000` | Maximum UTF-8 bytes of patch text in a prompt |
 | `[agent] max_patch_preview_lines` | `3000` | Maximum lines of patch text in a prompt |
 | `[agent] max_patch_api_calls` | `100` | Maximum GitHub requests to reconstruct an unavailable patch, including file-list pages and individual file reads |
-| `[agent] max_tool_calls` | `""` | Best-effort agent tool call limit per turn. Empty leaves the turn uncapped. Zero disables tools |
+| `[agent] max_tool_calls` | `""` | Best-effort agent tool call limit per turn. Empty leaves the turn uncapped. Zero disables tools, and puts the skills a prompt names into the prompt |
 | `[agent] patch_temp_directory` | `""` | Absolute parent directory for full patch files. Empty uses the OS temp directory |
 | `[agent] sandbox_mode` | `"read-only"` | `read-only`, `workspace-write`, or `danger-full-access`. See [Sandbox modes](#sandbox-modes) |
 | `[agent] network_access` | `false` | Enables shell networking in `workspace-write` mode. The `read-only` sandbox restricts networking and `danger-full-access` leaves it unrestricted |
@@ -63,12 +63,12 @@ the same on both.
 
 | Mode | Codex | Claude |
 | --- | --- | --- |
-| `read-only` | Files and commands are read-only, with no network | No file editing tools. Commands run in Claude's sandbox with no network, in a temporary folder |
+| `read-only` | Files and commands are read-only, with no network | No file editing tools. Commands run in Claude's sandbox with no network, and can write only temporary files |
 | `workspace-write` | Can write in ReviewBuddy's runtime directory | Can write in ReviewBuddy's runtime directory, and can ask you to approve other edits |
 | `danger-full-access` | No sandbox | No sandbox and no permission prompts |
 
 On Claude, your own Claude Code settings also apply. Anything they allow, such as `Read(//**)`, is allowed
-in reviews without asking. Claude's sandbox covers only shell commands. Those cannot write to the
+in reviews without asking. Approving a request covers that one call. Claude's sandbox covers only shell commands. Those cannot write to the
 checkout, or read your home folder apart from the folders a review needs. On Linux it requires
 `bubblewrap` and `socat`.
 
