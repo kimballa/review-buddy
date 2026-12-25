@@ -115,7 +115,7 @@ run only:
 review-buddy start -X:codex.model=gpt-5.4 -X:agent.sandbox_mode=workspace-write
 ```
 
-To keep a set of overrides in a file, write them as TOML and pass `--config <file>`.
+To change many at once, pass `--config <file>` to lay another config file over your own for that run.
 
 Restart after changing the config. The log is `daemon.log` beside the database.
 

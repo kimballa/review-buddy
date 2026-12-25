@@ -1,13 +1,16 @@
 // `-X:key=value` arguments: values are typed by the setting they change, mistakes are errors rather
 // than defaults, and secrets are refused.
 
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { defaultConfig, parseConfig } from "../src/core/config";
 import type { AppConfig } from "../src/core/config";
 import {
   applyOverrides,
+  overlayConfig,
   parseOverrides,
-  parseOverrideToml,
   splitOverrideArguments,
 } from "../src/core/configOverrides";
 
@@ -44,43 +47,37 @@ it("overrides text, numbers, booleans and lists, with the last value winning", (
   });
 });
 
-it("reads a TOML file as overrides of only the settings it has", () => {
-  const original = parseConfig('theme = "dark"\n[claude]\npath = "/bin/claude"\n');
-  const overrides = parseOverrideToml(`
-    default_repo = "o/r"
-    show_done = false
-    [claude]
-    model = "opus"
-    [agent]
-    max_tool_calls = ""
-    [repos."O/R"]
-    personal_code_paths = ["src/", "a=b"]
-    working_directory = """/two
-lines"""
-  `);
-  expect(applyOverrides(original, overrides)).toEqual({
-    ...original,
-    defaultRepo: "o/r",
-    showDone: false,
-    claude: { ...original.claude, model: "opus" },
-    repositories: { "o/r": { personalCodePaths: ["src/", "a=b"], workingDirectory: "/two\nlines" } },
-  });
-});
-
-it.each([
-  "nope = 1",
-  '[agent]\ngithub_token = "secret"',
-  "[agent]\nauto_approve = false",
-  '[[review_agents]]\nname = "DB"',
-  "theme = 2026-01-01",
-  'show_done = "true"',
-  "[codex]\nmodel = 5",
-])("rejects a file with %j", (text) => {
-  expect(() => applyOverrides(defaultConfig(), parseOverrideToml(text))).toThrow();
-});
-
-it("does not repeat the contents of a file that is not TOML", () => {
-  expect(() => parseOverrideToml('github_token = "secret')).toThrow(/^(?!.*secret).*not valid TOML/);
+it("lays a config file, with any of its settings, over the config and under -X", () => {
+  const directory = mkdtempSync(join(tmpdir(), "rb-overlay-"));
+  const file = join(directory, "over.toml");
+  const original = parseConfig(
+    'theme = "dark"\n[claude]\npath = "/bin/claude"\n[repos."o/r"]\npersonal_code_paths = ["src/"]\n',
+  );
+  const before = structuredClone(original);
+  try {
+    writeFileSync(
+      file,
+      'cursor = "block"\n[claude]\nmodel = "opus"\n[agent]\ngithub_token = "t"\nauto_approve = true\n' +
+        '[repos."O/R"]\nworking_directory = "/w"\n[[review_agents]]\nname = "DB"\ntrigger = "always"\ninstruction = "x"\n',
+    );
+    const config = overlayConfig(original, file, parseOverrides(["-X:claude.model=sonnet"]));
+    expect(config).toMatchObject({
+      theme: "dark",
+      cursor: "block",
+      claude: { path: "/bin/claude", model: "sonnet" },
+      agent: { githubToken: "t" },
+      autoApprove: true,
+      repositories: { "o/r": { personalCodePaths: ["src/"], workingDirectory: "/w" } },
+      reviewAgents: [{ name: "DB" }],
+    });
+    expect(original).toEqual(before);
+    expect(() => overlayConfig(original, join(directory, "none"), [])).toThrow("no config file");
+    const { mode } = statSync(directory);
+    expect(() => overlayConfig(original, directory, [])).toThrow("Could not read");
+    expect(statSync(directory).mode).toBe(mode);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 it("keeps everything it does not name and leaves the original alone", () => {

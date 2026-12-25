@@ -6,7 +6,7 @@ import { parseArgs, promisify } from "node:util";
 import { resolveQuasiKey } from "../../shared/quasiKey";
 import { ConfigFile } from "../config";
 import type { AppConfig } from "../config";
-import { applyOverrides, loadOverrides, splitOverrideArguments } from "../configOverrides";
+import { overlayConfig, parseOverrides, splitOverrideArguments } from "../configOverrides";
 import { commandThroughApp, isTurnUnderWay } from "../mcp/prIntake";
 import type { ServiceCommand } from "../mcp/serviceCommands";
 import type { AppPaths } from "../paths";
@@ -20,9 +20,9 @@ const USAGE = `Usage: review-buddy <command> [options]
 
 Service:
   start [--config <file>] [-X:key=value ...]
-                              Run ReviewBuddy in the background, without a window; each -X
-                              overrides a config.toml setting for this run, as does each
-                              setting in a --config TOML file. -X wins over the file
+                              Run ReviewBuddy in the background, without a window. For this
+                              run, --config lays another config file over config.toml, and
+                              each -X overrides one setting
   stop                        Stop ReviewBuddy, whether in the background or the app
   status                      Print Running or Stopped
 
@@ -85,7 +85,7 @@ interface Invocation {
   all: boolean;
   json: boolean;
   pr?: string;
-  /** TOML file of overrides, for `start`. */
+  /** Config file to lay over config.toml, for `start`. */
   overrideFile?: string;
   /** `-X:key=value` arguments, for `start`. */
   overrides: string[];
@@ -138,7 +138,7 @@ async function fullKey(input: string, env: CliEnvironment): Promise<string> {
 function checkOverrides(file: string | undefined, args: string[], paths: AppPaths): void {
   const config = new ConfigFile(paths.configFile).read();
   try {
-    applyOverrides(config, loadOverrides(file, args));
+    overlayConfig(config, file, parseOverrides(args));
   } catch (error) {
     throw new UsageError((error as Error).message, { cause: error });
   }

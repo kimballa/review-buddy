@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ConfigFile } from "../config";
-import { applyOverrides, loadOverrides, splitOverrideArguments } from "../configOverrides";
+import { overlayConfig, parseOverrides, splitOverrideArguments } from "../configOverrides";
 import { addLogSecret, log } from "../log";
 import { intakeHandlers, startPrIntake } from "../mcp/prIntake";
 import { resolveAppPaths } from "../paths";
@@ -66,13 +66,14 @@ async function main(): Promise<void> {
     const configFile = new ConfigFile(paths.configFile);
     const args = splitOverrideArguments(process.argv.slice(2));
     const { values } = parseArgs({ args: args.rest, options: { config: { type: "string" } } });
-    const overrides = loadOverrides(values.config, args.overrides);
+    const overrides = parseOverrides(args.overrides);
     const saved = configFile.load();
-    if (overrides.length) {
+    if (values.config !== undefined || overrides.length) {
       if (configFile.loadError) throw new Error(configFile.loadError);
-      log.info("config", `overridden for this run: ${overrides.map(({ key }) => key).join(", ")}`);
+      const changes = [values.config, ...overrides.map(({ key }) => key)].filter(Boolean);
+      log.info("config", `overridden for this run: ${changes.join(", ")}`);
     }
-    const config = applyOverrides(saved, overrides);
+    const config = overlayConfig(saved, values.config, overrides);
     addLogSecret(config.agent.githubToken);
     const files = prepareServiceFiles(paths, installation, config.agentPlatform);
     logToolPaths(config, installation.packaged);
@@ -82,6 +83,7 @@ async function main(): Promise<void> {
       github: createGitHub(config),
       ...createAgents(config, files),
       configFile,
+      configOverlayFile: values.config,
       configOverrides: overrides,
       config,
       databasePath: databaseFile,

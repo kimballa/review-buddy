@@ -257,15 +257,41 @@ function parsePlatformConfig(value: unknown, legacy: Partial<PlatformConfig> = {
   };
 }
 
+/** Lays `over` on `base`: tables merge key by key, and any other value replaces the one below it. */
+function overlayTables(
+  base: Record<string, unknown>,
+  over: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged = { ...base };
+  for (const [key, value] of Object.entries(over)) {
+    const below = merged[key];
+    const isTable = typeof value === "object" && !Array.isArray(value) && !(value instanceof Date);
+    merged[key] = isTable && below ? overlayTables(table(below), table(value)) : value;
+  }
+  return merged;
+}
+
+/** The TOML document that `text` makes when laid over `base`. */
+function overlayToml(base: AppConfig, text: string): Record<string, unknown> {
+  const over: Record<string, unknown> = parse(text);
+  // Repositories are stored in lowercase, so match them that way.
+  if (over.repos)
+    over.repos = Object.fromEntries(
+      Object.entries(table(over.repos)).map(([repo, settings]) => [repo.toLowerCase(), settings]),
+    );
+  return overlayTables(parse(renderConfig(base)), over);
+}
+
 /**
  * Parses TOML text into a configuration, falling back to defaults for missing or invalid keys.
  *
  * @param text TOML document.
+ * @param base Configuration that supplies every setting `text` leaves out, in place of the defaults.
  * @returns The configuration.
  * @throws Error when the text is not valid TOML or names an unknown agent platform.
  */
-export function parseConfig(text: string): AppConfig {
-  const data: Record<string, unknown> = parse(text) as Record<string, unknown>;
+export function parseConfig(text: string, base?: AppConfig): AppConfig {
+  const data: Record<string, unknown> = base ? overlayToml(base, text) : parse(text);
   const defaults: AppConfig = defaultConfig();
   const agent: Record<string, unknown> = table(data.agent);
   const poll: unknown = data.poll_interval_seconds;
@@ -837,7 +863,9 @@ export function executionSettings(config: AppConfig): string {
 }
 
 function restrictConfigPermissions(fd: number): void {
-  if (fstatSync(fd).mode & 0o077) fchmodSync(fd, 0o600);
+  const stats = fstatSync(fd);
+  // A directory named by mistake would become unusable.
+  if (stats.isFile() && stats.mode & 0o077) fchmodSync(fd, 0o600);
 }
 
 /** Finds the file behind the links, including a target that has yet to be created. */
@@ -899,11 +927,21 @@ export class ConfigFile {
     }
   }
 
-  read(): AppConfig {
-    return this.readExisting() ?? defaultConfig();
+  /**
+   * Reads the file, without creating it.
+   *
+   * @param base Configuration to lay the file over. The file must then exist.
+   * @returns The configuration; the defaults when there is no file and no `base`.
+   * @throws Error when the file cannot be read or parsed.
+   */
+  read(base?: AppConfig): AppConfig {
+    const config = this.readExisting(base);
+    if (config) return config;
+    if (base) throw new Error(`There is no config file at ${this.path}.`);
+    return defaultConfig();
   }
 
-  private readExisting(): AppConfig | undefined {
+  private readExisting(base?: AppConfig): AppConfig | undefined {
     this.loadError = "";
     let contents: string;
     try {
@@ -921,7 +959,7 @@ export class ConfigFile {
       throw new Error(this.loadError);
     }
     try {
-      return parseConfig(contents);
+      return parseConfig(contents, base);
     } catch (error: unknown) {
       // TOML parser diagnostics can include literal values from the file.
       const problem = error instanceof ConfigValueError ? `: ${error.message}` : " is not valid TOML.";
