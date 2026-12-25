@@ -4,7 +4,12 @@
 import { expect, it } from "vitest";
 import { defaultConfig, parseConfig } from "../src/core/config";
 import type { AppConfig } from "../src/core/config";
-import { applyOverrides, parseOverrides, splitOverrideArguments } from "../src/core/configOverrides";
+import {
+  applyOverrides,
+  parseOverrides,
+  splitOverrideArguments,
+  tomlOverrideArguments,
+} from "../src/core/configOverrides";
 
 const apply = (args: string[], config: AppConfig = defaultConfig()): AppConfig =>
   applyOverrides(config, parseOverrides(args));
@@ -37,6 +42,44 @@ it("overrides text, numbers, booleans and lists, with the last value winning", (
     agent: { maxToolCalls: 7, networkAccess: true },
     repositories: { "o/r": { personalCodePaths: ["src/"], workingDirectory: "/a=b" } },
   });
+});
+
+it("reads a TOML file as overrides of only the settings it has", () => {
+  const original = parseConfig('theme = "dark"\n[claude]\npath = "/bin/claude"\n');
+  const args = tomlOverrideArguments(`
+    default_repo = "o/r"
+    show_done = false
+    [claude]
+    model = "opus"
+    [agent]
+    max_tool_calls = ""
+    [repos."O/R"]
+    personal_code_paths = ["src/", "a=b"]
+    working_directory = """/two
+lines"""
+  `);
+  expect(apply(args, original)).toEqual({
+    ...original,
+    defaultRepo: "o/r",
+    showDone: false,
+    claude: { ...original.claude, model: "opus" },
+    repositories: { "o/r": { personalCodePaths: ["src/", "a=b"], workingDirectory: "/two\nlines" } },
+  });
+});
+
+it.each([
+  "nope = 1",
+  '[agent]\ngithub_token = "secret"',
+  "[agent]\nauto_approve = false",
+  '[[review_agents]]\nname = "DB"',
+  "theme = 2026-01-01",
+  'show_done = "true"',
+])("rejects a file with %j", (text) => {
+  expect(() => apply(tomlOverrideArguments(text))).toThrow();
+});
+
+it("does not repeat the contents of a file that is not TOML", () => {
+  expect(() => tomlOverrideArguments('github_token = "secret')).toThrow(/^(?!.*secret).*not valid TOML/);
 });
 
 it("keeps everything it does not name and leaves the original alone", () => {

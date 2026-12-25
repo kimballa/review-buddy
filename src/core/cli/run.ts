@@ -1,11 +1,17 @@
 // The commands of the `review-buddy` CLI.
 
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { parseArgs, promisify } from "node:util";
 import { resolveQuasiKey } from "../../shared/quasiKey";
 import { ConfigFile } from "../config";
 import type { AppConfig } from "../config";
-import { applyOverrides, parseOverrides, splitOverrideArguments } from "../configOverrides";
+import {
+  applyOverrides,
+  parseOverrides,
+  splitOverrideArguments,
+  tomlOverrideArguments,
+} from "../configOverrides";
 import { commandThroughApp, isTurnUnderWay } from "../mcp/prIntake";
 import type { ServiceCommand } from "../mcp/serviceCommands";
 import type { AppPaths } from "../paths";
@@ -18,8 +24,10 @@ import { daemonLogFile, startDaemon } from "./service";
 const USAGE = `Usage: review-buddy <command> [options]
 
 Service:
-  start [-X:key=value ...]    Run ReviewBuddy in the background, without a window; each -X
-                              overrides a config.toml setting for this run
+  start [--config <file>] [-X:key=value ...]
+                              Run ReviewBuddy in the background, without a window; each -X
+                              overrides a config.toml setting for this run, as does each
+                              setting in a --config TOML file. -X wins over the file
   stop                        Stop ReviewBuddy, whether in the background or the app
   status                      Print Running or Stopped
 
@@ -68,6 +76,8 @@ export interface CliEnvironment {
 
 const OPTIONS = {
   all: { type: "boolean" },
+  // Repeats are collected only to refuse them.
+  config: { type: "string", multiple: true },
   json: { type: "boolean" },
   pr: { type: "string" },
 } as const;
@@ -80,6 +90,8 @@ interface Invocation {
   all: boolean;
   json: boolean;
   pr?: string;
+  /** TOML file of overrides, for `start`. */
+  configFile?: string;
   /** `-X:key=value` arguments, for `start`. */
   overrides: string[];
   width: number;
@@ -137,6 +149,18 @@ function checkOverrides(overrides: string[], paths: AppPaths): void {
   }
 }
 
+/** The `-X` arguments that a `--config` file stands for. */
+function fileOverrides(file: string): string[] {
+  try {
+    const overrides = tomlOverrideArguments(readFileSync(file, "utf8"));
+    // Parsed here so that a refusal names the file.
+    parseOverrides(overrides);
+    return overrides;
+  } catch (error) {
+    throw new UsageError(`--config ${file}: ${(error as Error).message}`, { cause: error });
+  }
+}
+
 /** Has the running service make a change, and returns the outcome to print. */
 async function change(call: Invocation, command: ServiceCommand): Promise<string> {
   const result = await commandThroughApp(call.env.paths.databaseFile, command);
@@ -150,13 +174,16 @@ function show<T>(call: Invocation, value: T, format: (value: T) => string): stri
 
 const COMMANDS: Record<string, Command> = {
   start: {
+    options: ["config"],
     takesOverrides: true,
     run: async (call) => {
       const { paths, daemonCommand } = call.env;
-      const { overrides } = call;
+      // The file goes first, so that -X wins.
+      const fromFile = call.configFile === undefined ? [] : fileOverrides(call.configFile);
+      const overrides = [...fromFile, ...call.overrides];
       // Checked here too, since the daemon could only report a mistake in its log.
       if (overrides.length) checkOverrides(overrides, paths);
-      const alreadyRunning = "ReviewBuddy is already running, so -X would do nothing. Stop it first.";
+      const alreadyRunning = "ReviewBuddy is already running, so overrides would do nothing. Stop it first.";
       if (overrides.length && isServiceRunning(paths.databaseFile)) throw new Error(alreadyRunning);
       const changed = await startDaemon(paths, [...daemonCommand, ...overrides]);
       if (overrides.length && !changed) throw new Error(alreadyRunning);
@@ -287,11 +314,12 @@ function parse(argv: string[], env: CliEnvironment): { command: Command; call: I
   if (!Object.hasOwn(COMMANDS, name))
     throw new UsageError(name ? `unknown command: ${name}` : "missing command");
   const command = COMMANDS[name];
-  for (const option of ["all", "pr"] as const)
+  for (const option of ["all", "config", "pr"] as const)
     if (values[option] !== undefined && !command.options?.includes(option))
       throw new UsageError(`${name} does not take --${option}`);
   if (overrides.length && !command.takesOverrides)
     throw new UsageError(`${name} does not take -X. Only \`review-buddy start\` does`);
+  if ((values.config?.length ?? 0) > 1) throw new UsageError(`${name} takes one --config`);
   const rest = positionals.slice(words);
   if (rest.length !== (command.argument ? 1 : 0))
     throw new UsageError(
@@ -305,6 +333,7 @@ function parse(argv: string[], env: CliEnvironment): { command: Command; call: I
       all: values.all ?? false,
       json: values.json ?? false,
       pr: values.pr,
+      configFile: values.config?.[0],
       overrides,
       width: Math.max(MIN_WIDTH, Math.min(env.columns || MAX_WIDTH, MAX_WIDTH)),
     },

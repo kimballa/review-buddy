@@ -1,4 +1,5 @@
-// `-X:key=value` arguments, which change config settings for one run without saving them.
+// `-X:key=value` arguments, which change config settings for one run without saving them. A
+// `--config` file is a set of them written as TOML.
 
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -89,6 +90,37 @@ function parseOverride(argument: string): ConfigOverride {
   // max_tool_calls is a number, or "" for no limit.
   const wantsText = typeof example === "string" && path.join(".") !== "agent.max_tool_calls";
   return { key, path, value: value === undefined || (wantsText && typeof value !== "string") ? text : value };
+}
+
+/** A key as TOML writes it, quoted unless it can be bare. */
+function tomlKey(name: string): string {
+  return /^[\w-]+$/.test(name) ? name : JSON.stringify(name);
+}
+
+function tableArguments(data: Table, path: string[]): string[] {
+  return Object.entries(data).flatMap(([name, value]) => {
+    const names = [...path, tomlKey(name)];
+    // A date is an object too, but it is a value.
+    if (isTable(value) && !(value instanceof Date)) return tableArguments(value, names);
+    return [`-X:${names.join(".")}=${stringify({ v: value }).replace(/^v = /, "").trim()}`];
+  });
+}
+
+/**
+ * Writes out a TOML document as the `-X:key=value` arguments that set the same things.
+ *
+ * @param text TOML laid out like the config file; only the settings it has are included.
+ * @throws Error when the text is not valid TOML.
+ */
+export function tomlOverrideArguments(text: string): string[] {
+  let data: Table;
+  try {
+    data = parse(text) as Table;
+  } catch {
+    // TOML parser diagnostics can include literal values from the file.
+    throw new Error("The file is not valid TOML.");
+  }
+  return tableArguments(data, []);
 }
 
 /**

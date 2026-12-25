@@ -55,7 +55,19 @@ saving it. Name keys as in the table above, such as `-X:codex.model=...` or
 `-X:'repos."owner/repo".working_directory=/path'`. Everything after the first `=` is the value. Repeat
 `-X` for more settings. An unknown key or invalid value stops ReviewBuddy from starting.
 
-Review agents, `github_token` and `auto_approve` cannot be set this way.
+`review-buddy start --config overrides.toml` applies every setting in a TOML file, laid out like
+`config.toml`, as if each were passed with `-X`. The file need only hold what you want to change, and
+an `-X` on the command line wins over it.
+
+```toml
+agent_platform = "claude"
+
+[claude]
+model = "sonnet"
+```
+
+Review agents, `github_token` and `auto_approve` cannot be set either way, so a full copy of
+`config.toml` is rejected until you delete them.
 
 ## Sandbox modes
 
