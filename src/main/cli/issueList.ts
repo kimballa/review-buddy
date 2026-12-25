@@ -10,7 +10,7 @@ import type { TrackedIssue } from "../readIssues";
 export interface IssueListOptions {
   /** PR key to limit the list to. */
   pr?: string;
-  /** Include resolved issues. */
+  /** Include resolved issues and, without `pr`, the PRs in Done. */
   all: boolean;
 }
 
@@ -34,7 +34,7 @@ export function listIssues(databaseFile: string, { pr, all }: IssueListOptions):
     )
       throw new Error(`${pr} is not tracked in ReviewBuddy.`);
     // The query is ordered by PR, and the sort is stable, so ids break priority ties.
-    return readTrackedIssues(db, pr)
+    return readTrackedIssues(db, pr, all)
       .filter((issue) => all || issue.status === "open")
       .sort((a, b) => (a.pr === b.pr ? comparePriority(a.priority, b.priority) : 0));
   } finally {

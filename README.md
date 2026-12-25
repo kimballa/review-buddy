@@ -95,9 +95,9 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
 `review-buddy` reads your saved review data from a terminal, whether or not the app is open:
 
 ```sh
-review-buddy issue list                    # open issues on your tracked PRs
+review-buddy issue list                    # open issues on tracked PRs that are not Done
 review-buddy issue list --pr my-repo#123   # one PR, in your own repository
-review-buddy issue list --all --json       # include resolved issues, as JSON
+review-buddy issue list --all --json       # include resolved issues and Done PRs, as JSON
 ```
 
 `--pr` takes `owner/repo#123`, `repo#123` (owned by you), or `123` (in `default_repo`). Run

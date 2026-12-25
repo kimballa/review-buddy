@@ -56,6 +56,16 @@ it("lists open issues of tracked PRs by priority, and resolved ones with --all",
   });
 });
 
+it("leaves out PRs in Done unless --all or --pr names one", async () => {
+  const done = addPr("o/r", 1);
+  store.createIssue(done, "User", { body: "merged", status: "open" });
+  store.movePr(done, "done", 0);
+
+  expect(await listed()).toEqual([]);
+  expect(await listed("--all")).toEqual(["merged"]);
+  expect(await listed("--pr", "o/r#1")).toEqual(["merged"]);
+});
+
 it("formats issues for reading and strips terminal control characters", async () => {
   const key = addPr("o/r", 7, "Retry \u001b[31muploads");
   store.createIssue(key, "Security Reviewer", {

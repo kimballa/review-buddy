@@ -12,10 +12,10 @@ import { formatIssues, listIssues } from "./issueList";
 const USAGE = `Usage: review-buddy <command> [options]
 
 Commands:
-  issue list        List open issues on tracked pull requests
+  issue list        List open issues on tracked pull requests that are not Done
 
 Options for issue list:
-  --all             Include resolved issues
+  --all             Include resolved issues and pull requests in Done
   --pr <quasikey>   Only one pull request: owner/repo#123, repo#123 (your repository),
                     or 123 (in default_repo)
   --json            Print JSON`;

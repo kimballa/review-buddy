@@ -31,18 +31,19 @@ export function readIssues(db: DatabaseSync, key: string): Issue[] {
  * Reads the issues of tracked pull requests, ordered by repository, PR number, and issue id.
  *
  * @param db Open state database.
- * @param key Limits the result to one PR key; omitted reads every tracked PR.
+ * @param key Limits the result to one PR key, whichever section it is in.
+ * @param includeDone Without `key`, whether to read the PRs in Done too.
  * @returns Open and resolved issues.
  */
-export function readTrackedIssues(db: DatabaseSync, key?: string): TrackedIssue[] {
+export function readTrackedIssues(db: DatabaseSync, key?: string, includeDone = false): TrackedIssue[] {
   return db
     .prepare(
       `SELECT prs.key AS pr, prs.title AS prTitle, prs.url AS prUrl, ${ISSUE_COLUMNS}
        FROM issues JOIN prs ON prs.id = issues.pr_id
-       WHERE prs.tracked = 1 ${key === undefined ? "" : "AND prs.key = ? COLLATE NOCASE"}
+       WHERE prs.tracked = 1 AND ${key === undefined ? "(? OR prs.section <> 'done')" : "prs.key = ? COLLATE NOCASE"}
        ORDER BY prs.repo, prs.number, issues.id`,
     )
-    .all(...(key === undefined ? [] : [key]))
+    .all(key ?? Number(includeDone))
     .map((row) => withoutNulls<TrackedIssue>(row));
 }
 
