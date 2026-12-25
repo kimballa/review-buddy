@@ -1,6 +1,6 @@
 # Agent platforms: Codex or Claude
 
-Status: proposed, Dec 25, 2026
+Status: approved, Dec 25, 2026
 
 ## Goal
 
@@ -241,62 +241,42 @@ user's `claude`, resolved from `[claude] path` and then the login-shell `PATH`.
 | Reviewer selection | `outputSchema` | `outputFormat`; return `structured_output` as text |
 | Reasoning summaries | `reasoning` items | `thinking` with `display: "summarized"` |
 | Tool activity | Item events | `tool_use` and `tool_result` blocks |
-| Tool limit | Count and interrupt | Count in the hook, then deny and abort. Zero means `tools: []` and no saved session |
+| Tool limit | Count and interrupt | Count and abort. Zero means `tools: []` and no saved session |
 | No native subagents | Feature flags | Leave the Agent tool out of `tools` |
 | Never write memories | Config flag | `autoMemoryEnabled: false` |
 | Chat titles | Small model, ephemeral | `haiku` alias, no tools, `persistSession: false` |
 
 ### Permissions
 
-This is the riskiest part, because the two CLIs enforce limits differently. Codex puts every file
-access inside its OS sandbox. Claude's sandbox covers only shell commands; its file tools follow
-permission rules.
-
-**A `PreToolUse` hook decides every call.** `canUseTool` alone is not enough. In testing, an allow rule
-in the user's own Claude settings let a read outside the checkout through without calling it. The hook
-runs first and cannot be skipped that way.
-
-- Reads inside the runtime, checkout, patch directories and enabled skill folders are allowed, after
-  resolving symlinks.
-- Other reads return `ask`, which reaches `canUseTool` and ReviewBuddy's existing approval card.
-- ReviewBuddy's own tools are allowed; they do their own authorization.
-- The user's MCP tools follow the user's own Claude permission rules. One that would prompt is denied,
-  as with Codex, because ReviewBuddy does not answer such prompts.
-- Shell commands are allowed when they run in the sandbox.
-- Everything else is denied. The hook sets `onFailure: "block"`, so a crash denies too.
-- Its timeout must be longer than `permission_panel_timeout`.
+**Each platform uses its own security model.** ReviewBuddy does not make Claude act like Codex. It sets
+Claude's own tool list, permission rules and sandbox, and the user's Claude settings apply on top. If
+those settings already allow something, ReviewBuddy does not ask about it again.
 
 | `sandbox_mode` | Claude |
 | --- | --- |
-| `read-only` | Read, Grep, Glob, Skill and a sandboxed shell with no writes and no network. Home is unreadable apart from allowed paths |
-| `workspace-write` | Adds Edit and Write. Writes, from the shell too, stay in the runtime directory; the checkout stays readable only. Network follows `network_access` |
+| `read-only` | No Edit or Write tools. The shell has no network access and works in a temporary copy of the runtime directory, deleted after the turn |
+| `workspace-write` | Adds Edit and Write, allowed in the runtime directory. Network access for the shell follows `network_access` |
 | `danger-full-access` | `bypassPermissions`, no sandbox |
 
-These modes mean the same as they do for Codex today, where `workspace-write` also covers only the
-runtime directory and only `danger-full-access` can change the checkout.
+- **Prompts:** when Claude asks for permission, its `canUseTool` callback shows ReviewBuddy's approval
+  card. Approving a read lasts for the turn; anything else is approved once.
+- **Shell:** in the first two modes, commands run in Claude's sandbox. They cannot read the home folder, apart
+  from the runtime, checkout, patch, skill and plugin folders, and cannot write to the checkout. If the sandbox is unavailable
+  the turn fails; on Linux it needs `bubblewrap` and `socat`.
+- **Read-only copy:** Claude's sandbox always lets commands write to the working directory, so a
+  `read-only` turn gets a copy. A session resumes from a different directory without trouble. Codex's
+  read-only sandbox already blocks those writes, so Codex needs no copy.
 
-The shell runs in Claude's own sandbox, set up to match the Codex profiles:
+This differs from Codex, and `docs/config.md` should say so:
 
-- `denyRead` covers home. `allowRead` reopens the runtime, checkout, patch directories and the tools the
-  shell needs.
-- Claude's sandbox lets commands write to the working directory by default, so `read-only` adds the
-  runtime to `denyWrite`.
-- `allowUnsandboxedCommands` is off, and the hook denies any command that asks to run outside the
-  sandbox.
-- When the sandbox is unavailable, the turn fails with instructions. It never runs unsandboxed. On Linux
-  this means installing `bubblewrap` and `socat`.
-
-Claude's documentation says this sandbox is not a security boundary, so matching settings do not
-guarantee equal strength.
+- Codex's sandbox covers all file access. Claude's covers only shell commands, and its file tools follow
+  permission rules.
+- A broad allow rule in the user's Claude settings, such as `Read(//**)`, also applies to reviews.
+- In `workspace-write`, Claude can ask to edit the checkout, and the user can approve it.
 
 **Pass the checkout as `additionalDirectories`.** The user names this directory explicitly and wants
 its skills, so reviews load the checkout's `.claude/skills`. Those skills come from whatever is checked
 out there, and the user accepts that risk. `docs/config.md` should say so beside `working_directory`.
-
-The SDK also treats an added directory as a place the agent may edit. In `read-only`
-and `workspace-write`, ReviewBuddy prevents that, as with Codex: the hook denies edits there and the
-shell sandbox gets it in `denyWrite`. A skill cannot loosen this, because its tool calls go through the
-same hook.
 
 ### Settings and skills
 
@@ -318,8 +298,6 @@ same hook.
 - Checkout skills make the skill list depend on the PR's repository. `ReviewService.skills()`, the
   `listSkills` and `openSkill` IPC calls and the composer's skill picker need the PR key. Today they use
   one list for the whole app.
-- In a source checkout, run Claude from the copied runtime in the data directory. From
-  `<repo>/runtime` it would also pick up this repo's own `CLAUDE.md` and skills.
 
 ### Versions and packaging
 
@@ -339,7 +317,7 @@ Each step is one PR that leaves the app working.
 3. **Facade and migration.** Neutral names and platform-tagged threads, with no behavior change.
 4. **Reset and supersede.** The reset action, and archiving of superseded threads. Useful with Codex
    alone.
-5. **Claude adapter.** Adapter, hook, dropdown, the Claude section in Settings, and cleanup on the
+5. **Claude adapter.** Adapter, dropdown, the Claude section in Settings, and cleanup on the
    inactive platform.
 6. **Packaging and docs.** Exclusions, README, `docs/config.md` and `docs/requirements.md`, which
    currently says to call Codex "with no provider-neutral wrapper".
@@ -353,9 +331,9 @@ Each step is one PR that leaves the app working.
 - **Reset:** no earlier message or report reaches a prompt, and issues survive.
 - **Specialists:** all of a PR's specialist threads are archived and deleted with the main one, after a
   switch and after a reset; a pending specialist runs on the new platform with that platform's model.
-- **Shared contract:** one suite run against both adapters with scripted CLIs, covering resume,
-  missing threads, cancellation, tool limits, approval timeouts and structured output.
-- **Claude hook:** symlink escapes, `..` paths, permissive user settings, and a hook that throws.
+- **Claude adapter:** a stand-in for the SDK, covering resume, missing threads, cancellation, tool limits,
+  approvals and structured output.
+- **Claude options:** what each sandbox mode sets, and that the read-only copy is always removed.
 
 ## What has been tested, and what has not
 
@@ -363,21 +341,16 @@ Checked on Linux with SDK 0.3.358 and CLI 2.1.358: running an external CLI witho
 resuming, the missing-session message, archiving and deleting, JSON Schema tools, structured output
 with tools off, the skills plugin and its priority, MCP server filtering, and the permission behavior described above.
 
-The shell sandbox was not tested, because the test machine does not support it. That does not hold up
-shipping.
-
-Check while building step 5:
-
-1. Do organization-managed settings that allow only managed hooks also disable ours? If so, refuse to
-   run, because the hook is the read boundary.
-2. Does an unanswered approval survive with `permission_panel_timeout = 0`?
-3. Can a tool call run for minutes? `StartReviewer` waits for the whole specialist review.
+The adapter was then run on Linux with the shell sandbox on. That covered resuming from another
+directory, approving and denying reads, the limits on the shell, and stopping a turn. Tool calls and
+approvals that take 200 seconds also work. Nothing has been run on macOS.
 
 ## Decisions
 
 Settled with the maintainer:
 
-1. Each `sandbox_mode` means the same on both platforms, including a sandboxed shell in `read-only`.
+1. `sandbox_mode` sets each platform's own controls and does not mean exactly the same on both. Claude keeps
+   a sandboxed shell in `read-only`.
 2. The user's MCP servers load in Claude reviews, as they do in Codex reviews.
 3. `-X` works only with `review-buddy start`, and `review-buddy` alone still prints help.
 4. Resetting a PR runs a new first look right away.
