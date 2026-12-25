@@ -267,9 +267,13 @@ Leaving the shell out of `read-only` differs from Codex, where the agent can run
 documentation says it is not a security boundary. When a sandbox is needed but unavailable, the turn
 fails and never runs unsandboxed.
 
-**Never pass the checkout as `additionalDirectories`.** In testing that loaded skills from the
-checkout's `.claude/skills`, so a PR branch could add instructions to its own review. The hook grants
-the reads instead.
+**Pass the checkout as `additionalDirectories`.** The user names this directory explicitly and wants
+its skills, so reviews load the checkout's `.claude/skills`. Those skills come from whatever is checked
+out there, and the user accepts that risk. `docs/config.md` should say so beside `working_directory`.
+
+The SDK also treats an added directory as a place the agent may edit. ReviewBuddy keeps the checkout
+read-only, as with Codex: the hook denies edits there and the shell sandbox gets it in `denyWrite`. A
+skill cannot loosen this, because its tool calls go through the same hook.
 
 ### Settings and skills
 
@@ -280,6 +284,9 @@ the reads instead.
 - Claude does not read `.agents/skills`. `prepareServiceFiles` links `.claude/skills` to it in the
   runtime directory. This worked in testing. Personal skills come from `~/.claude/skills`, so the
   skill list changes with the platform.
+- Checkout skills make the skill list depend on the PR's repository. `ReviewService.skills()`, the
+  `listSkills` and `openSkill` IPC calls and the composer's skill picker need the PR key. Today they use
+  one list for the whole app.
 - In a source checkout, run Claude from the copied runtime in the data directory. From
   `<repo>/runtime` it would also pick up this repo's own `CLAUDE.md` and skills.
 
@@ -344,7 +351,9 @@ Check on a Mac before starting step 5:
    run, because the hook is the read boundary.
 3. Does an unanswered approval survive with `permission_panel_timeout = 0`?
 4. Can a tool call run for minutes? `StartReviewer` waits for the whole specialist review.
-5. Do skill mentions in the middle of a prompt work? ReviewBuddy's templates put them after the
+5. When a checkout skill has the same name as a ReviewBuddy one, such as `first-look`, which one runs?
+   ReviewBuddy's must.
+6. Do skill mentions in the middle of a prompt work? ReviewBuddy's templates put them after the
    system prompt.
 
 ## Decisions to confirm
