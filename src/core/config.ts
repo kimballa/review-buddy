@@ -215,6 +215,10 @@ function str(value: unknown, fallback: string): string {
   return typeof value === "string" ? value : fallback;
 }
 
+function bool(value: unknown, fallback: boolean): boolean {
+  return typeof value === "boolean" ? value : fallback;
+}
+
 function wholeNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : undefined;
 }
@@ -247,50 +251,58 @@ function parseGitHubAdapter(value: unknown): GitHubAdapterName {
   throw new ConfigValueError('github_adapter must be "gh" or "claude-cloud".');
 }
 
-/** Reads a platform's table; `legacy` has the values of keys it replaced. */
-function parsePlatformConfig(value: unknown, legacy: Partial<PlatformConfig> = {}): PlatformConfig {
+/** Reads a platform's table; `fallback` supplies what it leaves out, including from keys it replaced. */
+function parsePlatformConfig(value: unknown, fallback: PlatformConfig): PlatformConfig {
   const { path, model, reasoning } = table(value);
   return {
-    path: str(path, legacy.path ?? ""),
-    model: str(model, legacy.model ?? "").trim(),
-    reasoningEffort: str(reasoning, legacy.reasoningEffort ?? "").trim(),
+    path: str(path, fallback.path),
+    model: str(model, fallback.model).trim(),
+    reasoningEffort: str(reasoning, fallback.reasoningEffort).trim(),
   };
-}
-
-/** Lays `over` on `base`, merging tables key by key. */
-function overlay(base: unknown, over: Record<string, unknown>): Record<string, unknown> {
-  const merged = { ...table(base) };
-  for (const [key, value] of Object.entries(over))
-    merged[key] =
-      table(value) === value && !(value instanceof Date) ? overlay(merged[key], table(value)) : value;
-  return merged;
 }
 
 /**
  * Parses TOML text into a configuration, falling back to defaults for missing or invalid keys.
  *
  * @param text TOML document.
+ * @param base Configuration that the text is laid over: its settings replace the defaults, also where
+ *   the text's are invalid.
  * @returns The configuration.
  * @throws Error when the text is not valid TOML or names an unknown agent platform.
  */
 export function parseConfig(text: string, base?: AppConfig): AppConfig {
-  const data: Record<string, unknown> = base ? overlay(parse(renderConfig(base)), parse(text)) : parse(text);
-  const defaults: AppConfig = defaultConfig();
+  const data: Record<string, unknown> = parse(text);
+  const defaults: AppConfig = base ?? defaultConfig();
+  // Settings that otherwise fail the whole file keep the base's value.
+  function checked<T>(read: () => T, fallback: T): T {
+    try {
+      return read();
+    } catch (error) {
+      if (!base) throw error;
+      return fallback;
+    }
+  }
   const agent: Record<string, unknown> = table(data.agent);
   const poll: unknown = data.poll_interval_seconds;
+  const days: unknown = data.delete_after_days;
   const defaultRepo = str(data.default_repo, defaults.defaultRepo);
   const defaultScope = defaultRepo.trim().toLowerCase();
   const legacyPaths = stringList(data.personal_code_paths);
   const hasDefaultScope = REPO_PATTERN.test(defaultScope);
-  const repositories: Record<string, RepositorySettings> = {};
+  const repositories: Record<string, RepositorySettings> = { ...defaults.repositories };
   for (const [repo, settings] of Object.entries(table(data.repos))) {
     const { personal_code_paths: paths, working_directory: directory } = table(settings);
     if (!Array.isArray(paths) && typeof directory !== "string") continue;
     const key = repo.toLowerCase();
     const isDefault = key === defaultScope;
+    const below = defaults.repositories[key];
     repositories[key] = {
-      personalCodePaths: isDefault && !Array.isArray(paths) ? legacyPaths : stringList(paths),
-      workingDirectory: str(directory, ""),
+      personalCodePaths: Array.isArray(paths)
+        ? stringList(paths)
+        : isDefault && legacyPaths.length
+          ? legacyPaths
+          : (below?.personalCodePaths ?? []),
+      workingDirectory: str(directory, below?.workingDirectory ?? ""),
     };
   }
   if (hasDefaultScope && legacyPaths.length) {
@@ -302,46 +314,60 @@ export function parseConfig(text: string, base?: AppConfig): AppConfig {
   const tools: Record<string, unknown> = table(data.tools);
   const motion: unknown = data.prefers_reduced_motion;
   const listWidth: number | undefined = wholeNumber(window.list_width);
+  const reviewers = checked(() => parseReviewers(data), []);
   return {
-    agentPlatform: parsePlatform(data.agent_platform, agent.kind),
+    agentPlatform:
+      data.agent_platform === undefined && agent.kind === undefined
+        ? defaults.agentPlatform
+        : checked(() => parsePlatform(data.agent_platform, agent.kind), defaults.agentPlatform),
     codex: parsePlatformConfig(data.codex, {
-      path: str(tools.codex_path, ""),
-      model: str(data.model, str(agent.model, "")),
-      reasoningEffort: str(data.reasoning, str(agent.reasoning_effort, "")),
+      path: str(tools.codex_path, defaults.codex.path),
+      model: str(data.model, str(agent.model, defaults.codex.model)),
+      reasoningEffort: str(data.reasoning, str(agent.reasoning_effort, defaults.codex.reasoningEffort)),
     }),
-    claude: parsePlatformConfig(data.claude),
-    githubAdapter: parseGitHubAdapter(data.github_adapter),
-    reviewAgents: parseReviewers(data),
-    autoApprove: agent.auto_approve === true,
+    claude: parsePlatformConfig(data.claude, defaults.claude),
+    githubAdapter:
+      data.github_adapter === undefined
+        ? defaults.githubAdapter
+        : checked(() => parseGitHubAdapter(data.github_adapter), defaults.githubAdapter),
+    // A scope that lists reviewers replaces the base's list for that scope.
+    reviewAgents: [
+      ...defaults.reviewAgents.filter(({ repo }) => !reviewers.some((reviewer) => reviewer.repo === repo)),
+      ...reviewers,
+    ],
+    autoApprove: bool(agent.auto_approve, defaults.autoApprove),
     permissionPanelTimeout:
       typeof timeout === "number" && Number.isInteger(timeout) && timeout >= 0 && timeout <= 2_147_483
         ? timeout
         : defaults.permissionPanelTimeout,
-    ...reviewerLimits(
-      agent.reviewer_soft_limit ??
-        Math.min(
-          defaults.reviewerSoftLimit,
-          typeof agent.reviewer_hard_limit === "number"
-            ? agent.reviewer_hard_limit
-            : defaults.reviewerHardLimit,
+    ...checked(
+      () =>
+        reviewerLimits(
+          agent.reviewer_soft_limit ??
+            Math.min(
+              defaults.reviewerSoftLimit,
+              typeof agent.reviewer_hard_limit === "number"
+                ? agent.reviewer_hard_limit
+                : defaults.reviewerHardLimit,
+            ),
+          agent.reviewer_hard_limit ?? defaults.reviewerHardLimit,
         ),
-      agent.reviewer_hard_limit ?? defaults.reviewerHardLimit,
+      { reviewerSoftLimit: defaults.reviewerSoftLimit, reviewerHardLimit: defaults.reviewerHardLimit },
     ),
     defaultRepo,
-    theme: toThemePreference(data.theme),
+    theme: data.theme === toThemePreference(data.theme) ? toThemePreference(data.theme) : defaults.theme,
     cursor: isCursorPreference(data.cursor) ? data.cursor : defaults.cursor,
-    showDone: typeof data.show_done === "boolean" ? data.show_done : defaults.showDone,
+    showDone: bool(data.show_done, defaults.showDone),
     pollIntervalSeconds:
       typeof poll === "number" && Number.isFinite(poll)
         ? Math.min(MAX_POLL_SECONDS, Math.max(MIN_POLL_SECONDS, Math.round(poll)))
-        : DEFAULT_POLL_SECONDS,
-    // An empty or unrecognized value never deletes anything.
-    deleteAfterDays:
-      data.delete_after_days === undefined
+        : defaults.pollIntervalSeconds,
+    // An empty or, with no base, unrecognized value never deletes anything.
+    deleteAfterDays: isDeleteAfterDays(days)
+      ? days
+      : days === undefined || (base && days !== "")
         ? defaults.deleteAfterDays
-        : isDeleteAfterDays(data.delete_after_days)
-          ? data.delete_after_days
-          : 0,
+        : 0,
     repositories,
     patchPreviewBytes: isPatchLimit(agent.max_patch_preview_bytes)
       ? agent.max_patch_preview_bytes
@@ -352,26 +378,37 @@ export function parseConfig(text: string, base?: AppConfig): AppConfig {
     maxPatchApiCalls: isPatchLimit(agent.max_patch_api_calls)
       ? agent.max_patch_api_calls
       : defaults.maxPatchApiCalls,
-    patchTempDirectory: str(agent.patch_temp_directory, "").trim(),
-    unassignedPersonalCodePaths: hasDefaultScope ? [] : legacyPaths,
+    patchTempDirectory: str(agent.patch_temp_directory, defaults.patchTempDirectory).trim(),
+    unassignedPersonalCodePaths: hasDefaultScope
+      ? []
+      : legacyPaths.length
+        ? legacyPaths
+        : defaults.unassignedPersonalCodePaths,
     reviewerLogin: str(data.reviewer_login, defaults.reviewerLogin),
-    // Anything but a boolean (absent, or an empty string) follows the OS.
-    prefersReducedMotion: typeof motion === "boolean" ? motion : undefined,
+    // An empty string follows the OS, as does anything else but a boolean when there is no base.
+    prefersReducedMotion:
+      motion === "" ? undefined : typeof motion === "boolean" ? motion : defaults.prefersReducedMotion,
     window: {
-      listWidth: listWidth === undefined ? DEFAULT_LIST_WIDTH : Math.max(MIN_LIST_WIDTH, listWidth),
-      width: wholeNumber(window.width),
-      height: wholeNumber(window.height),
-      x: wholeNumber(window.x),
-      y: wholeNumber(window.y),
-      maximized: window.maximized === true,
+      listWidth: listWidth === undefined ? defaults.window.listWidth : Math.max(MIN_LIST_WIDTH, listWidth),
+      width: wholeNumber(window.width) ?? defaults.window.width,
+      height: wholeNumber(window.height) ?? defaults.window.height,
+      x: wholeNumber(window.x) ?? defaults.window.x,
+      y: wholeNumber(window.y) ?? defaults.window.y,
+      maximized: bool(window.maximized, defaults.window.maximized),
     },
     agent: {
-      sandboxMode: sandbox === "workspace-write" || sandbox === "danger-full-access" ? sandbox : "read-only",
-      networkAccess: agent.network_access === true,
-      maxToolCalls: toolCallLimit(agent.max_tool_calls),
-      githubToken: str(agent.github_token, ""),
+      sandboxMode:
+        sandbox === "read-only" || sandbox === "workspace-write" || sandbox === "danger-full-access"
+          ? sandbox
+          : defaults.agent.sandboxMode,
+      networkAccess: bool(agent.network_access, defaults.agent.networkAccess),
+      maxToolCalls:
+        agent.max_tool_calls === undefined
+          ? defaults.agent.maxToolCalls
+          : checked(() => toolCallLimit(agent.max_tool_calls), defaults.agent.maxToolCalls),
+      githubToken: str(agent.github_token, defaults.agent.githubToken),
     },
-    tools: { ghPath: str(tools.gh_path, "") },
+    tools: { ghPath: str(tools.gh_path, defaults.tools.ghPath) },
   };
 }
 

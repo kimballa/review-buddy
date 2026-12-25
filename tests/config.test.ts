@@ -438,3 +438,12 @@ it("lays one config over another, keeping what it leaves out", () => {
     claude: { ...base.claude, model: "opus" },
   });
 });
+
+it("keeps the base's value where the config over it is invalid", () => {
+  const base = parseConfig(
+    'agent_platform = "claude"\ntheme = "dark"\ndelete_after_days = 7\n[agent]\nsandbox_mode = "workspace-write"\nmax_tool_calls = 3\n',
+  );
+  const bad =
+    'agent_platform = "x"\ntheme = "neon"\ndelete_after_days = -1\n[agent]\nsandbox_mode = "none"\nmax_tool_calls = -1\nreviewer_hard_limit = -1\n';
+  expect(parseConfig(bad, base)).toEqual(base);
+});
