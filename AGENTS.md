@@ -71,13 +71,19 @@ If no row matches, skip the review and say so.
 
 ### Cloud
 
-Start the daemon with the line for your environment (it installs and builds first):
+From the repository root, start the daemon with the command for your environment (it installs and
+builds first). The `working_directory` override lets the reviewer read this checkout; without it, the
+daemon denies most reads of the source.
 
 ```sh
+checkout="-X:repos.\"kimballa/review-buddy\".working_directory=$(pwd -P)"
+
 # Claude Code cloud. Claude's sandbox needs: apt-get install -y bubblewrap socat
-bin/review-buddy-prod start -X:agent_platform=claude -X:claude.model=sonnet
+bin/review-buddy-prod start -X:agent_platform=claude -X:claude.model=sonnet \
+  -X:github_adapter=claude-cloud "$checkout"
+
 # OpenAI Codex cloud
-bin/review-buddy-prod start -X:agent_platform=codex -X:codex.model=gpt-6.2-sol
+bin/review-buddy-prod start -X:agent_platform=codex -X:codex.model=sol "$checkout"
 ```
 
 Then, naming the PR as `owner/repo#123`:
@@ -88,9 +94,6 @@ bin/review-buddy pr latest <pr> --json   # repeat until status is not "in progre
 bin/review-buddy issue list --pr <pr>
 bin/review-buddy stop                    # when finished, if you started it
 ```
-
-Known limit: Claude Code cloud's GitHub proxy refuses GraphQL, which ReviewBuddy uses to fetch PRs, so
-`pr add` fails there until ReviewBuddy can fetch without it.
 
 ### MCP
 

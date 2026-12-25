@@ -118,6 +118,12 @@ describe("config TOML", () => {
     expect(config.codex).toEqual({ path: "/old", model: "", reasoningEffort: "" });
   });
 
+  it("reads github_adapter, defaulting to gh, and refuses other values", () => {
+    expect(parseConfig("").githubAdapter).toBe("gh");
+    expect(parseConfig('github_adapter = "claude-cloud"').githubAdapter).toBe("claude-cloud");
+    expect(() => parseConfig('github_adapter = "rest"')).toThrow('must be "gh" or "claude-cloud"');
+  });
+
   it("rejects an unknown platform instead of choosing one", () => {
     expect(parseConfig('agent_platform = "claude"').agentPlatform).toBe("claude");
     for (const value of ['"cladue"', '""', "1"]) {

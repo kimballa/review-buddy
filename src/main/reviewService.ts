@@ -81,7 +81,7 @@ import type { AgentTurnSettings, AppConfig, ConfigFile } from "./config";
 import { applyOverrides } from "./configOverrides";
 import type { ConfigOverride } from "./configOverrides";
 import { diffAnchor, GhCommentError, isDiffTooLarge, MAX_PR_DIFF_FILES } from "./github";
-import type { ChangedFile, GitHubClient, IncrementCheck, PrSnapshot, ReviewPatch } from "./github";
+import type { ChangedFile, GitHubAdapter, IncrementCheck, PrSnapshot, ReviewPatch } from "./github";
 import { elapsed, errorText, log } from "./log";
 import {
   resolveChatSkills,
@@ -133,7 +133,7 @@ export interface ReviewServiceDeps {
   /** Persistent state. */
   store: Store;
   /** GitHub access. */
-  github: GitHubClient;
+  github: GitHubAdapter;
   /** Agent used for every turn. */
   agent: ReviewAgent;
   /** Agents of the other platforms, only to archive or delete the threads they left behind. */

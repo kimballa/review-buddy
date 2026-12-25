@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { GhCliClient, parsePrResponse } from "../src/main/github";
+import { GitHubCli, parsePrResponse } from "../src/main/github";
 
 const pr = { repo: "owner/repo", number: 7 };
 const sha = "6d6c8e796df48459a6e7caa102906a31859967ff";
@@ -81,7 +81,7 @@ it.each([
         })),
       });
     });
-    expect((await new GhCliClient(run).fetchPr(pr, "reviewer")).ci.status).toBe(status);
+    expect((await new GitHubCli(run).fetchPr(pr, "reviewer")).ci.status).toBe(status);
     expect(run).toHaveBeenCalledTimes(2);
   },
 );
@@ -121,7 +121,7 @@ it.each([
         })),
       });
     });
-    expect((await new GhCliClient(run).fetchPr(pr, "reviewer")).ci).toEqual(expected);
+    expect((await new GitHubCli(run).fetchPr(pr, "reviewer")).ci).toEqual(expected);
   },
 );
 
@@ -144,7 +144,7 @@ it.each([false, true])(
         })),
       });
     });
-    expect((await new GhCliClient(run).fetchPr(pr, "reviewer")).ci).toEqual(
+    expect((await new GitHubCli(run).fetchPr(pr, "reviewer")).ci).toEqual(
       fails
         ? { status: "failing", detail: "1 failing: old gate" }
         : { status: "passing", detail: "All 1 checks passed" },

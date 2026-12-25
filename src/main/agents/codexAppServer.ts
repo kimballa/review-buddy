@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
+import { isModelFamily, newestModel } from "../../shared/codexModels";
 import { errorText, log } from "../log";
 import { renderToolPreview } from "../toolPayload";
 import {
@@ -379,7 +380,7 @@ export class CodexAppServer {
   }
 
   async summarizeChat(message: string, signal: AbortSignal): Promise<string> {
-    const model = "gpt-6-luna";
+    const model = "luna";
     const { text } = await this.runTurn(
       "",
       {
@@ -423,6 +424,12 @@ export class CodexAppServer {
     threadId ||= retainedThread ?? "";
     await this.ready;
     signal?.throwIfAborted();
+    if (typeof turnOptions.model === "string" && isModelFamily(turnOptions.model)) {
+      const model = await this.resolveFamily(turnOptions.model);
+      signal?.throwIfAborted();
+      options = { ...options, model };
+      turnOptions = { ...turnOptions, model };
+    }
     if (this.turns.has(threadId)) throw new Error("Codex thread already has an active ReviewBuddy turn.");
     if (!options.isolatedDynamicTools) await this.verifyNativeAgentsDisabled();
     signal?.throwIfAborted();
@@ -660,6 +667,30 @@ export class CodexAppServer {
     }
   }
 
+  /** Read once per App Server, so a new release is picked up after a restart. */
+  private listModels(): Promise<RecordValue[]> {
+    this.models ??= this.request("model/list", { includeHidden: true, limit: 100 })
+      .then((result) => {
+        const { data } = fields(result);
+        return Array.isArray(data) ? data.map(fields) : [];
+      })
+      .catch((error: unknown) => {
+        this.models = undefined;
+        throw error;
+      });
+    return this.models;
+  }
+
+  private async resolveFamily(family: string): Promise<string> {
+    const shown = (await this.listModels()).filter(({ hidden }) => hidden !== true);
+    const model = newestModel(
+      family,
+      shown.map((entry) => String(entry.model)),
+    );
+    if (!model) throw new Error(`Codex lists no ${family} model. Set a full model ID in [codex] model.`);
+    return model;
+  }
+
   /** A blank field restores the CLI default instead of inheriting a loaded turn's override. */
   private async generationDefaults({ model, effort }: RecordValue): Promise<RecordValue> {
     if (model && effort) return {};
@@ -667,16 +698,7 @@ export class CodexAppServer {
     let defaultModel = model || config.model;
     let defaultEffort = effort || config.model_reasoning_effort;
     if (!defaultModel || !defaultEffort) {
-      this.models ??= this.request("model/list", { includeHidden: true, limit: 100 })
-        .then((result) => {
-          const { data } = fields(result);
-          return Array.isArray(data) ? data.map(fields) : [];
-        })
-        .catch((error: unknown) => {
-          this.models = undefined;
-          throw error;
-        });
-      const models = await this.models;
+      const models = await this.listModels();
       defaultModel ||= models.find(({ isDefault }) => isDefault === true)?.model;
       defaultEffort ||= models.find((entry) => entry.model === defaultModel)?.defaultReasoningEffort;
     }
