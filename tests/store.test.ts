@@ -8,8 +8,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import { migrations } from "../src/main/migrations";
 import { initial } from "../src/main/migrations/initial";
+import { integerKeys } from "../src/main/migrations/integerKeys";
 import { messageReview } from "../src/main/migrations/messageReview";
+import { patchFiles } from "../src/main/migrations/patchFiles";
+import { permissionTimeouts } from "../src/main/migrations/permissionTimeouts";
 import { reviewerRequests } from "../src/main/migrations/reviewerRequests";
 import { Store } from "../src/main/store";
 import { MAX_TOOL_PAYLOAD_BYTES } from "../src/main/toolPayload";
@@ -26,6 +30,20 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
+/** Applies some of the migrations, leaving the database as an earlier version of the app would. */
+async function applyMigrations(db: DatabaseSync, applied: typeof migrations): Promise<void> {
+  db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)");
+  for (const migration of applied) {
+    await migration.up({ name: migration.name, context: db });
+    db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(migration.name);
+  }
+}
+
+/** A PR row as stored before migration 030. */
+const OLD_PR = `INSERT INTO prs (key, repo, number, title, url, state, section, position, added_at, updated_at)
+  VALUES ('o/r#1', 'o/r', 1, 'PR 1', '', 'open', 'untriaged', 0, '2026-01-01T00:00:00.000Z',
+    '2026-01-01T00:00:00.000Z')`;
+
 function add(store: Store, number: number): string {
   return store.insertPr({
     repo: "o/r",
@@ -38,7 +56,7 @@ function add(store: Store, number: number): string {
 }
 
 describe("SQLite migrations", () => {
-  function legacyDb(file: string): DatabaseSync {
+  async function legacyDb(file: string): Promise<DatabaseSync> {
     const db = new DatabaseSync(file);
     db.exec(`
       CREATE TABLE messages (
@@ -47,12 +65,15 @@ describe("SQLite migrations", () => {
       );
       INSERT INTO messages VALUES (1,'o/r#1','agent','original','2026-12-18');
     `);
+    // Creates the other original tables. Every conversation belongs to a PR.
+    await initial.up({ name: initial.name, context: db });
+    db.exec(OLD_PR);
     return db;
   }
 
   it.each([false, true])("upgrades an unversioned database once (side table: %s)", async (sideTable) => {
     const file = tempDb();
-    const db = legacyDb(file);
+    const db = await legacyDb(file);
     if (sideTable)
       db.exec(`
       CREATE TABLE message_context (
@@ -114,6 +135,7 @@ describe("SQLite migrations", () => {
       "027-issue-events",
       "028-done-at",
       "029-chat-retention",
+      "030-integer-keys",
     ]);
     expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_context'").get()).toBeUndefined();
     check.close();
@@ -121,34 +143,92 @@ describe("SQLite migrations", () => {
 
   it("adopts the timeout migration from before patch files were added", async () => {
     const file = tempDb();
-    const store = await Store.open(file);
-    const key = add(store, 1);
-    const { id } = store.addMessage(key, "system", "Permission escalation failed (timeout)", {
-      unseenPermissionTimeout: true,
-    });
-    store.close();
-    const previous = new DatabaseSync(file);
-    previous.exec(`
-      DROP TABLE patch_files;
-      ALTER TABLE prs DROP COLUMN last_patch_incomplete;
-      DELETE FROM schema_migrations WHERE name IN ('023-patch-files', '025-memory-tool', '026-issue-responses', '027-issue-events', '028-done-at', '029-chat-retention');
-      ALTER TABLE chats DROP COLUMN done_at;
-      DROP TABLE codex_delete_pending;
-      ALTER TABLE prs DROP COLUMN done_at;
-      DROP TABLE issue_responses;
-      ALTER TABLE messages DROP COLUMN issue_id;
-      ALTER TABLE messages DROP COLUMN issue_event;
-      UPDATE schema_migrations SET name = '023-permission-timeouts' WHERE name = '024-permission-timeouts';
-    `);
-    previous.close();
+    const db = new DatabaseSync(file);
+    await applyMigrations(db, [
+      ...migrations.slice(0, migrations.indexOf(patchFiles)),
+      { ...permissionTimeouts, name: "023-permission-timeouts" },
+    ]);
+    db.exec(OLD_PR);
+    db.exec(`INSERT INTO messages (pr_key, role, body, created_at, unseen_permission_timeout)
+      VALUES ('o/r#1', 'system', 'Permission escalation failed (timeout)', '', 1)`);
+    db.close();
 
+    const notices = [{ id: 1, key: "o/r#1", conversationId: "" }];
     const upgraded = await Store.open(file);
-    expect(upgraded.getPr(key)).toBeDefined();
-    expect(upgraded.unseenPermissionTimeouts()).toEqual([{ id, key, conversationId: "" }]);
+    expect(upgraded.getPr("o/r#1")).toBeDefined();
+    expect(upgraded.unseenPermissionTimeouts()).toEqual(notices);
     upgraded.close();
     const reopened = await Store.open(file);
-    expect(reopened.unseenPermissionTimeouts()).toEqual([{ id, key, conversationId: "" }]);
+    expect(reopened.unseenPermissionTimeouts()).toEqual(notices);
     reopened.close();
+  });
+
+  it("moves existing data to integer keys", async () => {
+    const file = tempDb();
+    const db = new DatabaseSync(file);
+    await applyMigrations(db, migrations.slice(0, migrations.indexOf(integerKeys)));
+    db.exec(OLD_PR);
+    const issue = JSON.stringify({ body: "finding", status: "open", file: "a.ts", line: 3, endLine: 4 });
+    db.exec(`
+      INSERT INTO chats (key, agent_thread_id, done, done_at)
+        VALUES ('chat:a', 'chat-thread', 1, '2026-01-02T00:00:00.000Z');
+      INSERT INTO codex_threads (conversation_key, thread_id, archived)
+        VALUES ('chat:a', 'chat-thread', 1), ('o/r#1', 'child', 0);
+      INSERT INTO codex_archive_pending VALUES ('chat:a');
+      INSERT INTO issues (id, pr_key, source, data) VALUES (7, 'o/r#1', 'User', '${issue}');
+      INSERT INTO issue_responses (pr_key, issue_id, message, head_sha) VALUES ('o/r#1', 7, 'why', 'abc');
+      INSERT INTO messages (id, pr_key, role, body, created_at, launch, native_thread_id) VALUES
+        (1, 'o/r#1', 'activity', 'Launching Old...', '', 'Old', 'child');
+      INSERT INTO messages (id, pr_key, role, body, created_at, reviewer, native_thread_id, issue_id, issue_event)
+        VALUES (2, 'o/r#1', 'agent', 'report', '', 'New', 'child', 7, 'created');
+      INSERT INTO messages (id, pr_key, role, body, created_at, reviewer, launch, reviewer_request_id) VALUES
+        (3, 'o/r#1', 'activity', 'Launching Docs...', '', NULL, 'Docs', 2),
+        (4, 'o/r#1', 'agent', 'docs report', '', 'Docs', NULL, 2),
+        (5, 'chat:a', 'user', 'hello', '', NULL, NULL, NULL),
+        (6, 'gone/repo#1', 'user', 'belongs to nothing', '', NULL, NULL, NULL);
+      UPDATE sqlite_sequence SET seq = 40 WHERE name = 'messages';
+      UPDATE prs SET review_update_message_id = 4;
+      INSERT INTO pending_chat_reviews (pr_key, request_id, head_sha, context) VALUES ('o/r#1', 2, 'abc', 'ctx');
+      INSERT INTO patch_files VALUES ('o/r#1', '/tmp/a.patch');
+      INSERT INTO pr_tags VALUES ('o/r#1', 'later', '2026-01-01T00:00:00.000Z');
+      INSERT INTO proposals (pr_key, config_key, value_json, created_at) VALUES
+        ('o/r#1', 'default_repo', '"o/r"', ''), ('', 'default_repo', '"o/r"', '');
+      INSERT INTO conversation_tips (conversation, shown_on, tip) VALUES ('chat:a', '2026-01-02', 'mcp');
+      UPDATE motd_tips SET added_at = '2026-01-01 12:30:00' WHERE tip = 'mcp';
+    `);
+    db.close();
+
+    const store = await Store.open(file);
+    expect(store.getPr("o/r#1")).toMatchObject({ userTags: ["later"], reviewUpdateMessageId: 4 });
+    expect(store.listChats()).toEqual([{ detached: true, key: "chat:a", title: "hello", done: true }]);
+    expect(store.listIssues("o/r#1")).toEqual([
+      { id: 7, source: "User", body: "finding", status: "open", file: "a.ts", line: 3, endLine: 4 },
+    ]);
+    expect(store.issueResponses("o/r#1")).toMatchObject([{ issueId: 7, message: "why" }]);
+    const [launch, report, docsLaunch, docsReport] = store.listMessages("o/r#1");
+    // A native thread takes its newest name everywhere.
+    expect(launch).toMatchObject({ body: "Launching New...", launch: "New", nativeThreadId: "child" });
+    expect(report).toMatchObject({ reviewer: "New", nativeThreadId: "child", issueId: 7 });
+    expect(docsLaunch).toMatchObject({ body: "Launching Docs...", launch: "Docs", reviewerRequestId: 2 });
+    expect(docsReport).toMatchObject({ reviewer: "Docs", body: "docs report" });
+    expect(store.pendingChatReview("o/r#1")).toMatchObject({ id: 2, head: "abc", context: "ctx" });
+    expect(store.patchFiles("o/r#1")).toEqual(["/tmp/a.patch"]);
+    expect(store.listPendingProposals().map(({ prKey }) => prKey)).toEqual(["o/r#1", ""]);
+    expect(store.getAgentThreadId("chat:a")).toBe("chat-thread");
+    expect(store.pendingCodexArchives()).toEqual(["chat:a"]);
+    expect(store.codexThreadsNeedingArchiveChange("o/r#1", true)).toEqual(["child"]);
+    expect(store.showTip("chat:a", ["mcp"], "2026-01-02")).toBe("mcp");
+    // Ids are not reused, even those of rows that no longer exist.
+    expect(store.addMessage("chat:a", "user", "again").id).toBe(41);
+    store.close();
+
+    const check = new DatabaseSync(file);
+    expect(check.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    expect(check.prepare("SELECT count(*) AS n FROM messages").get()?.n).toBe(6);
+    expect(check.prepare("SELECT added_at FROM motd_tips WHERE tip = 'mcp'").get()?.added_at).toBe(
+      "2026-01-01T12:30:00.000Z",
+    );
+    check.close();
   });
 
   it("makes older started requests retryable without auto-queuing them", async () => {
@@ -159,6 +239,7 @@ describe("SQLite migrations", () => {
       await migration.up({ name: migration.name, context: db });
       db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(migration.name);
     }
+    db.exec(OLD_PR);
     db.prepare(
       "INSERT INTO messages (pr_key, role, body, created_at, reviewer_request) VALUES (?, 'agent', '', '', 'started')",
     ).run("o/r#1");
@@ -281,7 +362,7 @@ describe("SQLite migrations", () => {
 
   it("rolls back schema and ledger together when a migration fails", async () => {
     const file = tempDb();
-    const db = legacyDb(file);
+    const db = await legacyDb(file);
     db.exec("CREATE TABLE message_context (message_id INTEGER PRIMARY KEY)");
     db.close();
     await expect(Store.open(file)).rejects.toThrow("002-message-review");
@@ -358,16 +439,17 @@ describe("Store user tags", () => {
 it("persists one card per conversation, with daily and permanent suppression across chats", async () => {
   const file = tempDb();
   const store = await Store.open(file);
-  expect(store.showTip("a", ["mcp", "checkout"], "2026-01-01")).toBe("mcp");
-  expect(store.showTip("b", ["mcp", "checkout"], "2026-01-01")).toBe("checkout");
-  store.dismissTip("a", false);
-  store.dismissTip("b", true);
+  for (const name of ["a", "b", "c"]) store.createChat(`chat:${name}`);
+  expect(store.showTip("chat:a", ["mcp", "checkout"], "2026-01-01")).toBe("mcp");
+  expect(store.showTip("chat:b", ["mcp", "checkout"], "2026-01-01")).toBe("checkout");
+  store.dismissTip("chat:a", false);
+  store.dismissTip("chat:b", true);
   store.close();
   const reopened = await Store.open(file);
-  expect(reopened.showTip("c", ["mcp", "checkout"], "2026-01-01")).toBeNull();
-  expect(reopened.showTip("a", ["mcp", "checkout"], "2026-01-02")).toBeNull();
-  expect(reopened.showTip("c", ["checkout", "mcp"], "2026-01-02")).toBe("mcp");
-  expect(reopened.showTip("c", ["mcp"], "2026-01-03")).toBeNull();
+  expect(reopened.showTip("chat:c", ["mcp", "checkout"], "2026-01-01")).toBeNull();
+  expect(reopened.showTip("chat:a", ["mcp", "checkout"], "2026-01-02")).toBeNull();
+  expect(reopened.showTip("chat:c", ["checkout", "mcp"], "2026-01-02")).toBe("mcp");
+  expect(reopened.showTip("chat:c", ["mcp"], "2026-01-03")).toBeNull();
   reopened.close();
 });
 
@@ -466,4 +548,36 @@ describe("retention of finished PRs", () => {
     expect(store.expiredConversations("2999-01-01")).toEqual([]);
     store.close();
   });
+});
+
+it("follows the database rules in every table", async () => {
+  const file = tempDb();
+  (await Store.open(file)).close();
+  const db = new DatabaseSync(file, { readOnly: true });
+  const tables = db
+    .prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+    .all();
+  // Ids that something outside the database assigns.
+  const external = ["codex_threads.thread_id", "codex_delete_pending.thread_id", "messages.tool_call_id"];
+  for (const { name, sql } of tables) {
+    const table = String(name);
+    expect(sql, table).toMatch(/\bid INTEGER PRIMARY KEY AUTOINCREMENT\b/);
+    const keys = db.prepare("SELECT * FROM pragma_foreign_key_list(?)").all(table);
+    for (const key of keys) {
+      const column = `${table}.${key.from}`;
+      expect(key.to, column).toBe("id");
+      expect(String(key.from), column).toMatch(new RegExp(`(^|_)${String(key.table).replace(/s$/, "")}_id$`));
+    }
+    const referring = new Set(keys.map((key) => String(key.from)));
+    for (const { name: field, type } of db
+      .prepare("SELECT name, type FROM pragma_table_xinfo(?)")
+      .all(table)) {
+      const column = `${table}.${field}`;
+      if (String(field).endsWith("_id") && !external.includes(column)) {
+        expect(referring.has(String(field)), `${column} needs a foreign key`).toBe(true);
+      }
+      if (/(_at|_on|_seen)$/.test(String(field))) expect(type, column).toBe("DATETIMETZ");
+    }
+  }
+  db.close();
 });
