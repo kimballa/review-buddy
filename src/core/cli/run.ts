@@ -1,6 +1,7 @@
 // The commands of the `review-buddy` CLI.
 
 import { execFile } from "node:child_process";
+import { resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { resolveQuasiKey } from "../../shared/quasiKey";
 import { ConfigFile } from "../config";
@@ -18,7 +19,8 @@ import { daemonLogFile, startDaemon } from "./service";
 const USAGE = `Usage: review-buddy <command> [options]
 
 Service:
-  start [-X:key=value ...]    Run ReviewBuddy in the background, without a window; each -X
+  start [--config <file>] [-X:key=value ...]
+                              Run ReviewBuddy in the background, without a window; each -X
                               overrides a config.toml setting for this run
   stop                        Stop ReviewBuddy, whether in the background or the app
   status                      Print Running or Stopped
@@ -68,6 +70,7 @@ export interface CliEnvironment {
 
 const OPTIONS = {
   all: { type: "boolean" },
+  config: { type: "string" },
   json: { type: "boolean" },
   pr: { type: "string" },
 } as const;
@@ -80,6 +83,7 @@ interface Invocation {
   all: boolean;
   json: boolean;
   pr?: string;
+  config?: string;
   /** `-X:key=value` arguments, for `start`. */
   overrides: string[];
   width: number;
@@ -128,10 +132,10 @@ async function fullKey(input: string, env: CliEnvironment): Promise<string> {
   });
 }
 
-function checkOverrides(overrides: string[], paths: AppPaths): void {
+function checkOverrides(overrides: string[], paths: AppPaths, file?: string): void {
   const config = new ConfigFile(paths.configFile).read();
   try {
-    applyOverrides(config, parseOverrides(overrides));
+    applyOverrides(file ? new ConfigFile(file).read(config) : config, parseOverrides(overrides));
   } catch (error) {
     throw new UsageError((error as Error).message, { cause: error });
   }
@@ -150,13 +154,15 @@ function show<T>(call: Invocation, value: T, format: (value: T) => string): stri
 
 const COMMANDS: Record<string, Command> = {
   start: {
+    options: ["config"],
     takesOverrides: true,
     run: async (call) => {
       const { paths, daemonCommand } = call.env;
-      const { overrides } = call;
       // Checked here too, since the daemon could only report a mistake in its log.
-      if (overrides.length) checkOverrides(overrides, paths);
-      const alreadyRunning = "ReviewBuddy is already running, so -X would do nothing. Stop it first.";
+      const path = call.config === undefined ? undefined : resolve(call.config);
+      if (path || call.overrides.length) checkOverrides(call.overrides, paths, path);
+      const overrides = [...(path ? ["--config", path] : []), ...call.overrides];
+      const alreadyRunning = "ReviewBuddy is already running, so overrides would do nothing. Stop it first.";
       if (overrides.length && isServiceRunning(paths.databaseFile)) throw new Error(alreadyRunning);
       const changed = await startDaemon(paths, [...daemonCommand, ...overrides]);
       if (overrides.length && !changed) throw new Error(alreadyRunning);
@@ -287,7 +293,7 @@ function parse(argv: string[], env: CliEnvironment): { command: Command; call: I
   if (!Object.hasOwn(COMMANDS, name))
     throw new UsageError(name ? `unknown command: ${name}` : "missing command");
   const command = COMMANDS[name];
-  for (const option of ["all", "pr"] as const)
+  for (const option of ["all", "config", "pr"] as const)
     if (values[option] !== undefined && !command.options?.includes(option))
       throw new UsageError(`${name} does not take --${option}`);
   if (overrides.length && !command.takesOverrides)
@@ -305,6 +311,7 @@ function parse(argv: string[], env: CliEnvironment): { command: Command; call: I
       all: values.all ?? false,
       json: values.json ?? false,
       pr: values.pr,
+      config: values.config,
       overrides,
       width: Math.max(MIN_WIDTH, Math.min(env.columns || MAX_WIDTH, MAX_WIDTH)),
     },

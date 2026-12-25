@@ -76,8 +76,9 @@ import {
   validateReviewers,
   reviewersFor,
   checkoutPath,
+  ConfigFile,
 } from "./config";
-import type { AgentTurnSettings, AppConfig, ConfigFile } from "./config";
+import type { AgentTurnSettings, AppConfig } from "./config";
 import { applyOverrides } from "./configOverrides";
 import type { ConfigOverride } from "./configOverrides";
 import { diffAnchor, GhCommentError, isDiffTooLarge, MAX_PR_DIFF_FILES } from "./github";
@@ -144,6 +145,8 @@ export interface ReviewServiceDeps {
   config: AppConfig;
   /** Settings changed for this run only, for reading the config file again. Only the daemon has any. */
   configOverrides?: readonly ConfigOverride[];
+  /** The daemon's `--config` file. */
+  overrideFile?: string;
   /** Database path shown in settings. */
   databasePath: string;
   promptsDir: string;
@@ -954,7 +957,10 @@ export class ReviewService {
     const { store, configFile, configOverrides = [], onChange } = this.deps;
     try {
       // Read the file so hand edits count, and an unreadable config deletes nothing.
-      const days: number = applyOverrides(configFile.read(), configOverrides).deleteAfterDays;
+      const { overrideFile } = this.deps;
+      const saved = configFile.read();
+      const merged = overrideFile ? new ConfigFile(overrideFile).read(saved) : saved;
+      const days: number = applyOverrides(merged, configOverrides).deleteAfterDays;
       const cutoff: number = this.now().getTime() - days * DAY_MS;
       let prs: number = 0;
       let chats: number = 0;

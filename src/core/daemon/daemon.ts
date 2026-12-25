@@ -4,8 +4,9 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { ConfigFile } from "../config";
-import { applyOverrides, parseOverrides } from "../configOverrides";
+import { applyOverrides, parseOverrides, splitOverrideArguments } from "../configOverrides";
 import { addLogSecret, log } from "../log";
 import { intakeHandlers, startPrIntake } from "../mcp/prIntake";
 import { resolveAppPaths } from "../paths";
@@ -63,13 +64,18 @@ async function main(): Promise<void> {
     await applyLoginShellPath();
     const store = await Store.open(databaseFile);
     const configFile = new ConfigFile(paths.configFile);
-    const overrides = parseOverrides(process.argv.slice(2));
+    const args = splitOverrideArguments(process.argv.slice(2));
+    const overrideFile = parseArgs({ args: args.rest, options: { config: { type: "string" } } }).values
+      .config;
+    const overrides = parseOverrides(args.overrides);
     const saved = configFile.load();
-    if (overrides.length) {
+    if (overrideFile || overrides.length) {
       if (configFile.loadError) throw new Error(configFile.loadError);
-      log.info("config", `overridden for this run: ${overrides.map(({ key }) => key).join(", ")}`);
+      const changes = [overrideFile, ...overrides.map(({ key }) => key)].filter(Boolean);
+      log.info("config", `overridden for this run: ${changes.join(", ")}`);
     }
-    const config = applyOverrides(saved, overrides);
+    const merged = overrideFile ? new ConfigFile(overrideFile).read(saved) : saved;
+    const config = applyOverrides(merged, overrides);
     addLogSecret(config.agent.githubToken);
     const files = prepareServiceFiles(paths, installation, config.agentPlatform);
     logToolPaths(config, installation.packaged);
@@ -80,6 +86,7 @@ async function main(): Promise<void> {
       ...createAgents(config, files),
       configFile,
       configOverrides: overrides,
+      overrideFile,
       config,
       databasePath: databaseFile,
       demo: false,

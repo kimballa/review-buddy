@@ -57,6 +57,8 @@ saving it. Name keys as in the table above, such as `-X:codex.model=...` or
 
 Review agents, `github_token` and `auto_approve` cannot be set this way.
 
+`start --config <file>` lays another config file over `config.toml` for the run.
+
 ## Sandbox modes
 
 Codex and Claude each apply `sandbox_mode` with their own security controls, so it does not mean exactly

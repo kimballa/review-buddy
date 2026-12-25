@@ -215,6 +215,35 @@ function str(value: unknown, fallback: string): string {
   return typeof value === "string" ? value : fallback;
 }
 
+/** Every setting of `T`, each undefined where a file does not validly give it. */
+type Found<T> = {
+  // Not plain `keyof T`, so that optional settings must be listed too.
+  [K in Exclude<keyof T, never>]: T[K] extends unknown[]
+    ? T[K] | undefined
+    : T[K] extends object
+      ? Found<T[K]>
+      : T[K] | undefined;
+};
+
+/** Spreads what was found over `below`, table by table. Lists and values replace. */
+function layer<T>(below: T, found: object): T {
+  const merged = { ...below } as Record<string, unknown>;
+  for (const [key, value] of Object.entries(found)) {
+    if (value === undefined) continue;
+    const isTable = typeof value === "object" && value !== null && !Array.isArray(value);
+    merged[key] = isTable ? layer(merged[key] ?? {}, value) : value;
+  }
+  return merged as T;
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function flag(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
 function wholeNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : undefined;
 }
@@ -248,122 +277,147 @@ function parseGitHubAdapter(value: unknown): GitHubAdapterName {
 }
 
 /** Reads a platform's table; `legacy` has the values of keys it replaced. */
-function parsePlatformConfig(value: unknown, legacy: Partial<PlatformConfig> = {}): PlatformConfig {
+function platformSettings(value: unknown, legacy: Partial<PlatformConfig> = {}): Found<PlatformConfig> {
   const { path, model, reasoning } = table(value);
   return {
-    path: str(path, legacy.path ?? ""),
-    model: str(model, legacy.model ?? "").trim(),
-    reasoningEffort: str(reasoning, legacy.reasoningEffort ?? "").trim(),
+    path: text(path) ?? legacy.path,
+    model: (text(model) ?? legacy.model)?.trim(),
+    reasoningEffort: (text(reasoning) ?? legacy.reasoningEffort)?.trim(),
   };
 }
 
 /**
- * Parses TOML text into a configuration, falling back to defaults for missing or invalid keys.
+ * Parses TOML text into a configuration. A missing or invalid key keeps the value underneath.
  *
- * @param text TOML document.
+ * @param document TOML document.
+ * @param base Configuration to lay the document over, in place of the defaults.
  * @returns The configuration.
- * @throws Error when the text is not valid TOML or names an unknown agent platform.
+ * @throws Error when the text is not valid TOML, or, with no `base`, names an unknown agent platform.
  */
-export function parseConfig(text: string): AppConfig {
-  const data: Record<string, unknown> = parse(text) as Record<string, unknown>;
-  const defaults: AppConfig = defaultConfig();
+export function parseConfig(document: string, base?: AppConfig): AppConfig {
+  const data: Record<string, unknown> = parse(document);
+  const below: AppConfig = base ?? defaultConfig();
+  // Settings that fail a whole config file are only skipped in one laid over it.
+  function checked<T>(read: () => T): T | undefined {
+    try {
+      return read();
+    } catch (error) {
+      if (!base) throw error;
+      return undefined;
+    }
+  }
   const agent: Record<string, unknown> = table(data.agent);
-  const poll: unknown = data.poll_interval_seconds;
-  const defaultRepo = str(data.default_repo, defaults.defaultRepo);
-  const defaultScope = defaultRepo.trim().toLowerCase();
+  const window: Record<string, unknown> = table(data.window);
+  const tools: Record<string, unknown> = table(data.tools);
   const legacyPaths = stringList(data.personal_code_paths);
+  const defaultScope = (text(data.default_repo) ?? below.defaultRepo).trim().toLowerCase();
   const hasDefaultScope = REPO_PATTERN.test(defaultScope);
+  const noSettings: RepositorySettings = { personalCodePaths: [], workingDirectory: "" };
   const repositories: Record<string, RepositorySettings> = {};
   for (const [repo, settings] of Object.entries(table(data.repos))) {
     const { personal_code_paths: paths, working_directory: directory } = table(settings);
     if (!Array.isArray(paths) && typeof directory !== "string") continue;
     const key = repo.toLowerCase();
-    const isDefault = key === defaultScope;
-    repositories[key] = {
-      personalCodePaths: isDefault && !Array.isArray(paths) ? legacyPaths : stringList(paths),
-      workingDirectory: str(directory, ""),
-    };
+    const inherited = key === defaultScope && legacyPaths.length ? legacyPaths : undefined;
+    repositories[key] = layer(below.repositories[key] ?? noSettings, {
+      personalCodePaths: Array.isArray(paths) ? stringList(paths) : inherited,
+      workingDirectory: text(directory),
+    });
   }
   if (hasDefaultScope && legacyPaths.length) {
-    repositories[defaultScope] ??= { personalCodePaths: legacyPaths, workingDirectory: "" };
+    repositories[defaultScope] ??= layer(below.repositories[defaultScope] ?? noSettings, {
+      personalCodePaths: legacyPaths,
+    });
   }
-  const sandbox: unknown = agent.sandbox_mode;
-  const timeout = agent.permission_panel_timeout;
-  const window: Record<string, unknown> = table(data.window);
-  const tools: Record<string, unknown> = table(data.tools);
-  const motion: unknown = data.prefers_reduced_motion;
+  const { permission_panel_timeout: timeout, max_tool_calls: toolCalls, sandbox_mode: sandbox } = agent;
+  const { reviewer_soft_limit: softLimit, reviewer_hard_limit: hardLimit = below.reviewerHardLimit } = agent;
+  const { poll_interval_seconds: poll, delete_after_days: days, prefers_reduced_motion: motion } = data;
   const listWidth: number | undefined = wholeNumber(window.list_width);
-  return {
-    agentPlatform: parsePlatform(data.agent_platform, agent.kind),
-    codex: parsePlatformConfig(data.codex, {
-      path: str(tools.codex_path, ""),
-      model: str(data.model, str(agent.model, "")),
-      reasoningEffort: str(data.reasoning, str(agent.reasoning_effort, "")),
+  const reviewers = checked(() => parseReviewers(data));
+  const limits = checked(() =>
+    reviewerLimits(
+      softLimit ??
+        Math.min(
+          below.reviewerSoftLimit,
+          typeof hardLimit === "number" ? hardLimit : below.reviewerHardLimit,
+        ),
+      hardLimit,
+    ),
+  );
+  const found: Found<AppConfig> = {
+    agentPlatform:
+      data.agent_platform === undefined && agent.kind === undefined
+        ? undefined
+        : checked(() => parsePlatform(data.agent_platform, agent.kind)),
+    codex: platformSettings(data.codex, {
+      path: text(tools.codex_path),
+      model: text(data.model) ?? text(agent.model),
+      reasoningEffort: text(data.reasoning) ?? text(agent.reasoning_effort),
     }),
-    claude: parsePlatformConfig(data.claude),
-    githubAdapter: parseGitHubAdapter(data.github_adapter),
-    reviewAgents: parseReviewers(data),
-    autoApprove: agent.auto_approve === true,
+    claude: platformSettings(data.claude),
+    githubAdapter:
+      data.github_adapter === undefined ? undefined : checked(() => parseGitHubAdapter(data.github_adapter)),
+    // One list here, but a file replaces only the scopes (global or a repository) that it lists.
+    reviewAgents: reviewers?.length
+      ? [
+          ...below.reviewAgents.filter(({ repo }) => !reviewers.some((reviewer) => reviewer.repo === repo)),
+          ...reviewers,
+        ]
+      : undefined,
+    autoApprove: flag(agent.auto_approve),
     permissionPanelTimeout:
       typeof timeout === "number" && Number.isInteger(timeout) && timeout >= 0 && timeout <= 2_147_483
         ? timeout
-        : defaults.permissionPanelTimeout,
-    ...reviewerLimits(
-      agent.reviewer_soft_limit ??
-        Math.min(
-          defaults.reviewerSoftLimit,
-          typeof agent.reviewer_hard_limit === "number"
-            ? agent.reviewer_hard_limit
-            : defaults.reviewerHardLimit,
-        ),
-      agent.reviewer_hard_limit ?? defaults.reviewerHardLimit,
-    ),
-    defaultRepo,
-    theme: toThemePreference(data.theme),
-    cursor: isCursorPreference(data.cursor) ? data.cursor : defaults.cursor,
-    showDone: typeof data.show_done === "boolean" ? data.show_done : defaults.showDone,
+        : undefined,
+    reviewerSoftLimit: limits?.reviewerSoftLimit,
+    reviewerHardLimit: limits?.reviewerHardLimit,
+    defaultRepo: text(data.default_repo),
+    theme: data.theme === toThemePreference(data.theme) ? toThemePreference(data.theme) : undefined,
+    cursor: isCursorPreference(data.cursor) ? data.cursor : undefined,
+    showDone: flag(data.show_done),
     pollIntervalSeconds:
       typeof poll === "number" && Number.isFinite(poll)
         ? Math.min(MAX_POLL_SECONDS, Math.max(MIN_POLL_SECONDS, Math.round(poll)))
-        : DEFAULT_POLL_SECONDS,
-    // An empty or unrecognized value never deletes anything.
-    deleteAfterDays:
-      data.delete_after_days === undefined
-        ? defaults.deleteAfterDays
-        : isDeleteAfterDays(data.delete_after_days)
-          ? data.delete_after_days
-          : 0,
+        : undefined,
+    // An empty or, in the config file itself, unrecognized value never deletes anything.
+    deleteAfterDays: isDeleteAfterDays(days)
+      ? days
+      : days === "" || (days !== undefined && !base)
+        ? 0
+        : undefined,
     repositories,
     patchPreviewBytes: isPatchLimit(agent.max_patch_preview_bytes)
       ? agent.max_patch_preview_bytes
-      : defaults.patchPreviewBytes,
+      : undefined,
     patchPreviewLines: isPatchLimit(agent.max_patch_preview_lines)
       ? agent.max_patch_preview_lines
-      : defaults.patchPreviewLines,
-    maxPatchApiCalls: isPatchLimit(agent.max_patch_api_calls)
-      ? agent.max_patch_api_calls
-      : defaults.maxPatchApiCalls,
-    patchTempDirectory: str(agent.patch_temp_directory, "").trim(),
-    unassignedPersonalCodePaths: hasDefaultScope ? [] : legacyPaths,
-    reviewerLogin: str(data.reviewer_login, defaults.reviewerLogin),
+      : undefined,
+    maxPatchApiCalls: isPatchLimit(agent.max_patch_api_calls) ? agent.max_patch_api_calls : undefined,
+    patchTempDirectory: text(agent.patch_temp_directory)?.trim(),
+    unassignedPersonalCodePaths: legacyPaths.length ? (hasDefaultScope ? [] : legacyPaths) : undefined,
+    reviewerLogin: text(data.reviewer_login),
     // Anything but a boolean (absent, or an empty string) follows the OS.
-    prefersReducedMotion: typeof motion === "boolean" ? motion : undefined,
+    prefersReducedMotion: flag(motion),
     window: {
-      listWidth: listWidth === undefined ? DEFAULT_LIST_WIDTH : Math.max(MIN_LIST_WIDTH, listWidth),
+      listWidth: listWidth === undefined ? undefined : Math.max(MIN_LIST_WIDTH, listWidth),
       width: wholeNumber(window.width),
       height: wholeNumber(window.height),
       x: wholeNumber(window.x),
       y: wholeNumber(window.y),
-      maximized: window.maximized === true,
+      maximized: flag(window.maximized),
     },
     agent: {
-      sandboxMode: sandbox === "workspace-write" || sandbox === "danger-full-access" ? sandbox : "read-only",
-      networkAccess: agent.network_access === true,
-      maxToolCalls: toolCallLimit(agent.max_tool_calls),
-      githubToken: str(agent.github_token, ""),
+      sandboxMode:
+        sandbox === "read-only" || sandbox === "workspace-write" || sandbox === "danger-full-access"
+          ? sandbox
+          : undefined,
+      networkAccess: flag(agent.network_access),
+      maxToolCalls: toolCalls === undefined ? undefined : checked(() => toolCallLimit(toolCalls)),
+      githubToken: text(agent.github_token),
     },
-    tools: { ghPath: str(tools.gh_path, "") },
+    tools: { ghPath: text(tools.gh_path) },
   };
+  return layer(below, found);
 }
 
 function tomlValue(value: string | number | string[]): string {
@@ -899,11 +953,14 @@ export class ConfigFile {
     }
   }
 
-  read(): AppConfig {
-    return this.readExisting() ?? defaultConfig();
+  /** With a `base`, lays this file over it; the file must exist and is left as it is. */
+  read(base?: AppConfig): AppConfig {
+    const config = this.readExisting(base);
+    if (!config && base) throw new Error(`There is no config file at ${this.path}.`);
+    return config ?? defaultConfig();
   }
 
-  private readExisting(): AppConfig | undefined {
+  private readExisting(base?: AppConfig): AppConfig | undefined {
     this.loadError = "";
     let contents: string;
     try {
@@ -911,7 +968,7 @@ export class ConfigFile {
       if (!resolved.exists) return undefined;
       const fd = openSync(resolved.path, "r");
       try {
-        restrictConfigPermissions(fd);
+        if (!base) restrictConfigPermissions(fd);
         contents = readFileSync(fd, "utf8");
       } finally {
         closeSync(fd);
@@ -921,7 +978,7 @@ export class ConfigFile {
       throw new Error(this.loadError);
     }
     try {
-      return parseConfig(contents);
+      return parseConfig(contents, base);
     } catch (error: unknown) {
       // TOML parser diagnostics can include literal values from the file.
       const problem = error instanceof ConfigValueError ? `: ${error.message}` : " is not valid TOML.";
