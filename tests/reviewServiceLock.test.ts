@@ -11,7 +11,7 @@ import {
   serviceOwner,
   serviceReady,
   stopRunningService,
-} from "../src/main/reviewServiceLock";
+} from "../src/core/reviewServiceLock";
 
 let dir: string;
 let file: string;
@@ -31,7 +31,7 @@ async function holdElsewhere(readyAfterMs = 0): Promise<number> {
   const script = join(dir, "hold.ts");
   writeFileSync(
     script,
-    `import { lockReviewService } from ${JSON.stringify(resolve("src/main/reviewServiceLock.ts"))};
+    `import { lockReviewService } from ${JSON.stringify(resolve("src/core/reviewServiceLock.ts"))};
      setTimeout(lockReviewService(${JSON.stringify(file)}, true)!.setReady, ${readyAfterMs});
      setInterval(() => (globalThis as any).gc(), 50);
      console.log("held");`,

@@ -2,11 +2,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { runCli } from "../src/main/cli/run";
-import { resolveAppPaths } from "../src/main/paths";
-import type { AppPaths } from "../src/main/paths";
-import { lockReviewService } from "../src/main/reviewServiceLock";
-import { Store } from "../src/main/store";
+import { runCli } from "../src/core/cli/run";
+import { resolveAppPaths } from "../src/core/paths";
+import type { AppPaths } from "../src/core/paths";
+import { lockReviewService } from "../src/core/reviewServiceLock";
+import { Store } from "../src/core/store";
 
 let root: string;
 let paths: AppPaths;

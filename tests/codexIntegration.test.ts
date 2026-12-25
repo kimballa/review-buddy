@@ -6,10 +6,10 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
-import { CodexAgent } from "../src/main/agents/codexAgent";
-import { defaultConfig } from "../src/main/config";
-import { registerMcp } from "../src/main/mcp/mcpSetup";
-import { Store } from "../src/main/store";
+import { CodexAgent } from "../src/core/agents/codexAgent";
+import { defaultConfig } from "../src/core/config";
+import { registerMcp } from "../src/core/mcp/mcpSetup";
+import { Store } from "../src/core/store";
 
 const cli = process.env.REVIEWBUDDY_TEST_CODEX;
 
@@ -208,7 +208,7 @@ enabled=false
       const pr = store.insertPr({ repo: "o/r", number: 1, state: "open", title: "", author: "", url: "" });
       store.addMessage(pr.key, "agent", "EXTERNAL_ONLY");
       store.close();
-      await registerMcp("codex", cli!, file, false, new AbortController().signal, resolve("out/main"));
+      await registerMcp("codex", cli!, file, false, new AbortController().signal, resolve("out/core"));
       const skills = await agent.listSkills(true);
       expect(skills.get("disabled")).toBeNull();
       expect(skills.get("quoted")).toBeTruthy();

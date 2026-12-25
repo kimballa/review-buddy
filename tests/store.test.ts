@@ -8,16 +8,16 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { migrations } from "../src/main/migrations";
-import { initial } from "../src/main/migrations/initial";
-import { agentThreads } from "../src/main/migrations/agentThreads";
-import { integerKeys } from "../src/main/migrations/integerKeys";
-import { messageReview } from "../src/main/migrations/messageReview";
-import { patchFiles } from "../src/main/migrations/patchFiles";
-import { permissionTimeouts } from "../src/main/migrations/permissionTimeouts";
-import { reviewerRequests } from "../src/main/migrations/reviewerRequests";
-import { Store } from "../src/main/store";
-import { MAX_TOOL_PAYLOAD_BYTES } from "../src/main/toolPayload";
+import { migrations } from "../src/core/migrations";
+import { initial } from "../src/core/migrations/initial";
+import { agentThreads } from "../src/core/migrations/agentThreads";
+import { integerKeys } from "../src/core/migrations/integerKeys";
+import { messageReview } from "../src/core/migrations/messageReview";
+import { patchFiles } from "../src/core/migrations/patchFiles";
+import { permissionTimeouts } from "../src/core/migrations/permissionTimeouts";
+import { reviewerRequests } from "../src/core/migrations/reviewerRequests";
+import { Store } from "../src/core/store";
+import { MAX_TOOL_PAYLOAD_BYTES } from "../src/core/toolPayload";
 
 const dirs: string[] = [];
 

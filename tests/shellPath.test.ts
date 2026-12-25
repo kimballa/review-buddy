@@ -3,7 +3,7 @@
 // PATH rather than an exception.
 
 import { describe, expect, it } from "vitest";
-import { loginShellPath, mergePaths, parseShellPath } from "../src/main/shellPath";
+import { loginShellPath, mergePaths, parseShellPath } from "../src/core/shellPath";
 
 describe("parseShellPath", () => {
   it("extracts the PATH between markers and ignores rc-file output", () => {

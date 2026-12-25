@@ -152,7 +152,7 @@ export interface ReviewServiceDeps {
   personalSkillRoots?: readonly string[];
   packaged?: boolean;
   /** Directory holding the built `mcp/mcp.js` that SetupMcp registers. */
-  mainDir: string;
+  coreDir: string;
   /** True in the daemon: runs in Auto mode, and denies what Auto would still ask about. */
   headless?: boolean;
   /** True in demo mode. */
@@ -2948,7 +2948,7 @@ export class ReviewService {
             this.deps.databasePath,
             !!this.deps.packaged,
             signal,
-            this.deps.mainDir,
+            this.deps.coreDir,
           );
           return { registered: client };
         }

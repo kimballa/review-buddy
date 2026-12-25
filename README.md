@@ -25,7 +25,7 @@ bin/review-buddy-prod    # pnpm install, build, then run the production build
 ```
 
 Both work from any directory. `review-buddy-dev` reloads the UI in place when you edit
-`src/renderer/`, and rebuilds and restarts the app when you edit `src/main/` or `src/preload/`.
+`src/renderer/`, and rebuilds and restarts the app when you edit `src/app/`, `src/core/`, or `src/preload/`.
 Add `-- --demo` to either one for demo mode: seeded fake PRs, a fake GitHub, and the fake agent,
 with config and database in a temporary directory, so your real state is never touched.
 `pnpm dev` and `pnpm demo` do the same without the install step. Checks are in
@@ -207,9 +207,9 @@ agent collects it with `issue_response`. ReviewBuddy answers two responses per i
 ```sh
 pnpm install && pnpm build
 db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
-codex mcp add reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
+codex mcp add reviewbuddy -- node "$PWD/out/core/mcp/mcp.js" --database "$db"
 claude mcp remove --scope user reviewbuddy || true
-claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --database "$db"
+claude mcp add --scope user reviewbuddy -- node "$PWD/out/core/mcp/mcp.js" --database "$db"
 ```
 
 ### Setup for installed app users
@@ -217,9 +217,9 @@ claude mcp add --scope user reviewbuddy -- node "$PWD/out/main/mcp/mcp.js" --dat
 ```sh
 app=/Applications/ReviewBuddy.app/Contents
 db="${XDG_DATA_HOME:-$HOME/.local/share}/ReviewBuddy/state.sqlite"
-codex mcp add reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
+codex mcp add reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/core/mcp/mcp.js" --database "$db"
 claude mcp remove --scope user reviewbuddy || true
-claude mcp add --scope user reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/main/mcp/mcp.js" --database "$db"
+claude mcp add --scope user reviewbuddy -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$app/MacOS/ReviewBuddy" "$app/Resources/app.asar/out/core/mcp/mcp.js" --database "$db"
 ```
 
 ## Customizing reviews

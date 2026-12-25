@@ -5,7 +5,7 @@ productName: ReviewBuddy
 directories:
   output: release
   buildResources: assets
-# The renderer is fully bundled by electron-vite; only the main-process runtime dependencies
+# The renderer is fully bundled by electron-vite; only the Node-side runtime dependencies
 # (including the MCP, Codex and Claude Agent SDKs) ship in node_modules. The command lines those SDKs
 # can bundle are left out: the app runs the user's own installed `codex` or `claude` (found on PATH,
 # or set as `path` under [codex] or [claude]).

@@ -29,9 +29,9 @@ import {
   parseConfig,
   renderConfig,
   settingsView,
-} from "../src/main/config";
-import type { AppConfig } from "../src/main/config";
-import { resolveAppPaths } from "../src/main/paths";
+} from "../src/core/config";
+import type { AppConfig } from "../src/core/config";
+import { resolveAppPaths } from "../src/core/paths";
 
 vi.mock(import("node:fs"), async (importOriginal) => {
   const fs = await importOriginal();

@@ -5,8 +5,8 @@
 
 import { execFile, type ChildProcess, type ExecFileException } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ghRunner, summarizeGhArgs } from "../src/main/github";
-import { clean, elapsed, formatLogLine, log } from "../src/main/log";
+import { ghRunner, summarizeGhArgs } from "../src/core/github";
+import { clean, elapsed, formatLogLine, log } from "../src/core/log";
 import { COMMENT_OUTCOME_UNKNOWN } from "../src/shared/types";
 
 vi.mock("node:child_process", () => ({ execFile: vi.fn() }));

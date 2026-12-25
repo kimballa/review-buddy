@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { createMcpServer } from "../src/main/mcp/mcpServer";
-import { Store } from "../src/main/store";
+import { createMcpServer } from "../src/core/mcp/mcpServer";
+import { Store } from "../src/core/store";
 
 it("reads PR-scoped saved findings and final responses while the app is writing", async () => {
   const dir = mkdtempSync(join(tmpdir(), "rb-mcp-"));

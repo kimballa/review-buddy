@@ -1,9 +1,9 @@
 import { expect, it, vi } from "vitest";
-import { CodexAgent } from "../src/main/agents/codexAgent";
-import { parseConfig } from "../src/main/config";
+import { CodexAgent } from "../src/core/agents/codexAgent";
+import { parseConfig } from "../src/core/config";
 
-vi.mock("../src/main/toolPaths", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/main/toolPaths")>()),
+vi.mock("../src/core/toolPaths", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/core/toolPaths")>()),
   resolveCodexPath: () => ({ ok: true, source: "sdk" }),
 }));
 

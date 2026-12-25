@@ -10,7 +10,7 @@ Only `dependencies` ship in the app (in `app.asar`), so renderer-only packages (
 belong in `devDependencies`.
 
 Neither agent CLI is bundled: each agent runs the user's own `codex` or `claude` (`[codex] path` or
-`[claude] path`, else PATH; see `src/main/toolPaths.ts`). `electron-builder.yml` excludes the Codex
+`[claude] path`, else PATH; see `src/core/toolPaths.ts`). `electron-builder.yml` excludes the Codex
 SDK's `@openai/codex` launcher and platform binary package, and `pnpm-workspace.yaml` skips the Claude
 Agent SDK's. In dev, with no `codex` on PATH, the Codex SDK falls back to the copy pnpm installed in
 `node_modules`; Claude has no fallback.

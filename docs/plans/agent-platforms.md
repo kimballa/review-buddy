@@ -16,7 +16,7 @@ and bundling either CLI.
 
 ## Where things stand
 
-`ReviewAgent` in `src/main/agents/agent.ts` is already a usable seam: `ReviewService` calls it and
+`ReviewAgent` in `src/core/agents/agent.ts` is already a usable seam: `ReviewService` calls it and
 `FakeAgent` implements it. Codex leaks past it in these places:
 
 | Leak | Where |

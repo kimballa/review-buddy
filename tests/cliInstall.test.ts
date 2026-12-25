@@ -2,7 +2,7 @@ import { mkdtempSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { linkCli } from "../src/main/cliInstall";
+import { linkCli } from "../src/app/cliInstall";
 
 const APP = "/Applications/ReviewBuddy.app/Contents/Resources/bin/review-buddy";
 

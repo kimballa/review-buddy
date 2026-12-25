@@ -5,11 +5,11 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { AgentConversation } from "../src/main/agents/agent";
-import { ClaudeAgent } from "../src/main/agents/claudeAgent";
-import { claudeOptions } from "../src/main/agents/claudeOptions";
-import { defaultConfig } from "../src/main/config";
-import { findSkills } from "../src/main/skillFiles";
+import type { AgentConversation } from "../src/core/agents/agent";
+import { ClaudeAgent } from "../src/core/agents/claudeAgent";
+import { claudeOptions } from "../src/core/agents/claudeOptions";
+import { defaultConfig } from "../src/core/config";
+import { findSkills } from "../src/core/skillFiles";
 
 type Query = { prompt: string; options: Options };
 type Script = (query: Query) => AsyncGenerator<unknown>;

@@ -9,7 +9,7 @@ import ReactMarkdown from "react-markdown";
 import { describe, expect, it } from "vitest";
 import { findCodeRefs, hunkRanges, resolveCodeRef } from "../src/shared/codeRefs";
 import type { CodeRef, PrFileIndex } from "../src/shared/codeRefs";
-import { diffAnchor } from "../src/main/github";
+import { diffAnchor } from "../src/core/github";
 import { remarkCodeRefs } from "../src/shared/remarkCodeRefs";
 
 const ANCHOR: string = "diff-552a6400d70e70b3add52c1eae6e2cde3db3b4156f57acf8e23ec469e921fb50";

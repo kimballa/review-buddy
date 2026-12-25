@@ -3,10 +3,10 @@
 
 import { describe, expect, it } from "vitest";
 import { DEFAULT_PATCH_PREVIEW_BYTES } from "../src/shared/settings";
-import type { ReviewThread } from "../src/main/github";
-import { patchPreview } from "../src/main/patchFiles";
-import { firstLookPrompt, formatThreads, MAX_THREADS_CHARS } from "../src/main/skills";
-import type { PromptContext } from "../src/main/skills";
+import type { ReviewThread } from "../src/core/github";
+import { patchPreview } from "../src/core/patchFiles";
+import { firstLookPrompt, formatThreads, MAX_THREADS_CHARS } from "../src/core/skills";
+import type { PromptContext } from "../src/core/skills";
 
 const context: PromptContext = {
   reviewer: "reviewer",

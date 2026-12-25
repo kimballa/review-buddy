@@ -21,16 +21,16 @@ run_node() {
 
 if [[ -f "$root/app.asar" ]]; then
   # The app's own Electron runs the CLI as Node, so users need no Node install.
-  ELECTRON_RUN_AS_NODE=1 run_node "$root/../MacOS/ReviewBuddy" "$root/app.asar/out/main/cli/cli.js" "$@"
+  ELECTRON_RUN_AS_NODE=1 run_node "$root/../MacOS/ReviewBuddy" "$root/app.asar/out/core/cli/cli.js" "$@"
 fi
 
 # Set by review-buddy-dev: run the TypeScript sources, with nothing built.
 if [[ "${REVIEWBUDDY_CLI_FROM_SOURCE:-}" == 1 ]]; then
-  run_node node "$root/scripts/runSource.mjs" "$root/src/main/cli/cli.ts" "$@"
+  run_node node "$root/scripts/runSource.mjs" "$root/src/core/cli/cli.ts" "$@"
 fi
 
-if [[ ! -f "$root/out/main/cli/cli.js" ]]; then
+if [[ ! -f "$root/out/core/cli/cli.js" ]]; then
   echo "review-buddy: not built yet. Run: cd '$root' && pnpm install && pnpm build" >&2
   exit 1
 fi
-run_node node "$root/out/main/cli/cli.js" "$@"
+run_node node "$root/out/core/cli/cli.js" "$@"

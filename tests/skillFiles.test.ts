@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { skillQuery } from "../src/shared/skillInvocations";
 import { issueDiscussion } from "../src/shared/issueDiscussion";
-import { findSkills, personalSkillRoots, resolveChatSkills } from "../src/main/skillFiles";
+import { findSkills, personalSkillRoots, resolveChatSkills } from "../src/core/skillFiles";
 
 let dir: string;
 

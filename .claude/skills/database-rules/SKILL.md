@@ -1,6 +1,6 @@
 ---
 name: database-rules
-description: Rules for ReviewBuddy's SQLite database. Use before adding or changing a table, column, index, view, migration, or SQL query (src/main/migrations/, store.ts, readIssues.ts, mcp/mcpServer.ts).
+description: Rules for ReviewBuddy's SQLite database. Use before adding or changing a table, column, index, view, migration, or SQL query (src/core/migrations/, store.ts, readIssues.ts, mcp/mcpServer.ts).
 ---
 
 # ReviewBuddy database rules
@@ -83,7 +83,7 @@ responses, proposals).
 
 ## Migrations
 
-- Add a forward-only Umzug migration in `src/main/migrations/` and register it last in `index.ts`.
+- Add a forward-only Umzug migration in `src/core/migrations/` and register it last in `index.ts`.
   Never rename, reorder or edit a released one; the ledger must match the list.
 - `migrate()` runs all pending migrations in one transaction with foreign keys off, then runs
   `PRAGMA foreign_key_check` before committing. Don't begin or commit inside a migration.

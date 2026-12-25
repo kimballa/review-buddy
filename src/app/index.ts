@@ -24,20 +24,26 @@ import {
 import type { Rect } from "../shared/windowBounds";
 import { captureAuthBanner, captureScreenshots } from "./capture";
 import { linkCli } from "./cliInstall";
-import { ConfigFile } from "./config";
-import type { AppConfig } from "./config";
+import { ConfigFile } from "../core/config";
+import type { AppConfig } from "../core/config";
 import { DemoGitHub, seedDemo } from "./demo";
-import { resolveAppPaths } from "./paths";
-import { intakeHandlers, startPrIntake } from "./mcp/prIntake";
-import type { AppPaths } from "./paths";
-import { addLogSecret, log } from "./log";
-import { ReviewService } from "./reviewService";
-import { lockReviewService, serviceOwner, stopRunningService } from "./reviewServiceLock";
-import type { ServiceLock } from "./reviewServiceLock";
-import type { SkillIndex } from "./skillFiles";
-import { createAgent, createAgents, createGitHub, logToolPaths, prepareServiceFiles } from "./serviceHost";
-import { applyLoginShellPath } from "./shellPath";
-import { Store } from "./store";
+import { resolveAppPaths } from "../core/paths";
+import { intakeHandlers, startPrIntake } from "../core/mcp/prIntake";
+import type { AppPaths } from "../core/paths";
+import { addLogSecret, log } from "../core/log";
+import { ReviewService } from "../core/reviewService";
+import { lockReviewService, serviceOwner, stopRunningService } from "../core/reviewServiceLock";
+import type { ServiceLock } from "../core/reviewServiceLock";
+import type { SkillIndex } from "../core/skillFiles";
+import {
+  createAgent,
+  createAgents,
+  createGitHub,
+  logToolPaths,
+  prepareServiceFiles,
+} from "../core/serviceHost";
+import { applyLoginShellPath } from "../core/shellPath";
+import { Store } from "../core/store";
 
 const DEMO: boolean = process.argv.includes("--demo") || process.env.REVIEWBUDDY_DEMO === "1";
 

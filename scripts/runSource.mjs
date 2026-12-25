@@ -1,5 +1,5 @@
 // Runs a main-process TypeScript entry point under Node without building it:
-//   node scripts/runSource.mjs src/main/cli/cli.ts [args...]
+//   node scripts/runSource.mjs src/core/cli/cli.ts [args...]
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRunnableDevEnvironment, resolveConfig } from "vite";

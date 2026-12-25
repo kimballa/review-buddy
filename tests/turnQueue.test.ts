@@ -2,8 +2,8 @@
 // follow-up; user messages typed mid-turn are queued (not lost) and run before the follow-up.
 
 import { describe, expect, it } from "vitest";
-import { TurnQueue } from "../src/main/turnQueue";
-import type { TurnJob } from "../src/main/turnQueue";
+import { TurnQueue } from "../src/core/turnQueue";
+import type { TurnJob } from "../src/core/turnQueue";
 
 function controlledRunner(): {
   jobs: TurnJob[];

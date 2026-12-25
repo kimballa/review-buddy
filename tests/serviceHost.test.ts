@@ -1,10 +1,10 @@
 // The configured platform chooses the agent. Without a usable choice no provider may receive any code.
 
 import { expect, it } from "vitest";
-import type { AgentConversation } from "../src/main/agents/agent";
-import { defaultConfig } from "../src/main/config";
-import { createAgent } from "../src/main/serviceHost";
-import type { ServiceFiles } from "../src/main/serviceHost";
+import type { AgentConversation } from "../src/core/agents/agent";
+import { defaultConfig } from "../src/core/config";
+import { createAgent } from "../src/core/serviceHost";
+import type { ServiceFiles } from "../src/core/serviceHost";
 
 const files = { runtime: "/runtime", packagedRuntime: "/runtime" } as ServiceFiles;
 const conversation: AgentConversation = { prKey: "o/r#1", threadId: "", history: [] };

@@ -11,19 +11,19 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { CodexAgent } from "../src/main/agents/codexAgent";
-import type { AgentConversation, AgentToolCall, NativeReviewerEvent } from "../src/main/agents/agent";
+import { CodexAgent } from "../src/core/agents/codexAgent";
+import type { AgentConversation, AgentToolCall, NativeReviewerEvent } from "../src/core/agents/agent";
 import {
   PermissionTimeoutError,
   ReviewStopTimeoutError,
   ReviewThreadBusyError,
   USER_STOPPED_TURN,
-} from "../src/main/agents/agent";
-import { areEnabledSkillReads } from "../src/main/agents/codexPermissions";
-import { parseConfig } from "../src/main/config";
-import { Store } from "../src/main/store";
-import { MAX_TOOL_PAYLOAD_BYTES } from "../src/main/toolPayload";
-import { TurnQueue } from "../src/main/turnQueue";
+} from "../src/core/agents/agent";
+import { areEnabledSkillReads } from "../src/core/agents/codexPermissions";
+import { parseConfig } from "../src/core/config";
+import { Store } from "../src/core/store";
+import { MAX_TOOL_PAYLOAD_BYTES } from "../src/core/toolPayload";
+import { TurnQueue } from "../src/core/turnQueue";
 
 function nativeAgentPolicyReplies(reply = "(id, result) => send({ id, result })"): string {
   return `

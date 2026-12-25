@@ -1,5 +1,5 @@
 import { it, expect, vi } from "vitest";
-import { ReviewWave } from "../src/main/reviewWave";
+import { ReviewWave } from "../src/core/reviewWave";
 
 it("bounds stragglers without extending the deadline for each new push", async () => {
   vi.useFakeTimers();

@@ -228,7 +228,7 @@ async function closeWindow(window) {
 }
 
 async function run() {
-  await import("../../out/main/index.js");
+  await import("../../out/app/index.js");
   // The initial demo seeds six PRs using simulated GitHub latency.
   const first = await waitForWindow(undefined, 20_000);
   const fileMenu = Menu.getApplicationMenu().items.find(({ label }) => label === "File");

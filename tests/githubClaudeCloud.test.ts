@@ -1,7 +1,7 @@
 // The adapter for Claude Code cloud: REST only, giving the same snapshots as the GraphQL query.
 
 import { describe, expect, it, vi } from "vitest";
-import { GitHubClaudeCloud } from "../src/main/githubClaudeCloud";
+import { GitHubClaudeCloud } from "../src/core/githubClaudeCloud";
 
 const ref = { repo: "owner/repo", number: 7 };
 const pull = "repos/owner/repo/pulls/7";

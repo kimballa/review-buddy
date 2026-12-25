@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { BrowserWindow } from "electron";
 import { IPC } from "../shared/api";
 import type { ThemePreference } from "../shared/types";
-import { log } from "./log";
+import { log } from "../core/log";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
