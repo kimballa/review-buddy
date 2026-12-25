@@ -1,4 +1,4 @@
-import type { CursorPreference, SaveResult, ThemePreference } from "./types";
+import type { AgentPlatform, CursorPreference, SaveResult, ThemePreference } from "./types";
 
 export const MIN_POLL_SECONDS = 15;
 export const MAX_POLL_SECONDS = 24 * 60 * 60;
@@ -50,9 +50,14 @@ export interface SettingsFields {
   reviewerSoftLimit: number;
   reviewerHardLimit: number;
   reviewerLogin: string;
+  /** Applies after a restart. */
+  agentPlatform: AgentPlatform;
   codexPath: string;
   codexModel: string;
   codexReasoningEffort: string;
+  claudePath: string;
+  claudeModel: string;
+  claudeReasoningEffort: string;
   sandboxMode: AgentSandboxMode;
   networkAccess: boolean;
   ghPath: string;
@@ -65,6 +70,8 @@ export interface RepositorySettings {
 }
 
 export interface SettingsView extends SettingsFields {
+  /** Platform that is running, which differs from the saved one until a restart. */
+  runningPlatform: AgentPlatform | "unknown";
   defaultPatchTempDirectory: string;
   hasGithubToken: boolean;
   repositories: Record<string, RepositorySettings>;

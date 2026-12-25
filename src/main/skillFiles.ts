@@ -12,8 +12,14 @@ export function codexHome(env: Readonly<Record<string, string | undefined>>, hom
   return env.CODEX_HOME && isAbsolute(env.CODEX_HOME) ? env.CODEX_HOME : join(homeDir, ".codex");
 }
 
+export function claudeHome(env: Readonly<Record<string, string | undefined>>, homeDir: string): string {
+  return env.CLAUDE_CONFIG_DIR && isAbsolute(env.CLAUDE_CONFIG_DIR)
+    ? env.CLAUDE_CONFIG_DIR
+    : join(homeDir, ".claude");
+}
+
 /**
- * Directories the user's own skills live in: `~/.agents/skills`, then Codex's skills folder
+ * Directories the user's own Codex skills live in: `~/.agents/skills`, then Codex's skills folder
  * (`$CODEX_HOME/skills`, or `~/.codex/skills` when `CODEX_HOME` is not an absolute path).
  *
  * @param env Environment variables to consult (normally `process.env`).

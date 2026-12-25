@@ -12,6 +12,7 @@ import { isGithubHttpsUrl } from "../shared/prInput";
 import { SANDBOX_LABELS } from "../shared/settings";
 import { toSectionId } from "../shared/sections";
 import { toThemePreference } from "../shared/theme";
+import { PLATFORM_NAMES } from "../shared/types";
 import type { CommentLocation, IssueLocation } from "../shared/types";
 import {
   DEFAULT_WINDOW_HEIGHT,
@@ -33,7 +34,8 @@ import { addLogSecret, log } from "./log";
 import { ReviewService } from "./reviewService";
 import { lockReviewService, serviceOwner, stopRunningService } from "./reviewServiceLock";
 import type { ServiceLock } from "./reviewServiceLock";
-import { createAgent, createGitHub, logToolPaths, prepareServiceFiles } from "./serviceHost";
+import type { SkillIndex } from "./skillFiles";
+import { createAgent, createAgents, createGitHub, logToolPaths, prepareServiceFiles } from "./serviceHost";
 import { applyLoginShellPath } from "./shellPath";
 import { Store } from "./store";
 
@@ -139,7 +141,6 @@ async function createService(paths: AppPaths): Promise<ReviewService | undefined
     );
     return undefined;
   }
-  const files = prepareServiceFiles(paths, { root: app.getAppPath(), packaged: app.isPackaged });
   const mode: string = DEMO
     ? "demo"
     : app.isPackaged
@@ -172,13 +173,18 @@ async function createService(paths: AppPaths): Promise<ReviewService | undefined
     };
     configFile.save(config);
   }
+  const files = prepareServiceFiles(
+    paths,
+    { root: app.getAppPath(), packaged: app.isPackaged },
+    config.agentPlatform,
+  );
   if (DEMO && store.listPrs().length === 0) await seedDemo(store);
   nativeTheme.themeSource = config.theme;
   return new ReviewService({
     ...files,
     store,
     github: DEMO ? new DemoGitHub(demoAuthFailure()) : createGitHub(config),
-    agent: createAgent(config, files),
+    ...(DEMO ? { agent: createAgent(config, files) } : createAgents(config, files)),
     configFile,
     config,
     databasePath: paths.databaseFile,
@@ -211,7 +217,13 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.saveSettings, async (event, revision: unknown, value: unknown) => {
     const window = requestWindow(event);
     if (!window) return { ok: false, error: "Invalid settings request." };
-    const authorizeExecutionChanges = async ({ tools, codex, agent }: AppConfig): Promise<boolean> => {
+    const authorizeExecutionChanges = async ({
+      agentPlatform,
+      tools,
+      codex,
+      claude,
+      agent,
+    }: AppConfig): Promise<boolean> => {
       const network =
         agent.sandboxMode === "danger-full-access"
           ? "Unrestricted by the sandbox"
@@ -220,14 +232,16 @@ function registerIpc(service: ReviewService): void {
             : "Restricted";
       const { response } = await dialog.showMessageBox(window, {
         type: "warning",
-        message: "Save these executable paths and agent permissions?",
+        message: "Save these agent settings and executable paths?",
         detail: [
+          `Agent: ${agentPlatform === "unknown" ? "None" : PLATFORM_NAMES[agentPlatform]}`,
           `GitHub CLI: ${tools.ghPath ? JSON.stringify(tools.ghPath) : "Find gh on PATH"}`,
           `Codex CLI: ${codex.path ? JSON.stringify(codex.path) : "Find codex on PATH"}`,
+          `Claude CLI: ${claude.path ? JSON.stringify(claude.path) : "Find claude on PATH"}`,
           `Sandbox mode: ${SANDBOX_LABELS[agent.sandboxMode]}`,
           `Shell network access: ${network}`,
           "",
-          "Agent permissions apply on the next turn. Tool paths apply after restart.",
+          "Agent permissions apply on the next turn. The agent and paths apply after restart.",
         ].join("\n"),
         buttons: ["Cancel", "Save settings"],
         defaultId: 0,
@@ -386,10 +400,11 @@ function registerIpc(service: ReviewService): void {
   ipcMain.handle(IPC.openExternal, async (_event, url: unknown) => {
     if (typeof url === "string" && isGithubHttpsUrl(url)) await shell.openExternal(url);
   });
-  ipcMain.handle(IPC.listSkills, async () => [...(await service.skills()).keys()]);
-  ipcMain.handle(IPC.openSkill, async (_event, name: unknown) => {
-    const file: string | undefined =
-      typeof name === "string" ? (await service.skills()).get(name) : undefined;
+  const skillsFor = (key: unknown): Promise<SkillIndex> =>
+    service.skills(typeof key === "string" ? key : undefined);
+  ipcMain.handle(IPC.listSkills, async (_event, key: unknown) => [...(await skillsFor(key)).keys()]);
+  ipcMain.handle(IPC.openSkill, async (_event, name: unknown, key: unknown) => {
+    const file: string | undefined = typeof name === "string" ? (await skillsFor(key)).get(name) : undefined;
     if (!file) return;
     const failure: string = await shell.openPath(file);
     if (failure) log.warn("app", `could not open skill ${name}: ${failure}`);

@@ -133,10 +133,10 @@ export interface ReviewBuddyApi {
   decideProposal(id: number, approve: boolean, scope?: MemoryScope): Promise<SaveResult>;
   /** Opens an https://github.com URL in the default browser; other URLs are ignored. */
   openExternal(url: string): Promise<void>;
-  /** Returns the names of the skills that exist, for linking skill invocations in prompts. */
-  listSkills(): Promise<string[]>;
+  /** Returns the names of the skills that exist, for linking them in prompts. A PR's checkout can add some. */
+  listSkills(key?: string): Promise<string[]>;
   /** Opens a skill's `SKILL.md` in the OS default app for Markdown files; unknown names are ignored. */
-  openSkill(name: string): Promise<void>;
+  openSkill(name: string, key?: string): Promise<void>;
   /** Opens the TOML config file in the OS default editor. */
   openPrompts(): Promise<string>;
   /** Opens the folder of global memories. */

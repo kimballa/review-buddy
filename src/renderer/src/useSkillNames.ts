@@ -1,6 +1,9 @@
 // Names of the skills that exist, for linking skill invocations in prompts.
 
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
+
+/** PR on screen, whose checkout can add skills. */
+export const SkillPrContext = createContext<string | undefined>(undefined);
 
 /**
  * Fetches the skill names from the main process on mount and whenever `refreshKey` changes.
@@ -9,11 +12,12 @@ import { useEffect, useState } from "react";
  * @returns The names; empty until the first fetch finishes.
  */
 export function useSkillNames(refreshKey: unknown = undefined): ReadonlySet<string> {
+  const key = useContext(SkillPrContext);
   const [names, setNames] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
     let live: boolean = true;
     void window.reviewBuddy
-      .listSkills()
+      .listSkills(key)
       .then((list: string[]) => {
         if (live) setNames(new Set(list));
       })
@@ -23,6 +27,6 @@ export function useSkillNames(refreshKey: unknown = undefined): ReadonlySet<stri
     return () => {
       live = false;
     };
-  }, [refreshKey]);
+  }, [key, refreshKey]);
   return names;
 }

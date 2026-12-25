@@ -1,11 +1,12 @@
 // Codex enforces the filesystem boundary. ReviewBuddy grants additional reads for one turn.
 import { realpathSync, statSync } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { checkoutPath, requireCanonicalCheckout, type AgentTurnSettings } from "../config";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import type { AgentTurnSettings } from "../config";
 import { codexHome, personalSkillRoots } from "../skillFiles";
 import { findOnPath } from "../toolPaths";
+import { containsPath, resolveCheckout } from "./checkout";
 
 const READ_PROFILE = "reviewbuddy";
 const WRITE_PROFILE = "reviewbuddy-write";
@@ -34,17 +35,10 @@ export async function reviewPermissions(
   checkout?: string;
 }> {
   const runtime = await realpath(runtimeDirectory);
-  let root: string | undefined;
-  if (checkout && settings.sandboxMode !== "danger-full-access") {
-    const path = checkoutPath(checkout, runtime);
-    try {
-      root = await realpath(path);
-      if (!(await stat(root)).isDirectory()) throw new Error("Expected a directory.");
-    } catch {
-      throw new Error(`Repository working directory is unavailable: ${path}`);
-    }
-    requireCanonicalCheckout(path, root);
-  }
+  const root =
+    checkout && settings.sandboxMode !== "danger-full-access"
+      ? await resolveCheckout(checkout, runtime)
+      : undefined;
   // A CLI installed outside the system paths must be able to launch its own sandbox helper.
   const binaryReads = await executableReads([codexPath, findOnPath("rg")]);
   const ghReads = await executableReads([findOnPath("gh")]);
@@ -80,11 +74,6 @@ export async function reviewPermissions(
       approvalPolicy: profile === FULL_PROFILE ? "never" : READ_APPROVAL_POLICY,
     },
   };
-}
-
-function containsPath(directory: string, path: string): boolean {
-  const suffix = relative(directory, path);
-  return suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix);
 }
 
 function installedSkillRoots(): string[] {
