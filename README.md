@@ -28,8 +28,8 @@ Both work from any directory. `review-buddy-dev` reloads the UI in place when yo
 `src/renderer/`, and rebuilds and restarts the app when you edit `src/main/` or `src/preload/`.
 Add `-- --demo` to either one for demo mode: seeded fake PRs, a fake GitHub, and the fake agent,
 with config and database in a temporary directory, so your real state is never touched.
-`pnpm dev` and `pnpm demo` do the same without the install step. Checks, screenshots, and other
-development tasks are in [AGENTS.md](AGENTS.md).
+`pnpm dev` and `pnpm demo` do the same without the install step. Checks are in
+[AGENTS.md](AGENTS.md); screenshots and demo options are in [docs/running.md](docs/running.md).
 
 ### Install as an app (macOS)
 
