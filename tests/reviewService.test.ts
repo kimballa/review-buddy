@@ -12,14 +12,14 @@
 import { CONVERSATION_RESET } from "../src/shared/types";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { reviewPermissions } from "../src/main/agents/codexPermissions";
-import { createMcpServer } from "../src/main/mcp/mcpServer";
-import { intakeHandlers, startPrIntake } from "../src/main/mcp/prIntake";
-import { lockReviewService } from "../src/main/reviewServiceLock";
-import { runCli } from "../src/main/cli/run";
-import { resolveAppPaths } from "../src/main/paths";
+import { reviewPermissions } from "../src/core/agents/codexPermissions";
+import { createMcpServer } from "../src/core/mcp/mcpServer";
+import { intakeHandlers, startPrIntake } from "../src/core/mcp/prIntake";
+import { lockReviewService } from "../src/core/reviewServiceLock";
+import { runCli } from "../src/core/cli/run";
+import { resolveAppPaths } from "../src/core/paths";
 import { createHash } from "node:crypto";
-import { seedPrompts } from "../src/main/skills";
+import { seedPrompts } from "../src/core/skills";
 import {
   realpathSync,
   readFileSync,
@@ -33,20 +33,20 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentConversation, AgentReply, ReviewAgent } from "../src/main/agents/agent";
+import type { AgentConversation, AgentReply, ReviewAgent } from "../src/core/agents/agent";
 import {
   ReviewStopTimeoutError,
   ReviewThreadBusyError,
   ReviewThreadResumeError,
-} from "../src/main/agents/agent";
-import { FakeAgent } from "../src/main/agents/fakeAgent";
-import { ConfigFile, defaultConfig } from "../src/main/config";
-import { applyOverrides, parseOverrides } from "../src/main/configOverrides";
-import { GitHubCli, GhCommentError } from "../src/main/github";
-import { log } from "../src/main/log";
-import { loadMemories, saveMemory } from "../src/main/memories";
-import { ReviewService } from "../src/main/reviewService";
-import { Store } from "../src/main/store";
+} from "../src/core/agents/agent";
+import { FakeAgent } from "../src/core/agents/fakeAgent";
+import { ConfigFile, defaultConfig } from "../src/core/config";
+import { applyOverrides, parseOverrides } from "../src/core/configOverrides";
+import { GitHubCli, GhCommentError } from "../src/core/github";
+import { log } from "../src/core/log";
+import { loadMemories, saveMemory } from "../src/core/memories";
+import { ReviewService } from "../src/core/reviewService";
+import { Store } from "../src/core/store";
 
 interface FakePrState {
   state: "OPEN" | "MERGED" | "CLOSED";
@@ -243,7 +243,7 @@ function makeService(
     config: applyOverrides(configFile.load(), parseOverrides(overrides)),
     configOverrides: parseOverrides(overrides),
     databasePath: ":memory:",
-    mainDir: dir,
+    coreDir: dir,
     headless,
     demo: false,
     onChange: () => undefined,

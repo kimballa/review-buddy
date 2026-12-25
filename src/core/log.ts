@@ -1,4 +1,4 @@
-// Terminal activity log for the main process: short timestamped lines, info on stdout and
+// Terminal activity log for the app and daemon: short timestamped lines, info on stdout and
 // warnings/errors on stderr, with long values truncated and secrets redacted.
 
 /** Area of the app a log line is about. */
@@ -68,7 +68,7 @@ export function errorText(error: unknown): string {
   return clean(error instanceof Error ? error.message : String(error));
 }
 
-/** Writes activity lines; use instead of bare `console` calls in the main process. */
+/** Writes activity lines; use instead of bare `console` calls in app/ and core/. */
 export const log = {
   /** Something the app did (stdout). */
   info(tag: LogTag, message: string): void {

@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { GitHubCli, parsePrResponse } from "../src/main/github";
+import { GitHubCli, parsePrResponse } from "../src/core/github";
 
 const pr = { repo: "owner/repo", number: 7 };
 const sha = "6d6c8e796df48459a6e7caa102906a31859967ff";

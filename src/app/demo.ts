@@ -1,13 +1,13 @@
 // Demo mode: an in-memory fake GitHub and seeded queue so the UI can be explored without gh or Codex.
 
-import { templateFor } from "./skills";
+import { templateFor } from "../core/skills";
 import { rollUpCi } from "../shared/ciStatus";
 import type { CheckContext } from "../shared/ciStatus";
 import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
 import type { CiResult, MessageRole, PrRef, PrState, SectionId, ToolCallDetails } from "../shared/types";
 import { issueDiscussion } from "../shared/issueDiscussion";
-import type { ChangedFile, GitHubAdapter, IncrementCheck, PrSnapshot, ReviewPatch } from "./github";
-import type { Store } from "./store";
+import type { ChangedFile, GitHubAdapter, IncrementCheck, PrSnapshot, ReviewPatch } from "../core/github";
+import type { Store } from "../core/store";
 
 interface DemoPr {
   repo: string;

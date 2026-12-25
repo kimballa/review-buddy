@@ -33,24 +33,26 @@ pnpm build
 - The agent never posts to GitHub; it defaults to a read-only sandbox with no network.
 - Call `gh` only through `execFile` with an argument array, never a shell string.
 - The renderer is sandboxed with context isolation; validate every IPC argument in the main process.
-- In the main process, log through `log.info/warn/error` from `src/main/log.ts`, not `console`. Log
-  what the app does, never prompts, diffs, PR bodies, replies, or tokens, and nothing per timer tick
+- In `src/app/` and `src/core/`, log through `log.info/warn/error` from `src/core/log.ts`, not
+  `console`. Log what the app does, never prompts, diffs, PR bodies, replies, or tokens, and nothing per timer tick
   or UI event.
 - In CLI commands, keep stdout to command output (`log.info` writes there).
 - Use the `Tooltip` component, not `title` attributes, for hover text.
 - `data-reduced-motion="true"` on `<html>` turns off every animation and transition; the UI must
   still show its final state without them.
-- Append SQLite schema changes as forward-only Umzug migrations in `src/main/migrations/`, registered
+- Append SQLite schema changes as forward-only Umzug migrations in `src/core/migrations/`, registered
   in order in `index.ts`. Keep compatibility logic out of store queries. Before changing the schema or
   SQL, read `.claude/skills/database-rules/SKILL.md`.
 - In the README and other docs, summarize features; no laundry lists of behaviors or details.
 
 ## Layout
 
-- `src/main/`: Electron main process (config, SQLite state, `gh` client, poller, agents, turn queue;
-  system prompts in `prompts/`). `cli/`, `mcp/`, and `daemon/` run outside Electron's app process.
-  What the app and daemon share to run a `ReviewService` goes in `serviceHost.ts`. Neither may import
-  `electron`.
+- `src/app/`: the Electron main process: windows, IPC, demo mode, screenshots, and linking the CLI.
+- `src/core/`: everything else that runs under Node: the review service, SQLite state, GitHub, agents,
+  config, and turn queue (system prompts in `prompts/`). The app uses it, and `cli/`, `mcp/`, and
+  `daemon/` are programs of their own that run it without Electron. Startup setup that the app and
+  daemon share goes in `serviceHost.ts`. Lint keeps `core/` and `shared/` from importing `electron` or
+  `app/`.
 - `src/preload/`: the validated IPC bridge. `src/renderer/`: React UI and styles.
 - `src/shared/`: pure logic used by both sides. Put logic here where possible so `tests/` can cover it
   without Electron.

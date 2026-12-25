@@ -19,7 +19,7 @@ import { Store } from "../store";
 async function main(): Promise<void> {
   // Programs the agent runs, Electron apps among them, must not inherit this.
   delete process.env.ELECTRON_RUN_AS_NODE;
-  // This file is <root>/{src,out}/main/daemon/daemon.{ts,js}.
+  // This file is <root>/{src,out}/core/daemon/daemon.{ts,js}.
   const root = resolve(dirname(process.argv[1]), "..", "..", "..");
   const installation: Installation = { root, packaged: root.endsWith("app.asar") };
   const paths = resolveAppPaths(process.env, homedir());

@@ -35,7 +35,7 @@ export interface Installation {
 
 /** Files and directories a service needs, prepared for this run. */
 export type ServiceFiles = Required<
-  Pick<ReviewServiceDeps, "builtInSkills" | "personalSkillRoots" | "promptsDir" | "mainDir" | "packaged">
+  Pick<ReviewServiceDeps, "builtInSkills" | "personalSkillRoots" | "promptsDir" | "coreDir" | "packaged">
 > & {
   /** Holds the bundled skills. Codex also works in it. */
   runtime: string;
@@ -74,7 +74,7 @@ export function prepareServiceFiles(
       platform === "claude"
         ? [join(claudeHome(process.env, homedir()), "skills")]
         : personalSkillRoots(process.env, homedir()),
-    mainDir: join(root, "out", "main"),
+    coreDir: join(root, "out", "core"),
     packaged,
   };
 }

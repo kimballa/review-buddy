@@ -29,9 +29,9 @@ export async function registerMcp(
   databasePath: string,
   packaged: boolean,
   signal: AbortSignal,
-  mainDir: string,
+  coreDir: string,
 ): Promise<void> {
-  const server = join(mainDir, "mcp", "mcp.js");
+  const server = join(coreDir, "mcp", "mcp.js");
   if (!existsSync(server)) throw new Error("The MCP server is not built. Run `pnpm build` first.");
   const command = packaged
     ? ["/usr/bin/env", "ELECTRON_RUN_AS_NODE=1", process.execPath, server]

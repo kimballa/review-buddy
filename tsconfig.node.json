@@ -18,7 +18,8 @@
   },
   "exclude": ["tests/renderer"],
   "include": [
-    "src/main/**/*",
+    "src/app/**/*",
+    "src/core/**/*",
     "src/preload/**/*",
     "src/shared/**/*",
     "tests/**/*",

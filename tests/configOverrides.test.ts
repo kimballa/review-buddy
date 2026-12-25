@@ -2,9 +2,9 @@
 // than defaults, and secrets are refused.
 
 import { expect, it } from "vitest";
-import { defaultConfig, parseConfig } from "../src/main/config";
-import type { AppConfig } from "../src/main/config";
-import { applyOverrides, parseOverrides, splitOverrideArguments } from "../src/main/configOverrides";
+import { defaultConfig, parseConfig } from "../src/core/config";
+import type { AppConfig } from "../src/core/config";
+import { applyOverrides, parseOverrides, splitOverrideArguments } from "../src/core/configOverrides";
 
 const apply = (args: string[], config: AppConfig = defaultConfig()): AppConfig =>
   applyOverrides(config, parseOverrides(args));
