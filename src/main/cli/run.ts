@@ -1,4 +1,4 @@
-// Command parsing for the `review-buddy` CLI. `bin/review-buddy` handles the source-only commands.
+// Command parsing for the `review-buddy` CLI.
 
 import { execFile } from "node:child_process";
 import { parseArgs, promisify } from "node:util";
@@ -18,11 +18,7 @@ Options for issue list:
   --all             Include resolved issues
   --pr <quasikey>   Only one pull request: owner/repo#123, repo#123 (your repository),
                     or 123 (in default_repo)
-  --json            Print JSON
-
-From a source checkout only:
-  dev [args]        Install dependencies and run the app with live reload
-  prod [args]       Install dependencies, build, and run the production build`;
+  --json            Print JSON`;
 
 /** Widest issue text, even on a wide terminal. */
 const MAX_WIDTH = 100;

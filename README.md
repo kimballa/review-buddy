@@ -24,8 +24,7 @@ bin/review-buddy-dev     # pnpm install, then run with live reload
 bin/review-buddy-prod    # pnpm install, build, then run the production build
 ```
 
-Both work from any directory, and are shorthand for `bin/review-buddy dev` and
-`bin/review-buddy prod`. `review-buddy-dev` reloads the UI in place when you edit
+Both work from any directory. `review-buddy-dev` reloads the UI in place when you edit
 `src/renderer/`, and rebuilds and restarts the app when you edit `src/main/` or `src/preload/`.
 Add `-- --demo` to either one for demo mode: seeded fake PRs, a fake GitHub, and the fake agent,
 with config and database in a temporary directory, so your real state is never touched.
@@ -111,7 +110,8 @@ else already there alone. If your shell cannot find it, add that directory to yo
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
 ```
 
-From a source checkout, run `bin/review-buddy` (after `pnpm build`).
+From a source checkout, `bin/review-buddy-dev issue list` runs the command from the current source,
+and `bin/review-buddy-prod issue list` from a fresh production build.
 
 ## Storage and configuration
 

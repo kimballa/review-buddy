@@ -1,4 +1,21 @@
 #!/usr/bin/env bash
-# Runs ReviewBuddy from source with live reload: renderer edits hot-reload in place, and main or
-# preload edits rebuild and restart the app. Extra arguments go to electron-vite (e.g. -- --demo).
-exec "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/review-buddy" dev "$@"
+# ReviewBuddy, run from source.
+#
+# With a command, such as `issue list`, this is `review-buddy` running the code in src/ as it is now.
+# Otherwise it runs the app with live reload: renderer edits hot-reload in place, and main or preload
+# edits rebuild and restart the app. Extra arguments go to electron-vite (e.g. -- --demo).
+set -euo pipefail
+
+cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
+if [[ $# -gt 0 && ("$1" != -* || "$1" == -h || "$1" == --help) ]]; then
+  # Quiet unless it fails, to keep stdout for the command.
+  output="$(pnpm install 2>&1)" || { printf '%s\n' "$output" >&2; exit 1; }
+  REVIEWBUDDY_CLI_FROM_SOURCE=1 exec bin/review-buddy "$@"
+fi
+pnpm install
+if [[ "$(uname -s)" == Darwin && -z "${ELECTRON_EXEC_PATH:-}" ]]; then
+  ELECTRON_EXEC_PATH="$(node scripts/prepareLocalElectron.mjs)"
+  export ELECTRON_EXEC_PATH
+fi
+cd runtime
+exec pnpm --dir .. dev "$@"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The ReviewBuddy command line. The same script runs from a source checkout (bin/) and from the
 # installed app (Contents/Resources/bin/), where it may be reached through a symlink on PATH.
+# review-buddy-dev and review-buddy-prod run their commands through it.
 set -euo pipefail
 
 self="${BASH_SOURCE[0]}"
@@ -19,33 +20,14 @@ run_node() {
 }
 
 if [[ -f "$root/app.asar" ]]; then
-  if [[ "${1:-}" == dev || "${1:-}" == prod ]]; then
-    echo "review-buddy: '$1' only works from a source checkout." >&2
-    exit 2
-  fi
   # The app's own Electron runs the CLI as Node, so users need no Node install.
   ELECTRON_RUN_AS_NODE=1 run_node "$root/../MacOS/ReviewBuddy" "$root/app.asar/out/main/cli/cli.js" "$@"
 fi
 
-case "${1:-}" in
-  dev | prod)
-    command="$1"
-    shift
-    cd "$root"
-    pnpm install
-    if [[ "$(uname -s)" == Darwin && -z "${ELECTRON_EXEC_PATH:-}" ]]; then
-      ELECTRON_EXEC_PATH="$(node scripts/prepareLocalElectron.mjs)"
-      export ELECTRON_EXEC_PATH
-    fi
-    script=dev
-    if [[ "$command" == prod ]]; then
-      pnpm build
-      script=start
-    fi
-    cd runtime
-    exec pnpm --dir .. "$script" "$@"
-    ;;
-esac
+# Set by review-buddy-dev: run the TypeScript sources, with nothing built.
+if [[ "${REVIEWBUDDY_CLI_FROM_SOURCE:-}" == 1 ]]; then
+  run_node node "$root/scripts/runCli.mjs" "$@"
+fi
 
 if [[ ! -f "$root/out/main/cli/cli.js" ]]; then
   echo "review-buddy: not built yet. Run: cd '$root' && pnpm install && pnpm build" >&2

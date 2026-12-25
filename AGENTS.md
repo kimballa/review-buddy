@@ -46,9 +46,10 @@ pnpm format      # prettier --write on src, tests, scripts
 - `pnpm demo` (or `bin/review-buddy-dev -- --demo`) launches with seeded fake PRs, a fake GitHub,
   and the fake agent in a temporary directory. Use it to check UI changes without touching real state.
 - `bin/review-buddy-prod` installs, builds, and runs the production build (`pnpm start`).
-- `bin/review-buddy` is the CLI entry point, shipped in the app; the two scripts above call its
-  `dev` and `prod` commands. Its other commands live in `src/main/cli/` and need `pnpm build` when
-  run from source. Keep their stdout to command output (the app's `log.info` writes there).
+- `bin/review-buddy` is the CLI entry point, shipped in the app; its commands live in
+  `src/main/cli/`. Given a command, the two scripts above run it through `review-buddy`: `-dev` from
+  the TypeScript sources (`scripts/runCli.mjs`), `-prod` after a build. Keep stdout to command
+  output (the app's `log.info` writes there).
 - `pnpm screenshots` builds and captures demo screenshots (`out/screenshots/`) in light and dark,
   including a tooltip, a message animating in, and the GitHub auth banner; look at them after UI
   changes. The capture steps are in `src/main/capture.ts`.
