@@ -2,7 +2,7 @@
 
 import { existsSync, cpSync, mkdirSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { BrowserWindow, Menu, app, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
 import { IPC } from "../shared/api";
@@ -25,6 +25,7 @@ import type { ReviewAgent } from "./agents/agent";
 import { CodexAgent } from "./agents/codexAgent";
 import { FakeAgent } from "./agents/fakeAgent";
 import { captureAuthBanner, captureScreenshots } from "./capture";
+import { linkCli } from "./cliInstall";
 import { ConfigFile } from "./config";
 import type { AppConfig } from "./config";
 import { DemoGitHub, seedDemo } from "./demo";
@@ -152,6 +153,25 @@ function logToolPaths(config: AppConfig): void {
     log.warn("app", `codex: not found; agent turns will fail: ${CODEX_MISSING_MESSAGE}`);
   else
     log.info("app", "codex: not found on PATH; using the Codex CLI installed with the SDK in node_modules");
+}
+
+/** Makes the packaged app's `review-buddy` command available in terminals. */
+function installCli(): void {
+  if (!app.isPackaged || DEMO || process.platform !== "darwin") return;
+  const script = join(process.resourcesPath, "bin", "review-buddy");
+  const link = join(homedir(), ".local", "bin", "review-buddy");
+  try {
+    const result = linkCli(script, link);
+    if (result.status === "skipped") {
+      log.info("app", `review-buddy command not linked: ${result.reason}`);
+      return;
+    }
+    if (result.status === "linked") log.info("app", `linked ${link} to the app's review-buddy command`);
+    if (!(process.env.PATH ?? "").split(delimiter).includes(dirname(link)))
+      log.warn("app", `${dirname(link)} is not on your PATH; add it to run review-buddy`);
+  } catch (error) {
+    log.error("app", `could not link ${link}`, error);
+  }
 }
 
 async function createService(paths: AppPaths): Promise<ReviewService | undefined> {
@@ -576,6 +596,7 @@ void app.whenReady().then(async () => {
     });
   }
   await loginPathReady;
+  installCli();
   logToolPaths(service.currentConfig);
   void service.checkGhAuth();
   service.startPolling();

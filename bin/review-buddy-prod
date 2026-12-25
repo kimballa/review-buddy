@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
 # Builds ReviewBuddy from source and runs the production build (no live reload).
 # Extra arguments go to the app via electron-vite preview (e.g. -- --demo).
-set -euo pipefail
-
-cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
-pnpm install
-if [[ "$(uname -s)" == Darwin && -z "${ELECTRON_EXEC_PATH:-}" ]]; then
-  ELECTRON_EXEC_PATH="$(node scripts/prepareLocalElectron.mjs)"
-  export ELECTRON_EXEC_PATH
-fi
-pnpm build
-cd runtime
-exec pnpm --dir .. start "$@"
+exec "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/review-buddy" prod "$@"

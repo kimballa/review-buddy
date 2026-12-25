@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
 # Runs ReviewBuddy from source with live reload: renderer edits hot-reload in place, and main or
 # preload edits rebuild and restart the app. Extra arguments go to electron-vite (e.g. -- --demo).
-set -euo pipefail
-
-cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.."
-pnpm install
-if [[ "$(uname -s)" == Darwin && -z "${ELECTRON_EXEC_PATH:-}" ]]; then
-  ELECTRON_EXEC_PATH="$(node scripts/prepareLocalElectron.mjs)"
-  export ELECTRON_EXEC_PATH
-fi
-cd runtime
-exec pnpm --dir .. dev "$@"
+exec "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/review-buddy" dev "$@"

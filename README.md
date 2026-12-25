@@ -24,7 +24,8 @@ bin/review-buddy-dev     # pnpm install, then run with live reload
 bin/review-buddy-prod    # pnpm install, build, then run the production build
 ```
 
-Both work from any directory. `review-buddy-dev` reloads the UI in place when you edit
+Both work from any directory, and are shorthand for `bin/review-buddy dev` and
+`bin/review-buddy prod`. `review-buddy-dev` reloads the UI in place when you edit
 `src/renderer/`, and rebuilds and restarts the app when you edit `src/main/` or `src/preload/`.
 Add `-- --demo` to either one for demo mode: seeded fake PRs, a fake GitHub, and the fake agent,
 with config and database in a temporary directory, so your real state is never touched.
@@ -90,9 +91,31 @@ Dock. The app does not include the Codex CLI; install it separately (see below).
 - Agents sort PRs among the four active sections; only you (or a closed or merged PR) move a PR to
   Done. Agent markdown never loads images; image links show as their alt text.
 
+## Command line
+
+`review-buddy` reads your saved review data from a terminal, whether or not the app is open:
+
+```sh
+review-buddy issue list                    # open issues on your tracked PRs
+review-buddy issue list --pr my-repo#123   # one PR, in your own repository
+review-buddy issue list --all --json       # include resolved issues, as JSON
+```
+
+`--pr` takes `owner/repo#123`, `repo#123` (owned by you), or `123` (in `default_repo`). Run
+`review-buddy --help` for the options.
+
+On macOS, the installed app links the command into `~/.local/bin` when it starts, leaving anything
+else already there alone. If your shell cannot find it, add that directory to your `PATH`:
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+```
+
+From a source checkout, run `bin/review-buddy` (after `pnpm build`).
+
 ## Storage and configuration
 
-ReviewBuddy follows XDG on every platform, so a future CLI can share the same files:
+ReviewBuddy follows XDG on every platform, so the app and command line share the same files:
 
 | What | Location |
 | --- | --- |

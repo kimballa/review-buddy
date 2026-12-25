@@ -72,7 +72,8 @@ responses, proposals).
 - Pass values as `?` parameters. Call `store.transaction()` for multi-statement writes; it nests.
 - Prefer `ON CONFLICT DO NOTHING` to `INSERT OR IGNORE`, which also silently skips `NOT NULL`
   violations, such as a key that matches no conversation.
-- `mcp/mcpServer.ts` and `readIssues.ts` read the database outside `Store`. Update them with it.
+- `mcp/mcpServer.ts`, `readIssues.ts` and `cli/issueList.ts` read the database outside `Store`. Update
+  them with it.
 - A new table that refers to conversations, PRs or messages needs a delete in
   `Store.deleteConversation`, ordered so referring rows go first.
 

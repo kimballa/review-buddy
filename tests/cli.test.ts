@@ -1,0 +1,113 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { runCli } from "../src/main/cli/run";
+import { resolveAppPaths } from "../src/main/paths";
+import type { AppPaths } from "../src/main/paths";
+import { Store } from "../src/main/store";
+
+let root: string;
+let paths: AppPaths;
+let store: Store;
+
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), "rb-cli-"));
+  paths = resolveAppPaths({ XDG_CONFIG_HOME: root, XDG_DATA_HOME: root }, root);
+  store = await Store.open(paths.databaseFile);
+});
+
+afterEach(() => {
+  store.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+function addPr(repo: string, number: number, title = "A change"): string {
+  return store.insertPr({ repo, number, author: "", title, url: "", state: "open" }).key;
+}
+
+const run = (...args: string[]) => runCli(args, { paths, ghLogin: async () => "Octo" });
+
+async function listed(...args: string[]): Promise<string[]> {
+  const result = await run("issue", "list", "--json", ...args);
+  expect(result).toMatchObject({ code: 0, stderr: "" });
+  return JSON.parse(result.stdout).map((issue: { body: string }) => issue.body);
+}
+
+it("lists open issues of tracked PRs by priority, and resolved ones with --all", async () => {
+  const first = addPr("octo/tool", 2);
+  const second = addPr("acme/widgets", 10);
+  const dropped = addPr("acme/widgets", 11);
+  store.createIssue(first, "User", { body: "unranked", status: "open" });
+  store.createIssue(first, "User", { body: "urgent", status: "open", priority: "P0" });
+  store.createIssue(first, "User", { body: "fixed", status: "resolved", priority: "P1" });
+  store.createIssue(second, "User", { body: "other", status: "open", priority: "P2" });
+  store.createIssue(dropped, "User", { body: "untracked", status: "open" });
+  store.stopTracking(dropped);
+
+  expect(await listed()).toEqual(["other", "urgent", "unranked"]);
+  expect(await listed("--all")).toEqual(["other", "urgent", "fixed", "unranked"]);
+  expect(await listed("--pr", "tool#2")).toEqual(["urgent", "unranked"]);
+  writeFileSync(paths.configFile, 'default_repo = "acme/widgets"\n');
+  expect(await listed("--pr", "10")).toEqual(["other"]);
+  expect(await run("issue", "list", "--pr", "11")).toMatchObject({
+    code: 1,
+    stderr: "review-buddy: acme/widgets#11 is not tracked in ReviewBuddy.\n",
+  });
+});
+
+it("formats issues for reading and strips terminal control characters", async () => {
+  const key = addPr("o/r", 7, "Retry \u001b[31muploads");
+  store.createIssue(key, "Security Reviewer", {
+    body: "word ".repeat(30) + "\u001b]0;title\u0007\n```\n" + "x ".repeat(60) + "\n```",
+    status: "open",
+    priority: "P1",
+    file: "src/a.ts",
+    line: 3,
+    endLine: 9,
+  });
+  const { stdout } = await run("issue", "list");
+  expect(stdout).toContain("o/r#7  Retry [31muploads\n");
+  expect(stdout).not.toContain("\u001b");
+  expect(stdout).toMatch(/ {2}\S+ {2}P1 {2}src\/a\.ts:3-9\n/);
+  expect(stdout).toContain("— Security Reviewer\n\n1 open issue on 1 pull request.\n");
+  const lines = stdout.split("\n");
+  expect(lines.filter((line) => line.includes("word")).every((line) => line.length <= 100)).toBe(true);
+  expect(lines).toContain("      " + "x ".repeat(60).trimEnd());
+});
+
+it("says when there is nothing to list", async () => {
+  expect((await run("issue", "list")).stdout).toBe("No open issues.\n");
+  expect((await run("issue", "list", "--json")).stdout).toBe("[]\n");
+});
+
+it("explains a bare number without default_repo", async () => {
+  const result = await run("issue", "list", "--pr", "5");
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("default_repo is not configured");
+});
+
+it("prefers reviewer_login as your username, and reports a gh failure", async () => {
+  addPr("me/tool", 1);
+  writeFileSync(paths.configFile, 'reviewer_login = "me"\n');
+  expect(await listed("--pr", "tool#1")).toEqual([]);
+  rmSync(paths.configFile);
+  const result = await runCli(["issue", "list", "--pr", "tool#1"], {
+    paths,
+    ghLogin: async () => Promise.reject(new Error("signed out")),
+  });
+  expect(result.stderr).toContain("gh auth login");
+});
+
+it("does not create a database that is missing", async () => {
+  const missing = resolveAppPaths({ XDG_DATA_HOME: join(root, "none") }, root);
+  const result = await runCli(["issue", "list"], { paths: missing });
+  expect(result.stderr).toContain("Open ReviewBuddy once");
+});
+
+it("reports wrong usage", async () => {
+  expect(await run("--help")).toMatchObject({ code: 0 });
+  expect(await run("issue", "drop")).toMatchObject({ code: 2 });
+  expect(await run("issue", "list", "--bogus")).toMatchObject({ code: 2 });
+  expect(await run("issue", "list", "--pr")).toMatchObject({ code: 2 });
+});

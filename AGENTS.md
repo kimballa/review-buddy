@@ -46,6 +46,9 @@ pnpm format      # prettier --write on src, tests, scripts
 - `pnpm demo` (or `bin/review-buddy-dev -- --demo`) launches with seeded fake PRs, a fake GitHub,
   and the fake agent in a temporary directory. Use it to check UI changes without touching real state.
 - `bin/review-buddy-prod` installs, builds, and runs the production build (`pnpm start`).
+- `bin/review-buddy` is the CLI entry point, shipped in the app; the two scripts above call its
+  `dev` and `prod` commands. Its other commands live in `src/main/cli/` and need `pnpm build` when
+  run from source. Keep their stdout to command output (the app's `log.info` writes there).
 - `pnpm screenshots` builds and captures demo screenshots (`out/screenshots/`) in light and dark,
   including a tooltip, a message animating in, and the GitHub auth banner; look at them after UI
   changes. The capture steps are in `src/main/capture.ts`.
@@ -97,7 +100,8 @@ rsvg-convert -w 1024 -h 1024 assets/icon.svg -o assets/icon.png   # brew install
 ## Layout
 
 - `src/main/`: Electron main process: config, SQLite state, `gh` client, poller, agents, turn queue.
-  The system prompt is in `prompts/`.
+  The system prompt is in `prompts/`. The CLI in `cli/` and the MCP server in `mcp/` run outside
+  Electron's app process.
 - `src/preload/`: the validated IPC bridge exposed to the renderer.
 - `src/renderer/`: React UI and styles.
 - `src/shared/`: pure logic used by both sides (PR input parsing, sections, CI status, code refs).

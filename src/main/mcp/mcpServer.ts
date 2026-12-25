@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { parseDirectives } from "../../shared/directives";
 import { parsePrInput, prKey } from "../../shared/prInput";
+import { comparePriority } from "../../shared/priority";
 import { setTimeout as delay } from "node:timers/promises";
 import { readIssueResponses, readIssues } from "../readIssues";
 import { addPrThroughApp, MAX_RESPONSE_MESSAGE_CHARS, respondThroughApp } from "./prIntake";
@@ -142,14 +143,7 @@ export function createMcpServer(databaseFile: string): McpServer {
             (!openOnly || i.status === "open") &&
             (!priority || i.priority?.toLowerCase() === priority.toLowerCase()),
         );
-        if (sortByPriority)
-          issues.sort((a, b) => {
-            if (!a.priority || !b.priority) return Number(!!b.priority) - Number(!!a.priority);
-            return (
-              (sortByPriority === "asc" ? 1 : -1) *
-              a.priority.localeCompare(b.priority, "en", { numeric: true, sensitivity: "base" })
-            );
-          });
+        if (sortByPriority) issues.sort((a, b) => comparePriority(a.priority, b.priority, sortByPriority));
         return issues;
       }),
   );
