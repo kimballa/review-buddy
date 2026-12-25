@@ -162,7 +162,7 @@ const COMMANDS: Record<string, Command> = {
       if (call.overrides.length) checkOverrides(call.overrides, paths);
       const file = call.config === undefined ? [] : ["--config", resolve(call.config)];
       const overrides = [...file, ...call.overrides];
-      const alreadyRunning = "ReviewBuddy is already running, so -X would do nothing. Stop it first.";
+      const alreadyRunning = "ReviewBuddy is already running, so overrides would do nothing. Stop it first.";
       if (overrides.length && isServiceRunning(paths.databaseFile)) throw new Error(alreadyRunning);
       const changed = await startDaemon(paths, [...daemonCommand, ...overrides]);
       if (overrides.length && !changed) throw new Error(alreadyRunning);

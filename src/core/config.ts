@@ -299,9 +299,7 @@ export function parseConfig(text: string, base?: AppConfig): AppConfig {
     repositories[key] = {
       personalCodePaths: Array.isArray(paths)
         ? stringList(paths)
-        : isDefault && legacyPaths.length
-          ? legacyPaths
-          : (below?.personalCodePaths ?? []),
+        : (below?.personalCodePaths ?? (isDefault ? legacyPaths : [])),
       workingDirectory: str(directory, below?.workingDirectory ?? ""),
     };
   }
@@ -379,15 +377,10 @@ export function parseConfig(text: string, base?: AppConfig): AppConfig {
       ? agent.max_patch_api_calls
       : defaults.maxPatchApiCalls,
     patchTempDirectory: str(agent.patch_temp_directory, defaults.patchTempDirectory).trim(),
-    unassignedPersonalCodePaths: hasDefaultScope
-      ? []
-      : legacyPaths.length
-        ? legacyPaths
-        : defaults.unassignedPersonalCodePaths,
+    unassignedPersonalCodePaths: hasDefaultScope ? [] : legacyPaths,
     reviewerLogin: str(data.reviewer_login, defaults.reviewerLogin),
-    // An empty string follows the OS, as does anything else but a boolean when there is no base.
-    prefersReducedMotion:
-      motion === "" ? undefined : typeof motion === "boolean" ? motion : defaults.prefersReducedMotion,
+    // Anything but a boolean (absent, or an empty string) follows the OS.
+    prefersReducedMotion: typeof motion === "boolean" ? motion : defaults.prefersReducedMotion,
     window: {
       listWidth: listWidth === undefined ? defaults.window.listWidth : Math.max(MIN_LIST_WIDTH, listWidth),
       width: wholeNumber(window.width) ?? defaults.window.width,

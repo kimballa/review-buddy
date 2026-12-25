@@ -431,19 +431,12 @@ it("distinguishes zero agent tool calls from an empty limit", () => {
   expect(() => applySettings(config, { maxToolCalls: -1 })).toThrow("Max tool calls");
 });
 
-it("lays one config over another, keeping what it leaves out", () => {
+it("lays a second file over the config, without touching it", () => {
   const base = parseConfig('theme = "dark"\n[claude]\npath = "/bin/claude"\n');
-  expect(parseConfig('[claude]\nmodel = "opus"\n', base)).toEqual({
-    ...base,
-    claude: { ...base.claude, model: "opus" },
-  });
-});
-
-it("keeps the base's value where the config over it is invalid", () => {
-  const base = parseConfig(
-    'agent_platform = "claude"\ntheme = "dark"\ndelete_after_days = 7\n[agent]\nsandbox_mode = "workspace-write"\nmax_tool_calls = 3\n',
-  );
-  const bad =
-    'agent_platform = "x"\ntheme = "neon"\ndelete_after_days = -1\n[agent]\nsandbox_mode = "none"\nmax_tool_calls = -1\nreviewer_hard_limit = -1\n';
-  expect(parseConfig(bad, base)).toEqual(base);
+  const file = join(mkdtempSync(join(tmpdir(), "rb-over-")), "over.toml");
+  writeFileSync(file, 'theme = "neon"\n[claude]\nmodel = "opus"\n', { mode: 0o644 });
+  const mode = statSync(file).mode;
+  expect(new ConfigFile(file).read(base)).toEqual({ ...base, claude: { ...base.claude, model: "opus" } });
+  expect(statSync(file).mode).toBe(mode);
+  expect(() => new ConfigFile(file + ".none").read(base)).toThrow("no config file");
 });

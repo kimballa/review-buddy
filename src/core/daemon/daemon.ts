@@ -69,9 +69,10 @@ async function main(): Promise<void> {
       .config;
     const overrides = parseOverrides(args.overrides);
     const saved = configFile.load();
-    if (overrides.length) {
+    if (overrideFile || overrides.length) {
       if (configFile.loadError) throw new Error(configFile.loadError);
-      log.info("config", `overridden for this run: ${overrides.map(({ key }) => key).join(", ")}`);
+      const changes = [overrideFile, ...overrides.map(({ key }) => key)].filter(Boolean);
+      log.info("config", `overridden for this run: ${changes.join(", ")}`);
     }
     const merged = overrideFile ? new ConfigFile(overrideFile).read(saved) : saved;
     const config = applyOverrides(merged, overrides);
