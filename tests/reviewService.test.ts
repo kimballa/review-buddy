@@ -9,6 +9,7 @@
 // per episode (background polls keep a dismissed banner hidden, a Sync shows it again), a
 // successful call clears it, and Check again clears it and polls once gh is signed in.
 
+import { CONVERSATION_RESET } from "../src/shared/types";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { reviewPermissions } from "../src/main/agents/codexPermissions";
@@ -59,12 +60,13 @@ interface FakePrState {
   checks: Array<{ __typename: "CheckRun"; name: string; status: string; conclusion: string | null }>;
 }
 
-/** Fake agent that also records every prompt it receives. */
 const savedThread = (store: Store, key: string): string => store.getAgentThread(key)?.id ?? "";
 
+/** Fake agent that also records every prompt it receives. */
 class RecordingAgent implements ReviewAgent {
   readonly name: string = "Recorder";
-  readonly platform = "codex";
+  /** Assign another to act as if ReviewBuddy restarted on it. */
+  platform: ReviewAgent["platform"] = "codex";
   readonly mentionSkill = (name: string): string => "$" + name;
   readonly contexts: AgentConversation[] = [];
   readonly prompts: string[] = [];
@@ -3909,7 +3911,7 @@ it.each([false, true])(
       expect(archivedInCodex).toBe(!wasArchived);
       expect(store.pendingThreadArchives()).toEqual([key]);
       expect(store.threadsNeedingArchiveChange(key, wasArchived)).toEqual([
-        { platform: "codex", id: "chat-thread" },
+        { platform: "codex", id: "chat-thread", archived: wasArchived },
       ]);
 
       service.setChatDone(key, wasArchived);
@@ -3982,6 +3984,130 @@ it("archives linked PR and specialist threads on entry to Done, including after 
     ["specialist-thread", true],
     ["review-thread", true],
   ]);
+  service.close();
+  store.close();
+});
+
+it("resets a PR: a new first look sees no earlier messages or reports, and old threads are archived", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const setArchived = vi.fn(async () => undefined);
+  agent.setThreadArchived = setArchived;
+  const key = "o/r#7";
+  let turn = 0;
+  agent.runTurn = async (conversation, prompt) => {
+    agent.contexts.push(conversation);
+    agent.prompts.push(prompt);
+    const threadId = `thread-${++turn}`;
+    conversation.onThread?.(threadId);
+    return { text: `Reply ${turn}`, threadId };
+  };
+  await service.addPr("7");
+  await service.turns.whenIdle(key);
+  store.addMessage(key, "agent", "Old specialist report", { reviewer: "Docs" });
+  store.addMessage(key, "agent", "Old card", { reviewerRequest: "pending" });
+  const issue = store.createIssue(key, "User", { body: "keep me", status: "open" });
+  store.setReviewerSelectionRetry(key, pr.head, "hash");
+  store.beginChatReview(key, pr.head, "context");
+  service.addUserTag(key, "later");
+  const section = store.getPr(key)?.section;
+
+  let finish!: () => void;
+  const reply = agent.runTurn;
+  agent.runTurn = async (conversation, prompt) => {
+    await new Promise<void>((resolve) => (finish = resolve));
+    return reply(conversation, prompt);
+  };
+  expect(service.resetConversation(key)).toEqual({ ok: true });
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  expect(service.resetConversation(key)).toMatchObject({ ok: false });
+  finish();
+  await service.turns.whenIdle(key);
+  agent.runTurn = reply;
+
+  expect(agent.contexts[1]).toMatchObject({ threadId: "" });
+  expect(agent.contexts[1].history.map(({ body }) => body).join()).not.toContain("Reply 1");
+  expect(agent.prompts[1]).toContain("[skill:first-look]");
+  expect(savedThread(store, key)).toBe("thread-2");
+  await vi.waitFor(() => expect(setArchived.mock.calls).toEqual([["thread-1", true]]));
+  expect(store.pendingChatReview(key)).toBeUndefined();
+  expect(store.reviewerSelectionRetry(key)).toBeUndefined();
+  expect(store.listIssues(key).map(({ id }) => id)).toEqual([issue.id]);
+  expect(store.getPr(key)).toMatchObject({ userTags: ["later"], section, lastReviewedSha: pr.head });
+  const bodies = service.messages(key).map(({ body }) => body);
+  expect(bodies).toEqual(expect.arrayContaining(["Reply 1", CONVERSATION_RESET, "Reply 2"]));
+  expect(service.messages(key).some(({ reviewerRequest }) => reviewerRequest === "pending")).toBe(false);
+
+  // A later turn that starts a new thread must not bring the old history or reports back.
+  store.setAgentThread(key, undefined);
+  service.sendMessage(key, "What changed?");
+  await service.turns.whenIdle(key);
+  const replayed = JSON.stringify(agent.contexts[2].history) + agent.prompts[2];
+  expect(replayed).toContain("Reply 2");
+  expect(replayed).not.toMatch(/Reply 1|Old specialist report/);
+
+  // The superseded thread stays archived when the PR leaves Done.
+  service.movePr(key, "done", 0);
+  await vi.waitFor(() => expect(store.pendingThreadArchives()).toEqual([]));
+  setArchived.mockClear();
+  service.movePr(key, "needsReview", 0);
+  await vi.waitFor(() => expect(store.pendingThreadArchives()).toEqual([]));
+  expect(setArchived.mock.calls).toEqual([
+    ["thread-2", false],
+    ["thread-3", false],
+  ]);
+  service.close();
+  store.close();
+});
+
+it("moves a conversation to another platform on its first successful turn there", async () => {
+  const store = await Store.open(":memory:");
+  const service = makeService(store);
+  const key = "o/r#7";
+  let failing = false;
+  agent.runTurn = async (conversation, prompt) => {
+    agent.contexts.push(conversation);
+    agent.prompts.push(prompt);
+    const threadId = conversation.threadId || `${agent.platform}-${agent.contexts.length}`;
+    conversation.onThread?.(threadId);
+    if (failing) throw new Error("not signed in");
+    return { text: `Reply ${agent.contexts.length}`, threadId };
+  };
+  const ask = async (text: string): Promise<AgentConversation> => {
+    service.sendMessage(key, text);
+    await service.turns.whenIdle(key);
+    return agent.contexts.at(-1)!;
+  };
+  await service.addPr("7");
+  await service.turns.whenIdle(key);
+
+  // Nothing is retired by a turn that fails, so switching back resumes the first thread.
+  agent.platform = "claude";
+  failing = true;
+  expect(await ask("one")).toMatchObject({ threadId: "" });
+  agent.platform = "codex";
+  failing = false;
+  expect(await ask("two")).toMatchObject({ threadId: "codex-1" });
+
+  agent.platform = "claude";
+  const moved = await ask("three");
+  expect(moved.threadId).toBe("");
+  expect(moved.history.map(({ body }) => body)).toContain("Reply 1");
+  expect(agent.prompts.at(-1)).toContain(patchText.trim());
+  expect(store.getAgentThread(key)).toEqual({ platform: "claude", id: "claude-4" });
+  const continued = (): string[] =>
+    service.messages(key).flatMap(({ body }) => (body.startsWith("Continued on") ? [body] : []));
+  expect(continued()).toHaveLength(1);
+  expect(store.threadsNeedingArchiveChange(key, false)).toEqual([
+    { platform: "codex", id: "codex-1", archived: true },
+  ]);
+  expect(await ask("four")).toMatchObject({ threadId: "claude-4" });
+  expect(continued()).toHaveLength(1);
+
+  // The first thread missed those turns, so going back starts another.
+  agent.platform = "codex";
+  expect(await ask("five")).toMatchObject({ threadId: "" });
+  expect(continued()).toHaveLength(2);
   service.close();
   store.close();
 });

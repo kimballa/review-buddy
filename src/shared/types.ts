@@ -293,6 +293,9 @@ export type SaveResult = { ok: true } | { ok: false; error: string };
 
 export type PostCommentResult = SaveResult | { ok: false; error: string; uncertain: true };
 
+/** Activity message that marks where a conversation was reset. */
+export const CONVERSATION_RESET = "Conversation reset. The agent no longer sees earlier messages.";
+
 export const COMMENT_OUTCOME_UNKNOWN =
   "ReviewBuddy could not confirm whether GitHub posted the comment. Check the PR before posting again.";
 

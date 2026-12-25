@@ -61,6 +61,9 @@ Anything else gets columns or tables. The current JSON columns:
 - `agent_threads.platform` is the agent that owns a thread; another agent cannot resume it.
   `on_platform` marks threads that agent keeps, which are archived and deleted with their
   conversation. Ephemeral and missing threads stay as rows with `0`.
+- `agent_threads.superseded_at` marks a thread its conversation no longer uses, after a reset or a move
+  to another platform. It stays archived until the conversation is deleted.
+- `conversations.history_after_message_id` is the last reset. Agents are never sent messages up to it.
 - The views `conversation_keys` (id to string key) and `message_entries` (messages with reviewer
   names and thread id) are for reading. Write to the tables.
 

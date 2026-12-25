@@ -68,16 +68,22 @@ export interface AgentReplyRow {
  * @param db Open state database.
  * @param key Stored PR key.
  * @param limit Most replies to read; -1 reads all.
+ * @param after Skip messages up to this id.
  */
-export function readAgentReplies(db: DatabaseSync, key: string, limit: number = -1): AgentReplyRow[] {
+export function readAgentReplies(
+  db: DatabaseSync,
+  key: string,
+  limit: number = -1,
+  after: number = 0,
+): AgentReplyRow[] {
   return db
     .prepare(
       `SELECT body,created_at FROM message_entries
        WHERE conversation_id=(SELECT conversation_id FROM conversation_keys WHERE key=?)
-         AND role='agent' AND reviewer_id IS NULL AND reviewer_request IS NULL
+         AND role='agent' AND reviewer_id IS NULL AND reviewer_request IS NULL AND id>?
        ORDER BY id DESC LIMIT ?`,
     )
-    .all(key, limit) as unknown as AgentReplyRow[];
+    .all(key, after, limit) as unknown as AgentReplyRow[];
 }
 
 /** Joins the agent's name to its error in the message saved when a turn fails. */
@@ -102,7 +108,16 @@ export type LatestTurn =
  *   when none runs.
  */
 export function readLatestTurn(db: DatabaseSync, key: string, working: boolean | undefined): LatestTurn {
-  const [reply] = readAgentReplies(db, key, 1);
+  // A reply from before a reset no longer describes the PR.
+  const start = Number(
+    db
+      .prepare(
+        `SELECT history_after_message_id AS id FROM conversations
+         WHERE id=(SELECT conversation_id FROM conversation_keys WHERE key=?)`,
+      )
+      .get(key)?.id ?? 0,
+  );
+  const [reply] = readAgentReplies(db, key, 1, start);
   if (working) return { status: "in progress", ...(reply && { previous: reply }) };
   // A failure counts until a later turn replies.
   const failure = db
@@ -114,9 +129,10 @@ export function readLatestTurn(db: DatabaseSync, key: string, working: boolean |
          AND id > COALESCE((SELECT MAX(id) FROM message_entries
            WHERE conversation_id=(SELECT conversation_id FROM conversation_keys WHERE key=?1)
              AND role='agent' AND reviewer_id IS NULL AND reviewer_request IS NULL), 0)
+         AND id > ?5
        ORDER BY id DESC LIMIT 1`,
     )
-    .get(key, COULD_NOT_RUN, RECOVERY_FAILED, NOT_SENT);
+    .get(key, COULD_NOT_RUN, RECOVERY_FAILED, NOT_SENT, start);
   if (failure) return { status: "error", error: String(failure.body) };
   if (reply) return { status: "finished", result: reply };
   const pr = db.prepare("SELECT first_look_pending,turns_paused FROM prs WHERE key=?").get(key);

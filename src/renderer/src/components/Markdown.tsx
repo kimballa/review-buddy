@@ -64,6 +64,8 @@ type Pluggable = PluggableList[number];
 
 interface ReviewerRequestAction {
   status: ReviewerRequestStatus;
+  /** Set when a reset closed the request, whether or not it ran. */
+  closed?: boolean;
   onStart: () => Promise<SaveResult>;
 }
 
@@ -192,7 +194,7 @@ function AdditionalReviewersCard({
           {request.status === "retry" ? "Retry reviewers" : "Start reviewers"}
         </button>
         <span className="copy-status" role="status">
-          {error || labels[request.status]}
+          {error || (!request.closed && labels[request.status])}
         </span>
       </div>
     </div>

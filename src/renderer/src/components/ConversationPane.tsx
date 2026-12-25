@@ -6,7 +6,12 @@ import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject }
 import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
-import { ISSUE_RESOLUTION_TITLES, SECTION_TITLES, reviewerConversationId } from "../../../shared/types";
+import {
+  CONVERSATION_RESET,
+  ISSUE_RESOLUTION_TITLES,
+  SECTION_TITLES,
+  reviewerConversationId,
+} from "../../../shared/types";
 import type {
   AgentActivity,
   CommentLocation,
@@ -39,6 +44,7 @@ import { Tooltip } from "./Tooltip";
 import { ArchiveIcon } from "./icons/ArchiveIcon";
 import { ConversationsIcon } from "./icons/ConversationsIcon";
 import { GitHubIcon } from "./icons/GitHubIcon";
+import { ResetIcon } from "./icons/ResetIcon";
 import { SyncIcon } from "./icons/SyncIcon";
 
 /** Length of the `msg-enter` animation in app.css, plus a frame of slack for keeping the view pinned. */
@@ -150,6 +156,7 @@ function MessageView({
   agentName,
   fileIndex,
   queued,
+  beforeReset,
   select,
   onOpenIssue,
   onPostQuestions,
@@ -164,6 +171,8 @@ function MessageView({
   agentName: string;
   fileIndex: PrFileIndex | null;
   queued: boolean;
+  /** Whether the conversation has been reset since this message. */
+  beforeReset: boolean;
   select: (id: string) => void;
   onOpenIssue: (id: number) => void;
   onPostQuestions?: (markdown: string) => void;
@@ -192,6 +201,12 @@ function MessageView({
   }, [expanded, details, followDetails]);
   if (message.issueEvent && issue)
     return <IssueEventCard issue={issue} event={message.issueEvent} onOpen={() => onOpenIssue(issue.id)} />;
+  if (message.role === "activity" && message.body === CONVERSATION_RESET)
+    return (
+      <div className="msg reset-divider">
+        <span>{message.body}</span>
+      </div>
+    );
   if (message.role === "activity" || message.role === "tool") {
     const detailsLabel = toolCall ? "tool details" : "prompt";
     const detailsId = `activity-details-${message.id}`;
@@ -319,6 +334,7 @@ function MessageView({
         reviewerRequest={
           message.reviewerRequest && {
             status: message.reviewerRequest,
+            closed: beforeReset,
             onStart: () => window.reviewBuddy.startReviewers(message.prKey, message.id),
           }
         }
@@ -455,6 +471,7 @@ export function ConversationPane({
     reviewers.set(id, reviewer);
     if (nativeThreadId && role === "activity") nativeStatuses.set(id, body);
   }
+  const resetId = allMessages?.findLast(({ body }) => body === CONVERSATION_RESET)?.id ?? 0;
   const needsApproval = new Set(permissions.map(({ conversationId }) => conversationId));
   const timedOutIds = new Set(permissionTimeouts.map(({ id }) => id));
   const timedOutChats = new Set(permissionTimeouts.map(({ conversationId }) => conversationId));
@@ -877,6 +894,24 @@ export function ConversationPane({
                 {pr.done ? "Unarchive" : "Archive"}
               </button>
             )}
+            {attached && (
+              <Tooltip
+                content={
+                  activity?.running
+                    ? "Stop the running turn to reset this conversation"
+                    : "Reset conversation"
+                }
+              >
+                <button
+                  className="btn icon"
+                  aria-label="Reset conversation"
+                  disabled={activity?.running}
+                  onClick={() => void window.reviewBuddy.resetConversation(pr.key)}
+                >
+                  <ResetIcon />
+                </button>
+              </Tooltip>
+            )}
             <Tooltip content={conversationsLabel}>
               <button
                 className="btn icon"
@@ -1060,6 +1095,7 @@ export function ConversationPane({
                         }}
                         fileIndex={fileIndex}
                         queued={activity?.queuedMessageIds.includes(message.id) ?? false}
+                        beforeReset={message.id < resetId}
                         onPostQuestions={attached ? onPostComment : undefined}
                         skills={skills}
                         reducedMotion={reducedMotion}

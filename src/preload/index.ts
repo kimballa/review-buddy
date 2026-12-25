@@ -16,6 +16,7 @@ const api: ReviewBuddyApi = {
   saveSettings: (revision, changes) => ipcRenderer.invoke(IPC.saveSettings, revision, changes),
   addPr: (input) => ipcRenderer.invoke(IPC.addPr, input),
   stopTracking: (key) => ipcRenderer.invoke(IPC.stopTracking, key),
+  resetConversation: (key) => ipcRenderer.invoke(IPC.resetConversation, key),
   movePr: (key, toSection, toIndex) => ipcRenderer.invoke(IPC.movePr, key, toSection, toIndex),
   getIssues: (key) => ipcRenderer.invoke(IPC.getIssues, key),
   saveIssue: (key, value, id, headSha, expectedLocation) =>

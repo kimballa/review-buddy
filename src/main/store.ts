@@ -253,15 +253,24 @@ export class Store {
       .run(key, threadId);
   }
 
-  threadsNeedingArchiveChange(key: string, archived: boolean): AgentThread[] {
+  /**
+   * Lists threads whose archived state should change. Superseded threads stay archived.
+   *
+   * @param key PR or chat key.
+   * @param done Whether the conversation is done.
+   * @returns Each thread, with the state it should have.
+   */
+  threadsNeedingArchiveChange(key: string, done: boolean): Array<AgentThread & { archived: boolean }> {
     return this.db
       .prepare(
-        `SELECT platform, thread_id FROM agent_threads
-         WHERE conversation_id = ${CONVERSATION_ID} AND on_platform = 1 AND (archived <> ? OR archive_uncertain = 1)
-         ORDER BY id`,
+        `SELECT * FROM (
+           SELECT id, platform, thread_id, archived, archive_uncertain, ?1 OR superseded_at IS NOT NULL AS wanted
+           FROM agent_threads WHERE conversation_id = (SELECT conversation_id FROM conversation_keys WHERE key = ?2)
+             AND on_platform = 1)
+         WHERE archived <> wanted OR archive_uncertain = 1 ORDER BY id`,
       )
-      .all(key, Number(archived))
-      .map(toAgentThread);
+      .all(Number(done), key)
+      .map((row) => ({ ...toAgentThread(row), archived: Boolean(row.wanted) }));
   }
 
   threadNeedsRestore(key: string, threadId: string): boolean {
@@ -304,7 +313,10 @@ export class Store {
 
   pendingThreadArchives(): string[] {
     return this.db
-      .prepare("SELECT key FROM agent_archive_pending JOIN conversation_keys USING (conversation_id)")
+      .prepare(
+        `SELECT key FROM agent_archive_pending AS pending JOIN conversation_keys USING (conversation_id)
+         ORDER BY pending.id`,
+      )
       .all()
       .map(({ key }) => String(key));
   }
@@ -316,8 +328,9 @@ export class Store {
          UNION
          SELECT key FROM agent_threads AS thread JOIN conversation_keys USING (conversation_id)
          WHERE on_platform = 1 AND (archived = 0 OR archive_uncertain = 1)
-           AND key IN (SELECT key FROM prs WHERE tracked = 1 AND section = 'done'
-                       UNION ALL SELECT key FROM chats WHERE done_at IS NOT NULL)`,
+           AND (superseded_at IS NOT NULL
+             OR key IN (SELECT key FROM prs WHERE tracked = 1 AND section = 'done'
+                        UNION ALL SELECT key FROM chats WHERE done_at IS NOT NULL))`,
       )
       .all()
       .map(({ key }) => String(key));
@@ -539,8 +552,7 @@ export class Store {
     this.transaction(() => {
       const row = this.db
         .prepare(
-          `UPDATE prs SET tracked=0, done_at=?, turns_paused=0, first_look_pending=0, deferred_follow_up=NULL, reviewer_selection_retry_sha='',
-             reviewer_selection_retry_patch='', reviewer_selection_retry_message_id=NULL
+          `UPDATE prs SET tracked=0, done_at=?, first_look_pending=0
            WHERE key=? AND tracked=1 RETURNING section,position`,
         )
         .get(this.timestamp(), key);
@@ -548,26 +560,40 @@ export class Store {
       this.db
         .prepare("UPDATE prs SET position = position - 1 WHERE tracked = 1 AND section = ? AND position > ?")
         .run(row.section, row.position);
-      this.db
-        .prepare(
-          `UPDATE messages SET reviewer_request = 'retry'
-           WHERE conversation_id = ${CONVERSATION_ID} AND reviewer_request IN ('queued', 'running')`,
-        )
-        .run(key);
-      this.db.prepare(`DELETE FROM pending_chat_reviews WHERE pr_id=${PR_ID}`).run(key);
-      this.db
-        .prepare(
-          `UPDATE issue_responses SET status='failed', reply='Tracking stopped.'
-           WHERE issue_id IN (SELECT id FROM issues WHERE pr_id=${PR_ID}) AND status='pending'`,
-        )
-        .run(key);
-      this.db
-        .prepare(
-          `UPDATE messages SET chat_pending=0 WHERE conversation_id=${CONVERSATION_ID} AND chat_pending IN (1,2)`,
-        )
-        .run(key);
+      this.clearPendingWork(key, "retry", "Tracking stopped.");
     });
     this.pendingToolCalls.delete(key);
+  }
+
+  /** Drops everything a PR has paused, queued or waiting for a retry. */
+  private clearPendingWork(key: string, requests: "retry" | "completed", response: string): void {
+    this.db
+      .prepare(
+        `UPDATE prs SET turns_paused=0, deferred_follow_up=NULL, reviewer_selection_retry_sha='',
+           reviewer_selection_retry_patch='', reviewer_selection_retry_message_id=NULL WHERE key=?`,
+      )
+      .run(key);
+    // Closing requests for good also closes those the user has not answered.
+    const open =
+      requests === "completed" ? "('pending', 'queued', 'running', 'retry')" : "('queued', 'running')";
+    this.db
+      .prepare(
+        `UPDATE messages SET reviewer_request = ?
+         WHERE conversation_id = ${CONVERSATION_ID} AND reviewer_request IN ${open}`,
+      )
+      .run(requests, key);
+    this.db.prepare(`DELETE FROM pending_chat_reviews WHERE pr_id=${PR_ID}`).run(key);
+    this.db
+      .prepare(
+        `UPDATE issue_responses SET status='failed', reply=?
+         WHERE issue_id IN (SELECT id FROM issues WHERE pr_id=${PR_ID}) AND status='pending'`,
+      )
+      .run(response, key);
+    this.db
+      .prepare(
+        `UPDATE messages SET chat_pending=0 WHERE conversation_id=${CONVERSATION_ID} AND chat_pending IN (1,2)`,
+      )
+      .run(key);
   }
 
   patchFiles(key: string): string[] {
@@ -823,7 +849,9 @@ export class Store {
           "UPDATE prs SET review_update_message_id=NULL, reviewer_selection_retry_message_id=NULL WHERE id=?",
         )
         .run(prId);
-      this.db.prepare("UPDATE conversations SET agent_thread_id=NULL WHERE id=?").run(conversationId);
+      this.db
+        .prepare("UPDATE conversations SET agent_thread_id=NULL, history_after_message_id=NULL WHERE id=?")
+        .run(conversationId);
       // Newest first, so subagent threads go before the thread that started them.
       this.db
         .prepare(
@@ -886,18 +914,21 @@ export class Store {
   }
 
   /**
-   * Records the agent thread a conversation continues in.
+   * Records the agent thread a conversation continues in. Its threads on other platforms miss what
+   * happens from here on, so they are superseded and queued for archiving.
    *
    * @param key PR or chat key.
    * @param thread Thread the agent used, or undefined to start a new one next time.
+   * @returns Whether the conversation moved from another platform.
    */
-  setAgentThread(key: string, thread: AgentThread | undefined): void {
-    this.transaction(() => {
+  setAgentThread(key: string, thread: AgentThread | undefined): boolean {
+    return this.transaction(() => {
       if (thread) {
         this.db
           .prepare(
             `INSERT INTO agent_threads (conversation_id, platform, thread_id)
-             SELECT conversation_id, ?, ? FROM conversation_keys WHERE key = ? ON CONFLICT DO NOTHING`,
+             SELECT conversation_id, ?, ? FROM conversation_keys WHERE key = ?
+             ON CONFLICT (conversation_id, thread_id) DO UPDATE SET superseded_at = NULL`,
           )
           .run(thread.platform, thread.id, key);
       }
@@ -908,7 +939,55 @@ export class Store {
            WHERE id = ${CONVERSATION_ID}`,
         )
         .run(thread?.id ?? null, key);
+      return !!thread && this.supersedeThreads(key, thread.platform);
     });
+  }
+
+  /** Supersedes a conversation's threads, except those on `keep`, and queues them for archiving. */
+  private supersedeThreads(key: string, keep = ""): boolean {
+    const { changes } = this.db
+      .prepare(
+        `UPDATE agent_threads SET superseded_at = ?
+         WHERE conversation_id = ${CONVERSATION_ID} AND platform <> ? AND superseded_at IS NULL`,
+      )
+      .run(this.timestamp(), key, keep);
+    if (changes) this.queueThreadArchive(key);
+    return changes > 0;
+  }
+
+  /**
+   * Starts a PR's review over. Its messages stay, but agents are sent only what follows `note`, and
+   * its threads are superseded. Issues, tags and the section are unchanged.
+   *
+   * @param key PR key.
+   * @param note Message that marks the reset.
+   */
+  resetConversation(key: string, note: string): void {
+    this.transaction(() => {
+      this.supersedeThreads(key);
+      this.clearPendingWork(key, "completed", "The reviewer reset this conversation. Respond again.");
+      const { id } = this.addMessage(key, "activity", note);
+      this.db
+        .prepare(
+          `UPDATE conversations SET agent_thread_id = NULL, history_after_message_id = ?
+           WHERE id = ${CONVERSATION_ID}`,
+        )
+        .run(id, key);
+      this.db
+        .prepare(
+          `UPDATE prs SET last_reviewed_sha = '', last_patch_incomplete = 0, review_update_message_id = NULL,
+             first_look_pending = 1 WHERE key = ?`,
+        )
+        .run(key);
+    });
+  }
+
+  /** Newest message that a reset left out of what agents are sent, or 0. */
+  historyAfter(key: string): number {
+    const row = this.db
+      .prepare(`SELECT history_after_message_id AS id FROM conversations WHERE id = ${CONVERSATION_ID}`)
+      .get(key);
+    return Number(row?.id ?? 0);
   }
 
   pausedTurns(): string[] {
@@ -1138,14 +1217,14 @@ export class Store {
    */
   listMessages(prKey: string, mainHistory = false): ConversationMessage[] {
     // Active, queued and unsent user batches must never be replayed as backscroll.
-    const historyFilter = mainHistory ? " AND reviewer_id IS NULL AND chat_pending=0" : "";
+    const historyFilter = mainHistory ? " AND reviewer_id IS NULL AND chat_pending=0 AND id > ?" : "";
     const pending = this.pendingToolCalls.get(prKey);
     return this.db
       .prepare(
         `SELECT ${MESSAGE_COLUMNS} FROM message_entries
          WHERE conversation_id = ${CONVERSATION_ID}${historyFilter} ORDER BY id`,
       )
-      .all(prKey)
+      .all(prKey, ...(mainHistory ? [this.historyAfter(prKey)] : []))
       .map((row) => rowToMessage(row, prKey, pending));
   }
 

@@ -139,6 +139,7 @@ describe("SQLite migrations", () => {
       "029-chat-retention",
       "030-integer-keys",
       "031-agent-threads",
+      "032-superseded-threads",
     ]);
     expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_context'").get()).toBeUndefined();
     check.close();
@@ -219,7 +220,9 @@ describe("SQLite migrations", () => {
     expect(store.listPendingProposals().map(({ prKey }) => prKey)).toEqual(["o/r#1", ""]);
     expect(store.getAgentThread("chat:a")).toEqual({ platform: "codex", id: "chat-thread" });
     expect(store.pendingThreadArchives()).toEqual(["chat:a"]);
-    expect(store.threadsNeedingArchiveChange("o/r#1", true)).toEqual([{ platform: "codex", id: "child" }]);
+    expect(store.threadsNeedingArchiveChange("o/r#1", true)).toEqual([
+      { platform: "codex", id: "child", archived: true },
+    ]);
     expect(store.showTip("chat:a", ["mcp"], "2026-01-02")).toBe("mcp");
     // Ids are not reused, even those of rows that no longer exist.
     expect(store.addMessage("chat:a", "user", "again").id).toBe(41);
@@ -259,7 +262,9 @@ describe("SQLite migrations", () => {
       { body: "Launching Sub...", launch: "Sub", nativeThreadId: "child" },
     ]);
     expect(store.pendingThreadArchives()).toEqual(["chat:a"]);
-    expect(store.threadsNeedingArchiveChange("chat:a", true)).toEqual([{ platform: "codex", id: "child" }]);
+    expect(store.threadsNeedingArchiveChange("chat:a", true)).toEqual([
+      { platform: "codex", id: "child", archived: true },
+    ]);
     expect(store.threadsToDelete()).toEqual([{ platform: "codex", id: "gone" }]);
     store.close();
     const check = new DatabaseSync(file);
