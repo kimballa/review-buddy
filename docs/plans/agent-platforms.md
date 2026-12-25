@@ -246,22 +246,33 @@ runs first and cannot be skipped that way.
 - ReviewBuddy's own tools are allowed; they do their own authorization.
 - The user's MCP tools follow the user's own Claude permission rules. One that would prompt is denied,
   as with Codex, because ReviewBuddy does not answer such prompts.
+- Shell commands are allowed when they run in the sandbox.
 - Everything else is denied. The hook sets `onFailure: "block"`, so a crash denies too.
 - Its timeout must be longer than `permission_panel_timeout`.
 
 | `sandbox_mode` | Claude |
 | --- | --- |
-| `read-only` | Read, Grep, Glob and Skill. **No shell** |
-| `workspace-write` | Adds Edit, Write and a sandboxed shell. Writes stay in the runtime directory; the checkout stays readable only. Home is unreadable apart from allowed paths. Network follows `network_access` |
+| `read-only` | Read, Grep, Glob, Skill and a sandboxed shell with no writes and no network. Home is unreadable apart from allowed paths |
+| `workspace-write` | Adds Edit and Write. Writes, from the shell too, stay in the runtime directory; the checkout stays readable only. Network follows `network_access` |
 | `danger-full-access` | `bypassPermissions`, no sandbox |
 
 These modes mean the same as they do for Codex today, where `workspace-write` also covers only the
 runtime directory and only `danger-full-access` can change the checkout.
 
-The one difference is the shell. Leaving it out of `read-only` differs from Codex, where the agent can run commands such as
-`git log`. It means the default mode does not depend on Claude's shell sandbox, whose own
-documentation says it is not a security boundary. When a sandbox is needed but unavailable, the turn
-fails and never runs unsandboxed.
+The shell runs in Claude's own sandbox, set up to match the Codex profiles:
+
+- `denyRead` covers home. `allowRead` reopens the runtime, checkout, patch directories and the tools the
+  shell needs.
+- Claude's sandbox lets commands write to the working directory by default, so `read-only` adds the
+  runtime to `denyWrite`.
+- `allowUnsandboxedCommands` is off, and the hook denies any command that asks to run outside the
+  sandbox.
+- When the sandbox is unavailable, the turn fails with instructions. It never runs unsandboxed. On Linux
+  this means installing `bubblewrap` and `socat`.
+
+Claude's documentation says this sandbox is not a security boundary, so matching settings do not
+guarantee equal strength. The default mode now depends on it, which makes the first check below a
+requirement for shipping.
 
 **Pass the checkout as `additionalDirectories`.** The user names this directory explicitly and wants
 its skills, so reviews load the checkout's `.claude/skills`. Those skills come from whatever is checked
@@ -343,8 +354,9 @@ with tools off, the skills link, MCP server filtering, and the permission behavi
 
 Check on a Mac before starting step 5:
 
-1. The sandboxed shell: does hiding home while allowing the checkout hold, and do `git` and `gh` still
-   run? The test machine had no sandbox support. If it does not hold, ship `read-only` first.
+1. **Required to ship.** The sandboxed shell in `read-only`: are home, writes and the network all
+   blocked, while `git log` in the checkout works? Can `excludedCommands` in the user's Claude settings
+   let a command out of the sandbox? The test machine had no sandbox support.
 2. Do organization-managed settings that allow only managed hooks also disable ours? If so, refuse to
    run, because the hook is the read boundary.
 3. Does an unanswered approval survive with `permission_panel_timeout = 0`?
@@ -358,7 +370,7 @@ Check on a Mac before starting step 5:
 
 Settled with the maintainer:
 
-1. Claude's `read-only` mode has no shell. `git log` and `git blame` need `workspace-write`.
+1. Each `sandbox_mode` means the same on both platforms, including a sandboxed shell in `read-only`.
 2. The user's MCP servers load in Claude reviews, as they do in Codex reviews.
 3. `-X` works only with `review-buddy start`, and `review-buddy` alone still prints help.
 4. Resetting a PR runs a new first look right away.
