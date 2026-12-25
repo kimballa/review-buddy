@@ -665,7 +665,7 @@ export class ReviewService {
         showDone: this.config.showDone,
         listWidth: this.config.window.listWidth,
         pollIntervalSeconds: this.config.pollIntervalSeconds,
-        agentKind: this.config.agent.kind,
+        agentPlatform: this.config.agentPlatform,
         configPath: this.deps.configFile.path,
         databasePath: this.deps.databasePath,
         configError: this.deps.configFile.loadError,
@@ -2811,7 +2811,7 @@ export class ReviewService {
           );
           await registerMcp(
             client,
-            this.config.tools.codexPath,
+            this.config.codex.path,
             this.deps.databasePath,
             !!this.deps.packaged,
             signal,
@@ -3004,8 +3004,8 @@ export class ReviewService {
               ? this.setCodexThreadArchived(key, threadId, false)
               : Promise.resolve(),
           settings: {
-            model: this.config.agent.model,
-            reasoningEffort: this.config.agent.reasoningEffort,
+            model: this.config.codex.model,
+            reasoningEffort: this.config.codex.reasoningEffort,
             sandboxMode: this.config.agent.sandboxMode,
             networkAccess: this.config.agent.networkAccess,
             maxToolCalls,
@@ -3303,7 +3303,7 @@ export class ReviewService {
     const outcomes = new Map(request?.outcomes.map((message) => [message.reviewer, message]));
     const previewContext = this.withPatchPreview(context, patch);
     const results = await Promise.all(
-      selected.map(async ({ name, instruction, model, reasoning }) => {
+      selected.map(async ({ name, instruction, codex: { model, reasoning } }) => {
         const previous = outcomes.get(name);
         if (previous) return previous.role === "agent" ? { name, feedback: previous.body } : null;
         const wave = this.waves.get(key)!;

@@ -1,4 +1,4 @@
-// Codex CLI resolution: a configured `[tools] codex_path` wins (and an unusable one is an error
+// Codex CLI resolution: a configured `[codex] path` wins (and an unusable one is an error
 // naming the key), otherwise `codex` is found on PATH, otherwise the SDK's own default is used.
 
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -37,7 +37,7 @@ describe("resolveCodexPath", () => {
     executable(join(dir, "bin", "codex"));
     const result = resolveCodexPath("~/missing/codex", join(dir, "bin"), dir);
     expect(result.ok).toBe(false);
-    expect(!result.ok && result.error).toContain("codex_path");
+    expect(!result.ok && result.error).toContain("[codex] path");
   });
 
   it("finds codex on PATH when not configured", () => {

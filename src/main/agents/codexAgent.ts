@@ -3,7 +3,7 @@
 import { realpath } from "node:fs/promises";
 import { CodexAppServer, REVIEW_TOOL_CONFIG } from "./codexAppServer";
 import { reviewPermissions } from "./codexPermissions";
-import type { AgentConfig } from "../config";
+import type { AgentConfig, AgentTurnSettings } from "../config";
 import { errorText, log } from "../log";
 import { CODEX_MISSING_MESSAGE, resolveCodexPath } from "../toolPaths";
 import type { CodexResolution } from "../toolPaths";
@@ -12,6 +12,9 @@ import type { AgentConversation, AgentReply, ReviewAgent } from "./agent";
 type CodexModule = typeof import("@openai/codex-sdk");
 type CodexInstance = InstanceType<CodexModule["Codex"]>;
 type ThreadOptions = Parameters<CodexInstance["startThread"]>[0];
+
+/** Shared agent settings, with the Codex model settings to use when a turn has none of its own. */
+type CodexSettings = AgentConfig & AgentTurnSettings;
 
 /**
  * Agent backed by the local Codex App Server, with the SDK fallback when no CLI is on PATH.
@@ -22,7 +25,7 @@ type ThreadOptions = Parameters<CodexInstance["startThread"]>[0];
 export class CodexAgent implements ReviewAgent {
   /** @inheritdoc */
   readonly name: string = "Codex";
-  private readonly config: AgentConfig;
+  private readonly config: CodexSettings;
   private readonly runtimeDirectory: string;
   private readonly codexPath: string;
   private codex: CodexInstance | undefined;
@@ -33,13 +36,13 @@ export class CodexAgent implements ReviewAgent {
    *
    * @param config Agent settings from the config file.
    * @param runtimeDirectory Directory containing the bundled skills.
-   * @param codexPath `[tools] codex_path` from the config: the Codex CLI to run, or empty to find
+   * @param codexPath `[codex] path` from the config: the Codex CLI to run, or empty to find
    *   `codex` on PATH. An invalid path, or no Codex CLI at all, makes each turn fail with an error
    *   saying how to fix it.
    * @param packagedRuntime Directory the packaged app uses, including when running from source.
    */
   constructor(
-    config: AgentConfig,
+    config: CodexSettings,
     runtimeDirectory: string,
     codexPath: string = "",
     private readonly packagedRuntime: string = runtimeDirectory,
@@ -62,7 +65,7 @@ export class CodexAgent implements ReviewAgent {
         // Without an override the SDK looks for its own platform package, which the packaged app
         // does not ship; that lookup failing means no Codex CLI is available.
         if (codexPath.source !== "sdk") throw error;
-        log.warn("agent", `Codex CLI not on PATH or in [tools] codex_path; SDK said: ${errorText(error)}`);
+        log.warn("agent", `Codex CLI not on PATH or in [codex] path; SDK said: ${errorText(error)}`);
         throw new Error(CODEX_MISSING_MESSAGE, { cause: error });
       }
       if (codexPath.path) log.info("agent", `using Codex CLI ${codexPath.path} (${codexPath.source})`);
@@ -241,7 +244,7 @@ export class CodexAgent implements ReviewAgent {
     }
     if (conversation.tools?.specs.length || limit != null)
       throw new Error(
-        "ReviewBuddy tools require Codex App Server. Install the Codex CLI on PATH or set [tools] codex_path in config.toml.",
+        "ReviewBuddy tools require Codex App Server. Install the Codex CLI on PATH or set [codex] path in config.toml.",
       );
     const codex = await this.client();
     if (conversation.threadId) await conversation.beforeResumeThread?.(conversation.threadId);

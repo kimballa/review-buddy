@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { ReactElement } from "react";
-import type { Reviewer } from "../../../shared/types";
+import type { Reviewer, ReviewerModel } from "../../../shared/types";
 
 export function ReviewersDialog({
   agents,
@@ -15,8 +15,11 @@ export function ReviewersDialog({
   const [rows, setRows] = useState(() => baseline.map((agent, id) => ({ id, agent })));
   const nextId = useRef(baseline.length);
   const [error, setError] = useState("");
-  function change(index: number, field: keyof Reviewer, value: string): void {
-    setRows(rows.map((row, i) => (i === index ? { ...row, agent: { ...row.agent, [field]: value } } : row)));
+  function change(index: number, edit: Partial<Reviewer>): void {
+    setRows(rows.map((row, i) => (i === index ? { ...row, agent: { ...row.agent, ...edit } } : row)));
+  }
+  function changeModel(index: number, edit: Partial<ReviewerModel>): void {
+    change(index, { codex: { ...rows[index].agent.codex, ...edit } });
   }
   async function save(): Promise<void> {
     const result = await window.reviewBuddy.saveReviewers(
@@ -61,7 +64,7 @@ export function ReviewersDialog({
                     autoFocus={id >= baseline.length}
                     placeholder="New migration reviewer"
                     value={row.name}
-                    onChange={(e) => change(index, "name", e.target.value)}
+                    onChange={(e) => change(index, { name: e.target.value })}
                   />
                 </label>
                 <label>
@@ -71,7 +74,7 @@ export function ReviewersDialog({
                     list="repos"
                     placeholder="owner/repo"
                     value={row.repo}
-                    onChange={(e) => change(index, "repo", e.target.value)}
+                    onChange={(e) => change(index, { repo: e.target.value })}
                   />
                   <small id={"repo-help-" + id}>Leave blank for a global reviewer</small>
                 </label>
@@ -81,7 +84,7 @@ export function ReviewersDialog({
                     rows={2}
                     placeholder="When should this reviewer run?"
                     value={row.trigger}
-                    onChange={(e) => change(index, "trigger", e.target.value)}
+                    onChange={(e) => change(index, { trigger: e.target.value })}
                   />
                 </label>
                 <label>
@@ -90,23 +93,23 @@ export function ReviewersDialog({
                     rows={3}
                     placeholder="Describe the review or reference a $skill"
                     value={row.instruction}
-                    onChange={(e) => change(index, "instruction", e.target.value)}
+                    onChange={(e) => change(index, { instruction: e.target.value })}
                   />
                 </label>
                 <label>
                   Model
                   <input
                     placeholder="Inherit main model"
-                    value={row.model}
-                    onChange={(e) => change(index, "model", e.target.value)}
+                    value={row.codex.model}
+                    onChange={(e) => changeModel(index, { model: e.target.value })}
                   />
                 </label>
                 <label>
                   Reasoning
                   <input
                     placeholder="Inherit main reasoning"
-                    value={row.reasoning}
-                    onChange={(e) => change(index, "reasoning", e.target.value)}
+                    value={row.codex.reasoning}
+                    onChange={(e) => changeModel(index, { reasoning: e.target.value })}
                   />
                 </label>
                 <button className="btn" onClick={() => setRows(rows.filter((_, i) => i !== index))}>
@@ -130,7 +133,14 @@ export function ReviewersDialog({
                 ...rows,
                 {
                   id: nextId.current++,
-                  agent: { repo: "", name: "", trigger: "", instruction: "", model: "", reasoning: "" },
+                  agent: {
+                    repo: "",
+                    name: "",
+                    trigger: "",
+                    instruction: "",
+                    codex: { model: "", reasoning: "" },
+                    claude: { model: "", reasoning: "" },
+                  },
                 },
               ]);
             }}

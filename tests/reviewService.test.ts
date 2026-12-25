@@ -691,8 +691,8 @@ describe("ReviewService", () => {
       const draft = service.getSettings();
       if (!draft.ok) throw new Error(draft.error);
       const settings = {
-        model: "next-model",
-        reasoningEffort: "high",
+        codexModel: "next-model",
+        codexReasoningEffort: "high",
         sandboxMode: "workspace-write",
         networkAccess: true,
       };
@@ -701,7 +701,15 @@ describe("ReviewService", () => {
       expect(confirm).toHaveBeenCalledOnce();
       service.sendMessage(key, "Continue the review");
       await service.turns.whenIdle(key);
-      expect(agent.contexts.at(-1)).toMatchObject({ prKey: key, settings });
+      expect(agent.contexts.at(-1)).toMatchObject({
+        prKey: key,
+        settings: {
+          model: "next-model",
+          reasoningEffort: "high",
+          sandboxMode: "workspace-write",
+          networkAccess: true,
+        },
+      });
       expect(previous.settings?.sandboxMode).toBe("read-only");
     } finally {
       store.close();
@@ -852,15 +860,15 @@ describe("ReviewService", () => {
       name: "Security",
       trigger: "always",
       instruction: "global guidance",
-      model: "",
-      reasoning: "",
+      codex: { model: "", reasoning: "" },
+      claude: { model: "", reasoning: "" },
     };
     const scoped = {
       ...global,
       repo: "o/r",
       instruction: "$security-review",
-      model: "specialist-model",
-      reasoning: "high",
+      codex: { model: "specialist-model", reasoning: "high" },
+      claude: { model: "", reasoning: "" },
     };
     const reviewers = [global, scoped, { ...global, repo: "another/repo", name: "Unrelated" }];
     expect(service.saveReviewers(reviewers)).toEqual({ ok: true });
@@ -2445,8 +2453,8 @@ it("authorizes a chat reviewer and triages its feedback within the same turn", a
       trigger: "credentials",
       repo: "o/r",
       instruction: "check access",
-      model: "",
-      reasoning: "",
+      codex: { model: "", reasoning: "" },
+      claude: { model: "", reasoning: "" },
     },
   ]);
   const run = agent.runTurn.bind(agent);
@@ -2662,8 +2670,8 @@ describe("chat review controls", () => {
         trigger: "always",
         repo: "o/r",
         instruction: "check access",
-        model: "",
-        reasoning: "",
+        codex: { model: "", reasoning: "" },
+        claude: { model: "", reasoning: "" },
       },
     ]);
     let finish!: (reply: AgentReply) => void;

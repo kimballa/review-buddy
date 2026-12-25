@@ -579,7 +579,7 @@ it.each(["thread/started", "newThreadId", "receiverThreadId", "disconnect"] as c
   `,
     );
     const agent = new CodexAgent(
-      parseConfig('model = "fake-model"').agent,
+      { ...parseConfig("").agent, model: "fake-model" },
       cwd,
       process.execPath,
       packagedRuntime,

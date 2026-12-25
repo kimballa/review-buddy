@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import type { ReviewAgent } from "./agents/agent";
 import { CodexAgent } from "./agents/codexAgent";
 import { FakeAgent } from "./agents/fakeAgent";
+import { UnavailableAgent } from "./agents/unavailableAgent";
 import type { AppConfig } from "./config";
 import { GhCliClient, ghRunner } from "./github";
 import type { GhRunner, GitHubClient } from "./github";
@@ -60,12 +61,23 @@ export function prepareServiceFiles(paths: AppPaths, { root, packaged }: Install
 }
 
 export function createAgent(config: AppConfig, { runtime, packagedRuntime }: ServiceFiles): ReviewAgent {
-  if (config.agent.kind === "fake") return new FakeAgent();
-  return new CodexAgent(config.agent, runtime, config.tools.codexPath, packagedRuntime);
+  const { agentPlatform, codex } = config;
+  if (agentPlatform === "fake") return new FakeAgent();
+  if (agentPlatform === "unknown") {
+    return new UnavailableAgent(
+      "Agent turns are off because ReviewBuddy could not load its config file. Fix the file and restart.",
+    );
+  }
+  if (agentPlatform === "claude") {
+    return new UnavailableAgent(
+      'ReviewBuddy cannot run Claude yet. Set `agent_platform = "codex"` in config.toml and restart.',
+    );
+  }
+  return new CodexAgent({ ...config.agent, ...codex }, runtime, codex.path, packagedRuntime);
 }
 
 export function createGitHub(config: AppConfig): GitHubClient {
-  const gh: ToolPathCheck = checkToolPath(config.tools.ghPath, "gh_path");
+  const gh: ToolPathCheck = checkToolPath(config.tools.ghPath, "[tools] gh_path");
   if (!gh.ok) log.warn("app", gh.error);
   // A bad gh_path fails every call with an error naming the key; the auth banner reports it.
   const run: GhRunner = gh.ok ? ghRunner(gh.path ?? "gh") : () => Promise.reject(new Error(gh.error));
@@ -74,18 +86,16 @@ export function createGitHub(config: AppConfig): GitHubClient {
 
 /** Logs which gh and codex binaries will run; called once the login-shell PATH is in place. */
 export function logToolPaths(config: AppConfig, packaged: boolean): void {
-  const gh: ToolPathCheck = checkToolPath(config.tools.ghPath, "gh_path");
+  const gh: ToolPathCheck = checkToolPath(config.tools.ghPath, "[tools] gh_path");
   if (gh.ok) {
     const resolved: string = gh.path ?? findOnPath("gh") ?? "not found on PATH";
     log.info("app", `gh: ${resolved}${gh.path ? " (from [tools] gh_path)" : ""}`);
   }
-  if (config.agent.kind === "fake") {
-    log.info("app", "agent: fake (canned replies)");
-    return;
-  }
-  const codex: CodexResolution = resolveCodexPath(config.tools.codexPath);
+  log.info("app", `agent platform: ${config.agentPlatform}`);
+  if (config.agentPlatform !== "codex") return;
+  const codex: CodexResolution = resolveCodexPath(config.codex.path);
   if (!codex.ok) log.warn("app", codex.error);
-  else if (codex.source === "config") log.info("app", `codex: ${codex.path} (from [tools] codex_path)`);
+  else if (codex.source === "config") log.info("app", `codex: ${codex.path} (from [codex] path)`);
   else if (codex.source === "path") log.info("app", `codex: ${codex.path} (found on PATH)`);
   else if (codex.source === "bundled") log.info("app", `codex: ${codex.path} (installed with the SDK)`);
   else if (packaged) log.warn("app", `codex: not found; agent turns will fail: ${CODEX_MISSING_MESSAGE}`);

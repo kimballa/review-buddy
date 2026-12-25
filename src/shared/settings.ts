@@ -50,12 +50,12 @@ export interface SettingsFields {
   reviewerSoftLimit: number;
   reviewerHardLimit: number;
   reviewerLogin: string;
-  model: string;
-  reasoningEffort: string;
+  codexPath: string;
+  codexModel: string;
+  codexReasoningEffort: string;
   sandboxMode: AgentSandboxMode;
   networkAccess: boolean;
   ghPath: string;
-  codexPath: string;
 }
 
 export interface RepositorySettings {
