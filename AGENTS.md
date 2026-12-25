@@ -89,6 +89,9 @@ bin/review-buddy issue list --pr <pr>
 bin/review-buddy stop                    # when finished, if you started it
 ```
 
+Known limit: Claude Code cloud's GitHub proxy refuses GraphQL, which ReviewBuddy uses to fetch PRs, so
+`pr add` fails there until ReviewBuddy can fetch without it.
+
 ### Local Mac
 
 Call `add_pr`, then wait until `latest_analysis` is no longer in progress and `list_subagents` shows
