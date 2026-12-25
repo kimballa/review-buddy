@@ -434,7 +434,7 @@ it("distinguishes zero agent tool calls from an empty limit", () => {
 it("lays a second file over the config, without touching it", () => {
   const base = parseConfig('theme = "dark"\n[claude]\npath = "/bin/claude"\n');
   const file = join(mkdtempSync(join(tmpdir(), "rb-over-")), "over.toml");
-  writeFileSync(file, 'theme = "neon"\n[claude]\nmodel = "opus"\n', { mode: 0o644 });
+  writeFileSync(file, 'agent_platform = "x"\ntheme = "neon"\n[claude]\nmodel = "opus"\n', { mode: 0o644 });
   const mode = statSync(file).mode;
   expect(new ConfigFile(file).read(base)).toEqual({ ...base, claude: { ...base.claude, model: "opus" } });
   expect(statSync(file).mode).toBe(mode);

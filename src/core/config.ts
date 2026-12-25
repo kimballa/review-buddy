@@ -215,8 +215,33 @@ function str(value: unknown, fallback: string): string {
   return typeof value === "string" ? value : fallback;
 }
 
-function bool(value: unknown, fallback: boolean): boolean {
-  return typeof value === "boolean" ? value : fallback;
+/** Every setting of `T`, each undefined where a file does not validly give it. */
+type Found<T> = {
+  // Not plain `keyof T`, so that optional settings must be listed too.
+  [K in Exclude<keyof T, never>]: T[K] extends unknown[]
+    ? T[K] | undefined
+    : T[K] extends object
+      ? Found<T[K]>
+      : T[K] | undefined;
+};
+
+/** Spreads what was found over `below`, table by table. Lists and values replace. */
+function layer<T>(below: T, found: object): T {
+  const merged = { ...below } as Record<string, unknown>;
+  for (const [key, value] of Object.entries(found)) {
+    if (value === undefined) continue;
+    const isTable = typeof value === "object" && value !== null && !Array.isArray(value);
+    merged[key] = isTable ? layer(merged[key] ?? {}, value) : value;
+  }
+  return merged as T;
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function flag(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
 }
 
 function wholeNumber(value: unknown): number | undefined {
@@ -251,158 +276,142 @@ function parseGitHubAdapter(value: unknown): GitHubAdapterName {
   throw new ConfigValueError('github_adapter must be "gh" or "claude-cloud".');
 }
 
-/** Reads a platform's table; `fallback` supplies what it leaves out, including from keys it replaced. */
-function parsePlatformConfig(value: unknown, fallback: PlatformConfig): PlatformConfig {
+/** Reads a platform's table; `legacy` has the values of keys it replaced. */
+function platformSettings(value: unknown, legacy: Partial<PlatformConfig> = {}): Found<PlatformConfig> {
   const { path, model, reasoning } = table(value);
   return {
-    path: str(path, fallback.path),
-    model: str(model, fallback.model).trim(),
-    reasoningEffort: str(reasoning, fallback.reasoningEffort).trim(),
+    path: text(path) ?? legacy.path,
+    model: (text(model) ?? legacy.model)?.trim(),
+    reasoningEffort: (text(reasoning) ?? legacy.reasoningEffort)?.trim(),
   };
 }
 
 /**
- * Parses TOML text into a configuration, falling back to defaults for missing or invalid keys.
+ * Parses TOML text into a configuration. A missing or invalid key keeps the value underneath.
  *
- * @param text TOML document.
- * @param base Configuration that the text is laid over: its settings replace the defaults, also where
- *   the text's are invalid.
+ * @param document TOML document.
+ * @param base Configuration to lay the document over, in place of the defaults.
  * @returns The configuration.
- * @throws Error when the text is not valid TOML or names an unknown agent platform.
+ * @throws Error when the text is not valid TOML, or, with no `base`, names an unknown agent platform.
  */
-export function parseConfig(text: string, base?: AppConfig): AppConfig {
-  const data: Record<string, unknown> = parse(text);
-  const defaults: AppConfig = base ?? defaultConfig();
-  // Settings that otherwise fail the whole file keep the base's value.
-  function checked<T>(read: () => T, fallback: T): T {
+export function parseConfig(document: string, base?: AppConfig): AppConfig {
+  const data: Record<string, unknown> = parse(document);
+  const below: AppConfig = base ?? defaultConfig();
+  // Settings that fail a whole config file are only skipped in one laid over it.
+  function checked<T>(read: () => T): T | undefined {
     try {
       return read();
     } catch (error) {
       if (!base) throw error;
-      return fallback;
+      return undefined;
     }
   }
   const agent: Record<string, unknown> = table(data.agent);
-  const poll: unknown = data.poll_interval_seconds;
-  const days: unknown = data.delete_after_days;
-  const defaultRepo = str(data.default_repo, defaults.defaultRepo);
-  const defaultScope = defaultRepo.trim().toLowerCase();
+  const window: Record<string, unknown> = table(data.window);
+  const tools: Record<string, unknown> = table(data.tools);
   const legacyPaths = stringList(data.personal_code_paths);
+  const defaultScope = (text(data.default_repo) ?? below.defaultRepo).trim().toLowerCase();
   const hasDefaultScope = REPO_PATTERN.test(defaultScope);
-  const repositories: Record<string, RepositorySettings> = { ...defaults.repositories };
+  const noSettings: RepositorySettings = { personalCodePaths: [], workingDirectory: "" };
+  const repositories: Record<string, RepositorySettings> = {};
   for (const [repo, settings] of Object.entries(table(data.repos))) {
     const { personal_code_paths: paths, working_directory: directory } = table(settings);
     if (!Array.isArray(paths) && typeof directory !== "string") continue;
     const key = repo.toLowerCase();
-    const isDefault = key === defaultScope;
-    const below = defaults.repositories[key];
-    repositories[key] = {
-      personalCodePaths: Array.isArray(paths)
-        ? stringList(paths)
-        : (below?.personalCodePaths ?? (isDefault ? legacyPaths : [])),
-      workingDirectory: str(directory, below?.workingDirectory ?? ""),
-    };
+    const inherited = key === defaultScope && legacyPaths.length ? legacyPaths : undefined;
+    repositories[key] = layer(below.repositories[key] ?? noSettings, {
+      personalCodePaths: Array.isArray(paths) ? stringList(paths) : inherited,
+      workingDirectory: text(directory),
+    });
   }
   if (hasDefaultScope && legacyPaths.length) {
-    repositories[defaultScope] ??= { personalCodePaths: legacyPaths, workingDirectory: "" };
+    repositories[defaultScope] ??= layer(below.repositories[defaultScope] ?? noSettings, {
+      personalCodePaths: legacyPaths,
+    });
   }
-  const sandbox: unknown = agent.sandbox_mode;
-  const timeout = agent.permission_panel_timeout;
-  const window: Record<string, unknown> = table(data.window);
-  const tools: Record<string, unknown> = table(data.tools);
-  const motion: unknown = data.prefers_reduced_motion;
+  const { permission_panel_timeout: timeout, max_tool_calls: toolCalls, sandbox_mode: sandbox } = agent;
+  const { reviewer_soft_limit: softLimit, reviewer_hard_limit: hardLimit = below.reviewerHardLimit } = agent;
+  const { poll_interval_seconds: poll, delete_after_days: days, prefers_reduced_motion: motion } = data;
   const listWidth: number | undefined = wholeNumber(window.list_width);
-  const reviewers = checked(() => parseReviewers(data), []);
-  return {
+  const reviewers = checked(() => parseReviewers(data));
+  const limits = checked(() =>
+    reviewerLimits(
+      softLimit ??
+        Math.min(
+          below.reviewerSoftLimit,
+          typeof hardLimit === "number" ? hardLimit : below.reviewerHardLimit,
+        ),
+      hardLimit,
+    ),
+  );
+  const found: Found<AppConfig> = {
     agentPlatform:
       data.agent_platform === undefined && agent.kind === undefined
-        ? defaults.agentPlatform
-        : checked(() => parsePlatform(data.agent_platform, agent.kind), defaults.agentPlatform),
-    codex: parsePlatformConfig(data.codex, {
-      path: str(tools.codex_path, defaults.codex.path),
-      model: str(data.model, str(agent.model, defaults.codex.model)),
-      reasoningEffort: str(data.reasoning, str(agent.reasoning_effort, defaults.codex.reasoningEffort)),
+        ? undefined
+        : checked(() => parsePlatform(data.agent_platform, agent.kind)),
+    codex: platformSettings(data.codex, {
+      path: text(tools.codex_path),
+      model: text(data.model) ?? text(agent.model),
+      reasoningEffort: text(data.reasoning) ?? text(agent.reasoning_effort),
     }),
-    claude: parsePlatformConfig(data.claude, defaults.claude),
+    claude: platformSettings(data.claude),
     githubAdapter:
-      data.github_adapter === undefined
-        ? defaults.githubAdapter
-        : checked(() => parseGitHubAdapter(data.github_adapter), defaults.githubAdapter),
-    // A scope that lists reviewers replaces the base's list for that scope.
-    reviewAgents: [
-      ...defaults.reviewAgents.filter(({ repo }) => !reviewers.some((reviewer) => reviewer.repo === repo)),
-      ...reviewers,
-    ],
-    autoApprove: bool(agent.auto_approve, defaults.autoApprove),
+      data.github_adapter === undefined ? undefined : checked(() => parseGitHubAdapter(data.github_adapter)),
+    reviewAgents: reviewers?.length ? reviewers : undefined,
+    autoApprove: flag(agent.auto_approve),
     permissionPanelTimeout:
       typeof timeout === "number" && Number.isInteger(timeout) && timeout >= 0 && timeout <= 2_147_483
         ? timeout
-        : defaults.permissionPanelTimeout,
-    ...checked(
-      () =>
-        reviewerLimits(
-          agent.reviewer_soft_limit ??
-            Math.min(
-              defaults.reviewerSoftLimit,
-              typeof agent.reviewer_hard_limit === "number"
-                ? agent.reviewer_hard_limit
-                : defaults.reviewerHardLimit,
-            ),
-          agent.reviewer_hard_limit ?? defaults.reviewerHardLimit,
-        ),
-      { reviewerSoftLimit: defaults.reviewerSoftLimit, reviewerHardLimit: defaults.reviewerHardLimit },
-    ),
-    defaultRepo,
-    theme: data.theme === toThemePreference(data.theme) ? toThemePreference(data.theme) : defaults.theme,
-    cursor: isCursorPreference(data.cursor) ? data.cursor : defaults.cursor,
-    showDone: bool(data.show_done, defaults.showDone),
+        : undefined,
+    reviewerSoftLimit: limits?.reviewerSoftLimit,
+    reviewerHardLimit: limits?.reviewerHardLimit,
+    defaultRepo: text(data.default_repo),
+    theme: data.theme === toThemePreference(data.theme) ? toThemePreference(data.theme) : undefined,
+    cursor: isCursorPreference(data.cursor) ? data.cursor : undefined,
+    showDone: flag(data.show_done),
     pollIntervalSeconds:
       typeof poll === "number" && Number.isFinite(poll)
         ? Math.min(MAX_POLL_SECONDS, Math.max(MIN_POLL_SECONDS, Math.round(poll)))
-        : defaults.pollIntervalSeconds,
-    // An empty or, with no base, unrecognized value never deletes anything.
+        : undefined,
+    // An empty or, in the config file itself, unrecognized value never deletes anything.
     deleteAfterDays: isDeleteAfterDays(days)
       ? days
-      : days === undefined || (base && days !== "")
-        ? defaults.deleteAfterDays
-        : 0,
+      : days === "" || (days !== undefined && !base)
+        ? 0
+        : undefined,
     repositories,
     patchPreviewBytes: isPatchLimit(agent.max_patch_preview_bytes)
       ? agent.max_patch_preview_bytes
-      : defaults.patchPreviewBytes,
+      : undefined,
     patchPreviewLines: isPatchLimit(agent.max_patch_preview_lines)
       ? agent.max_patch_preview_lines
-      : defaults.patchPreviewLines,
-    maxPatchApiCalls: isPatchLimit(agent.max_patch_api_calls)
-      ? agent.max_patch_api_calls
-      : defaults.maxPatchApiCalls,
-    patchTempDirectory: str(agent.patch_temp_directory, defaults.patchTempDirectory).trim(),
-    unassignedPersonalCodePaths: hasDefaultScope ? [] : legacyPaths,
-    reviewerLogin: str(data.reviewer_login, defaults.reviewerLogin),
+      : undefined,
+    maxPatchApiCalls: isPatchLimit(agent.max_patch_api_calls) ? agent.max_patch_api_calls : undefined,
+    patchTempDirectory: text(agent.patch_temp_directory)?.trim(),
+    unassignedPersonalCodePaths: legacyPaths.length ? (hasDefaultScope ? [] : legacyPaths) : undefined,
+    reviewerLogin: text(data.reviewer_login),
     // Anything but a boolean (absent, or an empty string) follows the OS.
-    prefersReducedMotion: typeof motion === "boolean" ? motion : defaults.prefersReducedMotion,
+    prefersReducedMotion: flag(motion),
     window: {
-      listWidth: listWidth === undefined ? defaults.window.listWidth : Math.max(MIN_LIST_WIDTH, listWidth),
-      width: wholeNumber(window.width) ?? defaults.window.width,
-      height: wholeNumber(window.height) ?? defaults.window.height,
-      x: wholeNumber(window.x) ?? defaults.window.x,
-      y: wholeNumber(window.y) ?? defaults.window.y,
-      maximized: bool(window.maximized, defaults.window.maximized),
+      listWidth: listWidth === undefined ? undefined : Math.max(MIN_LIST_WIDTH, listWidth),
+      width: wholeNumber(window.width),
+      height: wholeNumber(window.height),
+      x: wholeNumber(window.x),
+      y: wholeNumber(window.y),
+      maximized: flag(window.maximized),
     },
     agent: {
       sandboxMode:
         sandbox === "read-only" || sandbox === "workspace-write" || sandbox === "danger-full-access"
           ? sandbox
-          : defaults.agent.sandboxMode,
-      networkAccess: bool(agent.network_access, defaults.agent.networkAccess),
-      maxToolCalls:
-        agent.max_tool_calls === undefined
-          ? defaults.agent.maxToolCalls
-          : checked(() => toolCallLimit(agent.max_tool_calls), defaults.agent.maxToolCalls),
-      githubToken: str(agent.github_token, defaults.agent.githubToken),
+          : undefined,
+      networkAccess: flag(agent.network_access),
+      maxToolCalls: toolCalls === undefined ? undefined : checked(() => toolCallLimit(toolCalls)),
+      githubToken: text(agent.github_token),
     },
-    tools: { ghPath: str(tools.gh_path, defaults.tools.ghPath) },
+    tools: { ghPath: text(tools.gh_path) },
   };
+  return layer(below, found);
 }
 
 function tomlValue(value: string | number | string[]): string {
