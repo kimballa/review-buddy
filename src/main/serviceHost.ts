@@ -35,7 +35,7 @@ export interface Installation {
 
 /** Files and directories a service needs, prepared for this run. */
 export type ServiceFiles = Pick<ReviewServiceDeps, "skillRoots" | "promptsDir" | "mainDir" | "packaged"> & {
-  /** The agent's working directory. */
+  /** Holds the bundled skills. Codex also works in it. */
   runtime: string;
   /** Runtime in the data directory, which identifies ReviewBuddy's project in Codex. */
   packagedRuntime: string;
@@ -46,7 +46,7 @@ export type ServiceFiles = Pick<ReviewServiceDeps, "skillRoots" | "promptsDir" |
  *
  * @param paths Config and data locations.
  * @param installation Where to copy the runtime from.
- * @param platform Agent platform that will run.
+ * @param platform Agent platform that will run, which decides where personal skills are.
  * @returns The prepared locations.
  */
 export function prepareServiceFiles(
@@ -55,12 +55,10 @@ export function prepareServiceFiles(
   platform: AppConfig["agentPlatform"],
 ): ServiceFiles {
   const packagedRuntime = join(paths.dataDir, "runtime");
-  // Inside a source checkout, Claude would also load that checkout's CLAUDE.md and skills.
-  const copied = packaged || platform === "claude";
-  const runtime = copied ? packagedRuntime : join(root, "runtime");
-  if (copied) {
+  const runtime = packaged ? packagedRuntime : join(root, "runtime");
+  if (packaged) {
     rmSync(runtime, { recursive: true, force: true });
-    cpSync(join(packaged ? dirname(root) : root, "runtime"), runtime, { recursive: true });
+    cpSync(join(dirname(root), "runtime"), runtime, { recursive: true });
   }
   process.chdir(runtime);
   const promptsDir = join(paths.dataDir, "prompts");
@@ -101,8 +99,7 @@ export function createAgent(
       "Agent turns are off because ReviewBuddy could not load its config file. Fix the file and restart.",
     );
   }
-  if (platform === "claude")
-    return new ClaudeAgent({ ...config.agent, ...claude }, packagedRuntime, claude.path);
+  if (platform === "claude") return new ClaudeAgent({ ...config.agent, ...claude }, runtime, claude.path);
   return new CodexAgent({ ...config.agent, ...codex }, runtime, codex.path, packagedRuntime);
 }
 

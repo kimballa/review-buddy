@@ -1187,9 +1187,16 @@ export class ReviewService {
     return findSkills((this.deps.skillRoots ?? []).slice(0, 1));
   }
 
-  /** ReviewBuddy's own skills that a prompt template uses, named by path so no other can replace them. */
-  private templateSkills(template: string): AgentConversation["skills"] {
-    return resolveChatSkills([template], this.builtInSkills()).skills;
+  /** Names ReviewBuddy's own skills in a template so that no personal or checkout skill can replace them. */
+  private withSkills(template: string): { text: string; skills: { name: string; path: string }[] } {
+    const { messages, skills } = resolveChatSkills([template], this.builtInSkills(), undefined, (skill) =>
+      this.mentionSkill(skill),
+    );
+    return { text: messages[0], skills };
+  }
+
+  private mentionSkill(skill: string): string {
+    return this.deps.agent.mentionSkill?.(skill) ?? "/" + skill;
   }
 
   private async summarizeChat(key: string, body: string): Promise<void> {
@@ -2261,7 +2268,7 @@ export class ReviewService {
                 job.messages,
                 await this.skills(key, true),
                 this.deps.agent.listSkills ? this.knownSkills : undefined,
-                (skill) => this.deps.agent.mentionSkill?.(skill) ?? "/" + skill,
+                (skill) => this.mentionSkill(skill),
               )
             : { messages: job.messages, skills: [] };
       wave.parent.signal.throwIfAborted();
@@ -2396,6 +2403,7 @@ export class ReviewService {
         job.kind === "firstLook" ? "on-first-look" : job.kind === "followUp" ? "on-new-patch" : "on-message",
         this.deps.promptsDir,
       );
+      const sent = this.withSkills(template);
       let firstLook: ReviewSnapshot | undefined;
       let reviewedSha: string | undefined;
       let reviewIncomplete: boolean | undefined;
@@ -2409,7 +2417,7 @@ export class ReviewService {
           (previewContext.toolsDisabled === true && previewContext.patchPreview?.text !== patch);
         wave.head = details.headSha;
         firstLook = { details, patch };
-        prompt = firstLookPrompt(previewContext, patch, details, template);
+        prompt = firstLookPrompt(previewContext, patch, details, sent.text);
         reviewedSha = details.headSha;
         this.handOff(key, "first look", template);
       } else if (job.kind === "followUp") {
@@ -2466,8 +2474,8 @@ export class ReviewService {
             details,
           },
           (!threadId || lostPatch || previousIncomplete) && !template.includes("[PATCH]")
-            ? template + "\n\n[PATCH]"
-            : template,
+            ? sent.text + "\n\n[PATCH]"
+            : sent.text,
         );
         if (deferredFollowUp?.issueBaselines) {
           prompt +=
@@ -2480,7 +2488,7 @@ export class ReviewService {
       } else {
         prompt =
           job.kind === "chat"
-            ? chatPrompt(chat?.messages ?? job.messages, context, template)
+            ? chatPrompt(chat?.messages ?? job.messages, context, sent.text)
             : issueResponsePrompt(context, disputed!, response!.message, pr.lastReviewedSha);
         if (!threadId || lostPatch) {
           const details = await this.prDetails(pr);
@@ -2518,10 +2526,9 @@ export class ReviewService {
             }
           : undefined;
       wave.readOnlyTools = !!response;
-      const skills = [
-        ...(response ? [] : (this.templateSkills(template) ?? [])),
-        ...(chat?.skills ?? []),
-      ].filter(({ name }, index, all) => all.findIndex((skill) => skill.name === name) === index);
+      const skills = [...(response ? [] : sent.skills), ...(chat?.skills ?? [])].filter(
+        ({ name }, index, all) => all.findIndex((skill) => skill.name === name) === index,
+      );
       const reply = await this.runAgent(
         { prKey: key, threadId, history, onChatDelivery, skills },
         prompt,
@@ -2749,7 +2756,7 @@ export class ReviewService {
     const interrupted = related.flatMap((m) => (m.launch && !finished.has(m.launch) ? [m.launch] : []));
     let reply: AgentReply | undefined;
     if (feedback.length) {
-      const template = templateFor("combine-reviews", this.deps.promptsDir);
+      const { text, skills } = this.withSkills(templateFor("combine-reviews", this.deps.promptsDir));
       const patchContext = plan
         ? wholePrContext(
             this.withPatchPreview(plan.context, plan.snapshot.patch),
@@ -2762,7 +2769,7 @@ export class ReviewService {
           prKey: key,
           threadId: this.reviewThreadId(key),
           history: this.mainHistory(key),
-          skills: this.templateSkills(template),
+          skills,
         },
         "Recover interrupted triage for revision " +
           pending.head +
@@ -2771,7 +2778,7 @@ export class ReviewService {
           "\n\n" +
           patchContext +
           "\n" +
-          expand(template, { FEEDBACK: JSON.stringify(feedback) }),
+          expand(text, { FEEDBACK: JSON.stringify(feedback) }),
         undefined,
         false,
         pending.head,
@@ -3162,6 +3169,8 @@ export class ReviewService {
               true,
               { reviewer, nativeThreadId, readPaths: paths },
             ),
+          onToolApproval: (requestSignal, tool, detail) =>
+            this.authorize(AbortSignal.any([signal, requestSignal]), key, tool, detail, true, { reviewer }),
           onTool: (description, call) => {
             if (
               trackingSignal.aborted ||
@@ -3357,7 +3366,8 @@ export class ReviewService {
       const table = reviewers.map(({ name, trigger }) => ({ name, trigger }));
       this.handOff(key, "choosing reviewers", choose);
       const threadId = this.reviewThreadId(key);
-      const instructions = expand(choose, { REVIEWERS: JSON.stringify(table, null, 2) });
+      const { text, skills } = this.withSkills(choose);
+      const instructions = expand(text, { REVIEWERS: JSON.stringify(table, null, 2) });
       const select = (threadId: string): Promise<AgentReply> =>
         this.runAgent(
           {
@@ -3365,7 +3375,7 @@ export class ReviewService {
             threadId,
             history: this.mainHistory(key),
             reviewerNames: table.map((row) => row.name),
-            skills: this.templateSkills(choose),
+            skills,
           },
           threadId && !this.patchFiles.lostFiles(key)
             ? instructions
@@ -3466,6 +3476,7 @@ export class ReviewService {
       reviewerDiff: request?.diff,
       reviewHead: details.headSha,
     };
+    const { text, skills } = this.withSkills(template);
     const outcomes = new Map(request?.outcomes.map((message) => [message.reviewer, message]));
     const previewContext = this.withPatchPreview(context, patch);
     const results = await Promise.all(
@@ -3506,9 +3517,9 @@ export class ReviewService {
               model,
               reasoning,
               signal: turnSignal,
-              skills: this.templateSkills(template),
+              skills,
             },
-            firstLookPrompt(previewContext, patch, details, template, instruction),
+            firstLookPrompt(previewContext, patch, details, text, instruction),
             name,
             false,
             details.headSha,
@@ -3565,7 +3576,8 @@ export class ReviewService {
       const combine = templateFor("combine-reviews", promptsDir);
       this.handOff(key, "combining specialist feedback", combine);
       const threadId = this.reviewThreadId(key);
-      const instructions = expand(combine, { FEEDBACK: JSON.stringify(feedback, null, 2) });
+      const { text, skills } = this.withSkills(combine);
+      const instructions = expand(text, { FEEDBACK: JSON.stringify(feedback, null, 2) });
       const patchContext =
         !threadId || request.mode === "approval"
           ? "\n\n" +
@@ -3574,7 +3586,7 @@ export class ReviewService {
             wholePrContext(this.withPatchPreview(context, patch), details, patch)
           : "";
       reply = await this.runAgent(
-        { prKey: key, threadId, history: this.mainHistory(key), skills: this.templateSkills(combine) },
+        { prKey: key, threadId, history: this.mainHistory(key), skills },
         instructions + patchContext,
         undefined,
         false,

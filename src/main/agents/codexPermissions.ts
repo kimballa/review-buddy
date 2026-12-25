@@ -2,11 +2,11 @@
 import { realpathSync, statSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { AgentTurnSettings } from "../config";
 import { codexHome, personalSkillRoots } from "../skillFiles";
 import { findOnPath } from "../toolPaths";
-import { containsPath, resolveCheckout } from "./checkout";
+import { resolveCheckout } from "./checkout";
 
 const READ_PROFILE = "reviewbuddy";
 const WRITE_PROFILE = "reviewbuddy-write";
@@ -74,6 +74,11 @@ export async function reviewPermissions(
       approvalPolicy: profile === FULL_PROFILE ? "never" : READ_APPROVAL_POLICY,
     },
   };
+}
+
+function containsPath(directory: string, path: string): boolean {
+  const suffix = relative(directory, path);
+  return suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix);
 }
 
 function installedSkillRoots(): string[] {

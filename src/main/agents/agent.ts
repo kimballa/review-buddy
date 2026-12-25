@@ -58,6 +58,8 @@ export interface AgentConversation {
     reason: string,
     nativeThreadId?: string,
   ) => Promise<void>;
+  /** Asks the user about a tool call that the platform's own rules leave undecided. */
+  onToolApproval?: (signal: AbortSignal, tool: string, detail: string) => Promise<void>;
   reviewerNames?: string[];
   tools?: { specs: ToolSpec[]; call: (name: string, args: unknown) => Promise<unknown> };
   onReasoning?: (summary: string) => void;

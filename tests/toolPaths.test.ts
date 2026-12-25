@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { resolveCodexPath } from "../src/main/toolPaths";
+import { resolveClaudePath, resolveCodexPath } from "../src/main/toolPaths";
 
 let dir: string;
 
@@ -55,5 +55,20 @@ describe("resolveCodexPath", () => {
       path: expect.stringContaining("/@openai/codex/bin/codex.js"),
       source: "bundled",
     });
+  });
+});
+
+describe("resolveClaudePath", () => {
+  it("uses the configured path, then PATH, and has no bundled copy to fall back on", () => {
+    const configured = executable(join(dir, "my-claude"));
+    const onPath = executable(join(dir, "bin", "claude"));
+    expect(resolveClaudePath(configured, join(dir, "bin"), dir)).toMatchObject({
+      ok: true,
+      path: configured,
+    });
+    expect(resolveClaudePath("", join(dir, "bin"), dir)).toMatchObject({ ok: true, path: onPath });
+    const unusable = resolveClaudePath("~/missing/claude", join(dir, "bin"), dir);
+    expect(!unusable.ok && unusable.error).toContain("[claude] path");
+    expect(resolveClaudePath("", "/nonexistent", dir).ok).toBe(false);
   });
 });
