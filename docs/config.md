@@ -22,10 +22,10 @@ restart ReviewBuddy. The app saves each field as you leave it, and saving regene
 | `[window] x`, `y` | unset | Normal window screen position in pixels, saved when you move the window |
 | `[window] maximized` | `false` | Whether the window was last left maximized |
 | `[codex] path` | `""` | Full path to `codex`; empty finds it on your login shell's `PATH` |
-| `[codex] model` | `""` | Main model (blank uses your Codex default) |
+| `[codex] model` | `""` | Main model: a full ID, or `astra`, `sol`, `terra`, or `luna` for the newest one Codex lists (blank uses your Codex default) |
 | `[codex] reasoning` | `""` | Main reasoning effort (blank uses your Codex default) |
 | `[claude] path` | `""` | Full path to `claude`; empty finds it on your login shell's `PATH` |
-| `[claude] model` | `""` | Main model, such as `opus` (blank uses your Claude default) |
+| `[claude] model` | `""` | Main model: a full ID, or `fable`, `opus`, `sonnet`, or `haiku` for the newest one your Claude Code knows (blank uses your Claude default) |
 | `[claude] reasoning` | `""` | Main reasoning effort: `low`, `medium`, `high`, `xhigh`, or `max` (blank uses your Claude default) |
 | `[agent] permission_panel_timeout` | `120` | Seconds before an unanswered permission panel expires and the request is denied. Set to `0` to wait indefinitely. |
 | `[agent] max_patch_preview_bytes` | `120000` | Maximum UTF-8 bytes of patch text in a prompt |

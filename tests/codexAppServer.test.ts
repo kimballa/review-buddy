@@ -1524,6 +1524,9 @@ it.each(["isolated", "unsupported", "late"])(
     createInterface({input: process.stdin}).on("line", (line) => {
       const {id, method, params} = JSON.parse(line);
       if (method === "initialize") send({id, result: {}});
+      else if (method === "model/list") send({id, result: {data: [
+        {model: "gpt-6-luna"}, {model: "gpt-5.6-luna"}, {model: "gpt-9-luna", hidden: true},
+      ]}});
       else if (method === "thread/start") {
         assert.equal(params.model, "gpt-6-luna");
         assert.equal(params.ephemeral, true);
@@ -1548,6 +1551,7 @@ it.each(["isolated", "unsupported", "late"])(
         assert.equal(${scenario === "isolated"}, true);
         assert.equal(++turns, 1);
         assert.equal(params.threadId, threadId);
+        assert.equal(params.model, "gpt-6-luna");
         assert.equal(params.effort, "low");
         assert.deepEqual(params.input, [{ type: "text", text: "Assess the migration.", text_elements: [] }]);
         const turn = {id: "title", status: "completed"};

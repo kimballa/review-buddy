@@ -83,7 +83,7 @@ bin/review-buddy-prod start -X:agent_platform=claude -X:claude.model=sonnet \
   -X:github_adapter=claude-cloud "$checkout"
 
 # OpenAI Codex cloud
-bin/review-buddy-prod start -X:agent_platform=codex -X:codex.model=gpt-6.2-sol "$checkout"
+bin/review-buddy-prod start -X:agent_platform=codex -X:codex.model=sol "$checkout"
 ```
 
 Then, naming the PR as `owner/repo#123`:
