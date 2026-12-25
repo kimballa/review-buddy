@@ -55,7 +55,6 @@ reasoning = ""               # was the top-level reasoning
 path = ""
 model = ""
 reasoning = ""               # low, medium, high, xhigh or max
-use_api_key = false          # see "Authentication"
 
 [tools]
 gh_path = ""
@@ -75,7 +74,7 @@ gh_path = ""
 
 In Settings, a **Platform** dropdown heads the Agent section, followed by separate **Codex** and
 **Claude** sections. Both can be edited at any time. A note says which platform is running when it
-differs from the saved one. `executionSettings` gains the platform, both paths and `use_api_key`, so
+differs from the saved one. `executionSettings` gains the platform and both paths, so
 changing them goes through the existing approval dialog.
 
 **Trap:** saving settings updates `ReviewService.config` at once, but the agent changes only on
@@ -126,7 +125,7 @@ ReviewService ── ReviewAgent ─┬─ CodexAgent ── Codex SDK / App Ser
 
 - Add `platform: "codex" | "claude" | "fake"`. Messages use `name`, never a literal "Codex".
 - Add `platforms.ts`, a small table giving each platform's label, path
-  lookup, install and sign-in help, skill folders and agent factory. `serviceHost.ts`, `mcpSetup.ts`
+  lookup, install help, skill folders and agent factory. `serviceHost.ts`, `mcpSetup.ts`
   and the settings dialog read it.
 - Give errors neutral text, and let the adapter supply its own recovery hint, such as the
   `codex unarchive` command.
@@ -146,7 +145,6 @@ One migration, following `.claude/skills/database-rules/SKILL.md`:
 - Rename `codex_threads`, `codex_archive_pending` and `codex_delete_pending` to `agent_*`, along with
   `agent_codex_thread_id`, `reviewers.codex_thread_id` and `in_codex`.
 - Add `platform` to the thread and pending-delete tables. Existing rows are `codex`.
-
 - Add `superseded_at` to the thread table, and `history_after_message_id` (a reference to `messages`)
   to `conversations`. The next section explains both.
 
@@ -198,7 +196,7 @@ with the conversation.** This is what Done PRs get today, applied sooner.
 | `delete_after_days` passes | Deleted, whichever platform they are on |
 | Switched, but the PR has had no turn since | Kept, since switching back would resume them |
 
-Archiving waits for the first *successful* turn, so a new platform that is not signed in cannot retire
+Archiving waits for the first *successful* turn, so a new platform that does not work yet cannot retire
 working threads. Superseded threads stay archived when a PR comes back from Done. Deletion is not
 immediate because `-X:agent_platform=claude` may be a one-day trial.
 
@@ -206,6 +204,24 @@ immediate because `-X:agent_platform=claude` may be a one-day trial.
 requests go to whichever platform owns the thread. ReviewBuddy opens that adapter only when it has
 such work and closes it afterwards. It never sends a prompt through it. For Claude this only touches
 local files. For Codex it briefly starts App Server.
+
+### Specialist reviewers
+
+Specialists follow the same rules as the main conversation, with less to move. Each run already starts
+a new thread with the whole PR and its own instruction, and never resumes an earlier one.
+
+- **Switching:** the next specialist run simply uses the new platform and that platform's `model` and
+  `reasoning` for the reviewer. Reports already written are given to the new main agent.
+- **Interrupted by the restart:** finished reports are kept. Specialists that had not started run on the
+  new platform. One stopped partway is marked interrupted and can be requested again, as today.
+- **Reset:** specialist threads are superseded with the main one. Pending reviewer requests, saved triage
+  and selection retries are cleared. Old reports stay visible but are not sent to any agent. The new
+  first look selects specialists again. Reset is unavailable while a specialist is running.
+- **Cleanup:** every specialist thread is recorded against its PR, so the table above covers it, as well
+  as any native Codex subagent threads from older versions. With no switch or reset, specialist threads
+  are archived when the PR is Done, as today.
+
+### When the old CLI is gone
 
 If the old CLI has been uninstalled, the work stays queued and is retried at each start. "Delete old
 conversations" reports how many threads are waiting and for which platform. With
@@ -289,27 +305,21 @@ same hook.
 - Load the user's MCP servers, as Codex reviews do, but not ReviewBuddy's own external one. Name the
   in-process server `reviewbuddy_internal` and put `reviewbuddy` in `deniedMcpServers`. In testing, two
   servers named `reviewbuddy` had their tools merged, while this setup kept only the internal one.
-- Claude does not read `.agents/skills`. `prepareServiceFiles` links `.claude/skills` to it in the
-  runtime directory. This worked in testing. Personal skills come from `~/.claude/skills`, so the
-  skill list changes with the platform.
+- Load ReviewBuddy's own skills as a local plugin named `reviewbuddy`. A `.claude-plugin/plugin.json` in
+  the runtime directory points at the existing `.agents/skills`, so nothing is copied or linked.
+- **ReviewBuddy's skills take priority over personal and checkout skills of the same name.** As a plugin
+  they are called `reviewbuddy:first-look` and so on, so they cannot be shadowed. In testing, plain
+  `/first-look` ran the user's personal skill instead, while `/reviewbuddy:first-look` always ran ours,
+  including in the middle of a prompt.
+- Prompt files keep saying `/first-look`. The Claude adapter supplies the full name when a template or
+  chat message names a built-in skill, before PR text is filled in. The Codex adapter gets the same
+  priority by passing the built-in skill's path explicitly.
+- Personal skills come from `~/.claude/skills`, so that part of the skill list changes with the platform.
 - Checkout skills make the skill list depend on the PR's repository. `ReviewService.skills()`, the
   `listSkills` and `openSkill` IPC calls and the composer's skill picker need the PR key. Today they use
   one list for the whole app.
 - In a source checkout, run Claude from the copied runtime in the data directory. From
   `<repo>/runtime` it would also pick up this repo's own `CLAUDE.md` and skills.
-
-### Authentication
-
-ReviewBuddy never handles Claude credentials. The CLI uses the login the user already has.
-
-`ANTHROPIC_API_KEY` outranks that login, so a key left in the shell would quietly bill per token.
-Unless `use_api_key` is on, the adapter removes `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from
-the CLI's environment. It also logs the `apiKeySource` each session reports.
-
-**Check before advertising this to others.** Anthropic's terms do not let third-party products offer
-Claude.ai login without approval, though they allow a user to sign in to the unmodified CLI. Running
-your own copy on your own plan looks fine. For distribution, ask Anthropic or document API keys as the
-supported route.
 
 ### Versions and packaging
 
@@ -341,6 +351,8 @@ Each step is one PR that leaves the app working.
 - **Switching:** the migration; moving, moving back with and without turns in between; a failed first
   turn that must not archive anything; cleanup with the old CLI missing.
 - **Reset:** no earlier message or report reaches a prompt, and issues survive.
+- **Specialists:** all of a PR's specialist threads are archived and deleted with the main one, after a
+  switch and after a reset; a pending specialist runs on the new platform with that platform's model.
 - **Shared contract:** one suite run against both adapters with scripted CLIs, covering resume,
   missing threads, cancellation, tool limits, approval timeouts and structured output.
 - **Claude hook:** symlink escapes, `..` paths, permissive user settings, and a hook that throws.
@@ -349,7 +361,7 @@ Each step is one PR that leaves the app working.
 
 Checked on Linux with SDK 0.3.358 and CLI 2.1.358: running an external CLI without the bundled one,
 resuming, the missing-session message, archiving and deleting, JSON Schema tools, structured output
-with tools off, the skills link, MCP server filtering, and the permission behavior described above.
+with tools off, the skills plugin and its priority, MCP server filtering, and the permission behavior described above.
 
 The shell sandbox was not tested, because the test machine does not support it. That does not hold up
 shipping.
@@ -360,10 +372,6 @@ Check while building step 5:
    run, because the hook is the read boundary.
 2. Does an unanswered approval survive with `permission_panel_timeout = 0`?
 3. Can a tool call run for minutes? `StartReviewer` waits for the whole specialist review.
-4. When a checkout skill has the same name as a ReviewBuddy one, such as `first-look`, which one runs?
-   ReviewBuddy's must.
-5. Do skill mentions in the middle of a prompt work? ReviewBuddy's templates put them after the
-   system prompt.
 
 ## Decisions
 
@@ -373,4 +381,5 @@ Settled with the maintainer:
 2. The user's MCP servers load in Claude reviews, as they do in Codex reviews.
 3. `-X` works only with `review-buddy start`, and `review-buddy` alone still prints help.
 4. Resetting a PR runs a new first look right away.
-5. Skills in the configured checkout load, and the user accepts the risk.
+5. Skills in the configured checkout load, and the user accepts the risk. ReviewBuddy's own skills win any
+   name clash.
