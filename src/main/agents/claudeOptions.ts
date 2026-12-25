@@ -18,12 +18,12 @@ const REVIEW_TOOLS = ["Read", "Grep", "Glob", "Bash", "Skill", "ToolSearch", "We
  * Claude's options for a turn that can use tools.
  *
  * @param settings The turn's sandbox settings.
- * @param workspace Claude's working directory.
+ * @param runtime ReviewBuddy's runtime, where Claude works.
  * @param directories The checkout and patch folders to review.
  */
 export function claudeOptions(
   { sandboxMode, networkAccess }: AgentTurnSettings,
-  workspace: string,
+  runtime: string,
   directories: string[],
 ): Partial<Options> {
   const settings = {
@@ -32,7 +32,7 @@ export function claudeOptions(
     deniedMcpServers: [{ serverName: "reviewbuddy" }],
   };
   const shared: Partial<Options> = {
-    cwd: workspace,
+    cwd: runtime,
     additionalDirectories: directories,
     settingSources: ["user", "project"],
     settings,
@@ -53,7 +53,7 @@ export function claudeOptions(
       ...settings,
       permissions: {
         // Paths in these rules are absolute only with a second slash.
-        allow: ["Skill", `mcp__${TOOL_SERVER}`, ...(canWrite ? [`Edit(/${workspace}/**)`] : [])],
+        allow: ["Skill", `mcp__${TOOL_SERVER}`, ...(canWrite ? [`Edit(/${runtime}/**)`] : [])],
       },
     },
     tools: canWrite ? [...REVIEW_TOOLS, "Edit", "Write"] : REVIEW_TOOLS,
@@ -66,8 +66,9 @@ export function claudeOptions(
       network: canWrite && networkAccess ? { allowedDomains: ["*"] } : { strictAllowlist: true },
       filesystem: {
         denyRead: ["~/"],
-        allowRead: [workspace, ...directories, join(home, "skills"), join(home, "plugins")],
-        denyWrite: directories,
+        allowRead: [runtime, ...directories, join(home, "skills"), join(home, "plugins")],
+        // Commands can write to the working directory unless it is listed here.
+        denyWrite: canWrite ? directories : [runtime, ...directories],
       },
     },
   };

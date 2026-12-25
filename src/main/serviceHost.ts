@@ -13,9 +13,8 @@ import { GhCliClient, ghRunner } from "./github";
 import type { GhRunner, GitHubClient } from "./github";
 import { log } from "./log";
 import type { AppPaths } from "./paths";
-import type { AgentPlatform } from "../shared/types";
 import type { ReviewServiceDeps } from "./reviewService";
-import { claudeHome, personalSkillRoots } from "./skillFiles";
+import { claudeHome, findSkills, personalSkillRoots } from "./skillFiles";
 import { seedPrompts } from "./skills";
 import {
   CODEX_MISSING_MESSAGE,
@@ -34,7 +33,9 @@ export interface Installation {
 }
 
 /** Files and directories a service needs, prepared for this run. */
-export type ServiceFiles = Pick<ReviewServiceDeps, "skillRoots" | "promptsDir" | "mainDir" | "packaged"> & {
+export type ServiceFiles = Required<
+  Pick<ReviewServiceDeps, "builtInSkills" | "personalSkillRoots" | "promptsDir" | "mainDir" | "packaged">
+> & {
   /** Holds the bundled skills. Codex also works in it. */
   runtime: string;
   /** Runtime in the data directory, which identifies ReviewBuddy's project in Codex. */
@@ -67,12 +68,11 @@ export function prepareServiceFiles(
     runtime,
     packagedRuntime,
     promptsDir,
-    skillRoots: [
-      join(runtime, ".agents", "skills"),
-      ...(platform === "claude"
+    builtInSkills: findSkills([join(runtime, ".agents", "skills")]),
+    personalSkillRoots:
+      platform === "claude"
         ? [join(claudeHome(process.env, homedir()), "skills")]
-        : personalSkillRoots(process.env, homedir())),
-    ],
+        : personalSkillRoots(process.env, homedir()),
     mainDir: join(root, "out", "main"),
     packaged,
   };
@@ -83,12 +83,12 @@ export function prepareServiceFiles(
  *
  * @param config Configuration at startup.
  * @param files Prepared locations.
- * @param platform Platform to open. The default is the configured one, which runs the reviews.
+ * @param platform Platform to use. The default is the configured one, which runs the reviews.
  * @returns The agent, or one that refuses every turn when the config names no usable platform.
  */
 export function createAgent(
   config: AppConfig,
-  { runtime, packagedRuntime }: ServiceFiles,
+  { runtime, packagedRuntime, builtInSkills }: ServiceFiles,
   platform: AppConfig["agentPlatform"] = config.agentPlatform,
 ): ReviewAgent {
   const { claude, codex } = config;
@@ -99,21 +99,22 @@ export function createAgent(
       "Agent turns are off because ReviewBuddy could not load its config file. Fix the file and restart.",
     );
   }
-  if (platform === "claude") return new ClaudeAgent({ ...config.agent, ...claude }, runtime, claude.path);
+  if (platform === "claude")
+    return new ClaudeAgent({ ...config.agent, ...claude }, runtime, claude.path, builtInSkills);
   return new CodexAgent({ ...config.agent, ...codex }, runtime, codex.path, packagedRuntime);
 }
 
-/** The agents a service needs: the one that runs reviews, and a way to reach the others for cleanup. */
+/** The agent that runs reviews, and those that only clean up threads from an earlier platform. */
 export function createAgents(
   config: AppConfig,
   files: ServiceFiles,
-): Pick<ReviewServiceDeps, "agent" | "openAgent"> {
+): Pick<ReviewServiceDeps, "agent" | "inactiveAgents"> {
+  // Without a readable config, nothing says where the other CLIs are.
+  const known = config.agentPlatform !== "unknown";
+  const others = (["codex", "claude"] as const).filter((name) => known && name !== config.agentPlatform);
   return {
     agent: createAgent(config, files),
-    // Without a readable config, nothing says where the other CLIs are.
-    ...(config.agentPlatform !== "unknown" && {
-      openAgent: (platform: AgentPlatform) => createAgent(config, files, platform),
-    }),
+    inactiveAgents: others.map((name) => createAgent(config, files, name)),
   };
 }
 
