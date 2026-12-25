@@ -7,7 +7,7 @@ restart ReviewBuddy. The app saves each field as you leave it, and saving regene
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `agent_platform` | `"codex"` | Program that reviews PRs: `codex` or `fake` (canned replies). Any other value keeps the agent off |
+| `agent_platform` | `"codex"` | Program that reviews PRs: `codex`, `claude`, or `fake` (canned replies). Any other value keeps the agent off |
 | `default_repo` | `""` | `owner/name` used for bare PR numbers |
 | `theme` | `"system"` | `system`, `light`, or `dark` (also set from the top bar) |
 | `cursor` | `"bar"` | Chat composer cursor shape (`bar`, `block`, or `underscore`) |
@@ -23,24 +23,27 @@ restart ReviewBuddy. The app saves each field as you leave it, and saving regene
 | `[codex] path` | `""` | Full path to `codex`; empty finds it on your login shell's `PATH` |
 | `[codex] model` | `""` | Main model (blank uses your Codex default) |
 | `[codex] reasoning` | `""` | Main reasoning effort (blank uses your Codex default) |
+| `[claude] path` | `""` | Full path to `claude`; empty finds it on your login shell's `PATH` |
+| `[claude] model` | `""` | Main model, such as `opus` (blank uses your Claude default) |
+| `[claude] reasoning` | `""` | Main reasoning effort: `low`, `medium`, `high`, `xhigh`, or `max` (blank uses your Claude default) |
 | `[agent] permission_panel_timeout` | `120` | Seconds before an unanswered permission panel expires and the request is denied. Set to `0` to wait indefinitely. |
 | `[agent] max_patch_preview_bytes` | `120000` | Maximum UTF-8 bytes of patch text in a prompt |
 | `[agent] max_patch_preview_lines` | `3000` | Maximum lines of patch text in a prompt |
 | `[agent] max_patch_api_calls` | `100` | Maximum GitHub requests to reconstruct an unavailable patch, including file-list pages and individual file reads |
-| `[agent] max_tool_calls` | `""` | Best-effort agent tool call limit per turn. Empty leaves the turn uncapped. Zero disables tools |
+| `[agent] max_tool_calls` | `""` | Best-effort agent tool call limit per turn. Empty leaves the turn uncapped. Zero disables tools, and puts the skills a prompt names into the prompt |
 | `[agent] patch_temp_directory` | `""` | Absolute parent directory for full patch files. Empty uses the OS temp directory |
-| `[agent] sandbox_mode` | `"read-only"` | Codex sandbox: `read-only`, `workspace-write`, or `danger-full-access` |
+| `[agent] sandbox_mode` | `"read-only"` | `read-only`, `workspace-write`, or `danger-full-access`. See [Sandbox modes](#sandbox-modes) |
 | `[agent] network_access` | `false` | Enables shell networking in `workspace-write` mode. The `read-only` sandbox restricts networking and `danger-full-access` leaves it unrestricted |
-| `[agent] github_token` | `""` | If set, passed to Codex as `GH_TOKEN`; use a read-only fine-grained token |
+| `[agent] github_token` | `""` | If set, passed to the agent as `GH_TOKEN`; use a read-only fine-grained token |
 | `[tools] gh_path` | `""` | Full path to `gh`, e.g. `/opt/homebrew/bin/gh`; empty finds it on your login shell's `PATH` |
 
 Patch files stay in a private per-PR directory so a resumed agent can read them. ReviewBuddy removes
 that directory when you stop tracking the PR.
 
-Set `gh_path` or `[codex] path` only if ReviewBuddy cannot find `gh` or `codex`, or you want a specific one.
-Use an absolute path or a path starting with `~/`. Run `which gh` or `which codex` in a terminal to
+Set `gh_path`, `[codex] path`, or `[claude] path` only if ReviewBuddy cannot find that program, or you want a specific one.
+Use an absolute path or a path starting with `~/`. Run `which gh` (or `which codex`, `which claude`) in a terminal to
 find the path. An invalid path shows up in the GitHub banner (for `gh_path`) or as a failed agent
-turn (for `[codex] path`). Restart ReviewBuddy after changing tool paths, the agent platform, or the GitHub
+turn (for an agent's path). Restart ReviewBuddy after changing tool paths, the agent platform, or the GitHub
 token. Model, reasoning, sandbox, and network changes made in **Edit config** apply on the next
 agent turn.
 
@@ -53,13 +56,30 @@ saving it. Name keys as in the table above, such as `-X:codex.model=...` or
 
 Review agents, `github_token` and `auto_approve` cannot be set this way.
 
+## Sandbox modes
+
+Codex and Claude each apply `sandbox_mode` with their own security controls, so it does not mean exactly
+the same on both.
+
+| Mode | Codex | Claude |
+| --- | --- | --- |
+| `read-only` | Files and commands are read-only, with no network | No file editing tools. Commands run in Claude's sandbox with no network, and can write only temporary files |
+| `workspace-write` | Can write in ReviewBuddy's runtime directory | Can write in ReviewBuddy's runtime directory, and can ask you to approve other edits |
+| `danger-full-access` | No sandbox | No sandbox and no permission prompts |
+
+On Claude, your own Claude Code settings also apply. Anything they allow, such as `Read(//**)`, is allowed
+in reviews without asking. Approving a request covers that one call. Claude's sandbox covers only shell commands. Those cannot write to the
+checkout, or read your home folder apart from the folders a review needs. On Linux it requires
+`bubblewrap` and `socat`.
+
 ## Repository settings
 
 Set paths you own or care about under the corresponding repository. ReviewBuddy uses them in that
 repository's triage prompts. Approved path proposals update the repository that originated the
 proposal. Set `working_directory` to a local checkout the agent can inspect when it checks for
-existing implementations. Codex starts in ReviewBuddy's runtime directory and uses this path to
-find the checkout.
+existing implementations. The agent starts in ReviewBuddy's runtime directory and uses this path to
+find the checkout. Claude also loads skills from the checkout's `.claude/skills`, so they come from whatever
+branch is checked out there.
 
 ```toml
 [repos."owner/repo"]
@@ -104,16 +124,16 @@ codex.reasoning = "high"
 ```
 
 Set `codex.model` and `codex.reasoning` to override the main agent's `[codex]` settings for one
-reviewer. Each is inherited independently when omitted. Older top-level and `[agent]` model settings,
+reviewer, or `claude.model` and `claude.reasoning` for `[claude]`. Each is inherited independently when omitted. Older top-level and `[agent]` model settings,
 `[tools] codex_path`, and a reviewer's plain `model` and `reasoning` are still read, and move to the
 new keys on save.
 
 Set `reviewer_soft_limit` and `reviewer_hard_limit` under `[agent]`. The soft limit (default 3)
 controls automatic first-look launches and how many chat launches Auto permits before asking.
 The hard limit (default 8) caps ReviewBuddy-managed launches per turn. ReviewBuddy disables
-Codex's native child tools. Use nonnegative whole numbers with the soft
+the agent's own subagent tools. Use nonnegative whole numbers with the soft
 limit at or below the hard limit. A hard limit of `0` disables specialist launches. Click
 **Start reviewers** on the card or reply **Start reviewers** to approve additional reviewers.
 
 The main agent sees names and triggers. Selected specialists receive their own instruction
-and PR context in separate Codex threads. Only the main conversation accepts your messages.
+and PR context in separate agent threads. Only the main conversation accepts your messages.
