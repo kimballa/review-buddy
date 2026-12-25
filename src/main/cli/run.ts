@@ -126,7 +126,7 @@ async function fullKey(input: string, env: CliEnvironment): Promise<string> {
 /** Has the running service make a change, and returns the outcome to print. */
 async function change(call: Invocation, command: ServiceCommand): Promise<string> {
   const result = await commandThroughApp(call.env.paths.databaseFile, command);
-  if (!result.ok) throw new Error(result.error);
+  if (!result.ok) throw new PartialError(result.error, result.prs);
   return show(call, result.data, () => result.message);
 }
 
@@ -234,6 +234,16 @@ const COMMANDS: Record<string, Command> = {
   },
 };
 
+/** A command that failed, perhaps after adding some PRs. */
+class PartialError extends Error {
+  constructor(
+    message: string,
+    readonly prs?: string[],
+  ) {
+    super(message);
+  }
+}
+
 /** The command was typed wrong; its message is shown with the usage. */
 class UsageError extends Error {}
 
@@ -296,7 +306,12 @@ export async function runCli(argv: string[], env: CliEnvironment): Promise<CliRe
     if (argv.slice(0, end < 0 ? undefined : end).includes("--json"))
       return {
         code,
-        stdout: JSON.stringify({ error: (error as Error).message }, null, 2) + "\n",
+        stdout:
+          JSON.stringify(
+            { error: (error as Error).message, prs: error instanceof PartialError ? error.prs : undefined },
+            null,
+            2,
+          ) + "\n",
         stderr: "",
       };
     const message = `review-buddy: ${(error as Error).message}\n`;

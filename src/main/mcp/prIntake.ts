@@ -8,7 +8,7 @@ import { parsePrInput, prKey } from "../../shared/prInput";
 import { log } from "../log";
 import type { IssueResponseResult, PrRef } from "../../shared/types";
 import type { ReviewService } from "../reviewService";
-import { isServiceRunning } from "../reviewServiceLock";
+import { isServiceRunning, serviceReady } from "../reviewServiceLock";
 import { commandResultSchema, commandSchema, runServiceCommand } from "./serviceCommands";
 import type { CommandResult, ServiceCommand } from "./serviceCommands";
 
@@ -134,12 +134,13 @@ export async function addPrThroughApp(databaseFile: string, input: string): Prom
 }
 
 /**
- * Whether a turn on a PR is running or queued; false when no service runs.
+ * Whether a turn on a PR is running or queued; undefined when no service is there to ask.
  *
  * Ask before reading the database, so a turn that ends in between is not reported as an older reply.
  */
-export async function isTurnUnderWay(databaseFile: string, pr: string): Promise<boolean> {
-  if (!isServiceRunning(databaseFile)) return false;
+export async function isTurnUnderWay(databaseFile: string, pr: string): Promise<boolean | undefined> {
+  // Undefined also covers a service too old to answer.
+  if (!(await serviceReady(databaseFile, 3_000))) return undefined;
   const result = await commandThroughApp(databaseFile, { type: "pr-activity", pr }, 10_000);
   if (!result.ok) throw new Error(result.error);
   return !!result.data.working;
@@ -169,6 +170,9 @@ export async function commandThroughApp(
   });
 }
 
+/** The running service does not know this request. */
+class OtherVersionError extends Error {}
+
 async function callApp<T>(
   databaseFile: string,
   path: string,
@@ -176,15 +180,19 @@ async function callApp<T>(
   schema: z.ZodType<T>,
   { action, retry, timeoutMs }: { action: string; retry: string; timeoutMs: number },
 ): Promise<T> {
+  await serviceReady(databaseFile, 10_000);
   const signal = AbortSignal.timeout(timeoutMs);
   try {
     const endpoint = endpointSchema.parse(JSON.parse(readFileSync(databaseFile + ".mcp", "utf8")));
     return schema.parse(JSON.parse(await post(endpoint, path, body, signal)));
   } catch (error) {
+    if (error instanceof OtherVersionError) throw error;
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ECONNREFUSED")
       throw new Error(
-        `ReviewBuddy is not running. Open ReviewBuddy, or run \`review-buddy start\`, to ${action}.`,
+        isServiceRunning(databaseFile)
+          ? "ReviewBuddy is running but not accepting requests yet. Try again in a moment."
+          : `ReviewBuddy is not running. Open ReviewBuddy, or run \`review-buddy start\`, to ${action}.`,
         { cause: error },
       );
     throw new Error(
@@ -212,7 +220,9 @@ function post(
         signal,
       },
       (res) => {
-        if (res.statusCode !== 200) reject(new Error("ReviewBuddy rejected the request."));
+        if (res.statusCode === 404)
+          reject(new OtherVersionError("A different version of ReviewBuddy is running. Restart it."));
+        else if (res.statusCode !== 200) reject(new Error("ReviewBuddy rejected the request."));
         else readBody(res).then(resolve, reject);
       },
     );

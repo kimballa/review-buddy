@@ -114,8 +114,8 @@ rsvg-convert -w 1024 -h 1024 assets/icon.svg -o assets/icon.png   # brew install
 
 - TypeScript throughout; fully type function signatures. `lowerCamelCase.ts` files, `UpperCamelCase.tsx` for components.
 - One process per database runs the service, held by `reviewServiceLock.ts`. Everything else reads the
-  database read-only and sends changes to that process (`mcp/prIntake.ts`). Keep a reference to the
-  lock: a garbage-collected SQLite handle releases it.
+  database read-only and sends changes to that process (`mcp/prIntake.ts`). The lock file
+  also holds the process id, which counts only while the lock is held.
 - The agent never posts to GitHub; it defaults to a read-only sandbox with no network.
 - Call `gh` only through `execFile` with an argument array, never a shell string.
 - The renderer is sandboxed with context isolation; validate every IPC argument in the main process.

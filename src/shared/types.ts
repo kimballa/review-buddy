@@ -303,8 +303,9 @@ export type DeleteOldResult =
 
 /** Result of an add-PR request. */
 export type AddPrResult =
-  /** `added` has the keys of the PRs a stack added; it is absent for a single PR. */
-  { ok: true; key: string; alreadyTracked?: true; added?: string[] } | { ok: false; error: string };
+  /** `added` has the keys of the PRs a stack added, even when others failed; it is absent for a single PR. */
+  | { ok: true; key: string; alreadyTracked?: true; added?: string[] }
+  | { ok: false; error: string; added?: string[] };
 
 export interface Reviewer {
   repo: string;

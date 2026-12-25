@@ -33,7 +33,12 @@ const commandDataSchema = z.object({
 
 export const commandResultSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), message: z.string(), data: commandDataSchema }),
-  z.object({ ok: z.literal(false), error: z.string() }),
+  z.object({
+    ok: z.literal(false),
+    error: z.string(),
+    /** Keys of the PRs a stack added before others failed. */
+    prs: z.array(z.string()).optional(),
+  }),
 ]);
 /** What to tell the user, and the same as data for scripts. */
 export type CommandResult = z.infer<typeof commandResultSchema>;
@@ -42,7 +47,7 @@ async function addPr(service: ReviewService, input: string): Promise<CommandResu
   const parsed = parsePrInput(input, "");
   if (!parsed.ok) return parsed;
   const result = parsed.stack ? await service.addPr(input) : await service.trackPr(parsed.ref);
-  if (!result.ok) return result;
+  if (!result.ok) return { ok: false, error: result.error, prs: result.added };
   if (parsed.stack) {
     const prs = result.added ?? [];
     return {

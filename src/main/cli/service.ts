@@ -5,7 +5,7 @@ import { closeSync, mkdirSync, openSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AppPaths } from "../paths";
-import { isServiceRunning, serviceOwner } from "../reviewServiceLock";
+import { isServiceRunning, serviceOwner, serviceReady } from "../reviewServiceLock";
 import { protectPrivateDirectory } from "../statePermissions";
 
 /** Covers a slow login shell and database migrations. */
@@ -34,6 +34,8 @@ function openLog(file: string): number {
  * @throws Error when the daemon exits or does not become ready.
  */
 export async function startDaemon(paths: AppPaths, [program, ...args]: string[]): Promise<boolean> {
+  // One that is still starting may yet fail, in which case this starts another.
+  await serviceReady(paths.databaseFile, START_TIMEOUT_MS);
   if (isServiceRunning(paths.databaseFile)) return false;
   const logFile = daemonLogFile(paths);
   const output = openLog(logFile);
@@ -54,10 +56,15 @@ export async function startDaemon(paths: AppPaths, [program, ...args]: string[])
     const owner = serviceOwner(paths.databaseFile);
     if (owner?.ready) {
       child.unref();
-      // Someone else's service may have won a simultaneous start; ours then exits by itself.
       return owner.pid === child.pid;
     }
-    if (failure || exited) break;
+    if (failure) break;
+    if (exited) {
+      // Another start won the lock, so ours had nothing to do. Wait for that one instead.
+      await serviceReady(paths.databaseFile, deadline - Date.now());
+      if (isServiceRunning(paths.databaseFile)) return false;
+      break;
+    }
   }
   child.unref();
   throw new Error(

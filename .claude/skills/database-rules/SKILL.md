@@ -111,4 +111,5 @@ In `tests/store.test.ts`:
 - The database uses WAL mode. To copy it, quit the app, or use `sqlite3 state.sqlite ".backup copy"`.
 - `statePermissions.ts` keeps the files private. Don't open extra descriptors on them; closing one can
   drop SQLite's locks.
-- The review-service and Codex project lock databases hold no data.
+- The review-service and Codex project lock databases hold no tables. The first keeps its owner's
+  process id in the header (`reviewServiceLock.ts`).

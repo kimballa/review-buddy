@@ -9,7 +9,7 @@ import { addLogSecret, log } from "../log";
 import { intakeHandlers, startPrIntake } from "../mcp/prIntake";
 import { resolveAppPaths } from "../paths";
 import { ReviewService } from "../reviewService";
-import { clearServiceOwner, lockReviewService, writeServiceOwner } from "../reviewServiceLock";
+import { lockReviewService } from "../reviewServiceLock";
 import { createAgent, createGitHub, logToolPaths, prepareServiceFiles } from "../serviceHost";
 import type { Installation } from "../serviceHost";
 import { applyLoginShellPath } from "../shellPath";
@@ -24,12 +24,11 @@ async function main(): Promise<void> {
   const paths = resolveAppPaths(process.env, homedir());
   const { databaseFile } = paths;
 
-  const lock = lockReviewService(databaseFile);
+  const lock = lockReviewService(databaseFile, true);
   if (!lock) {
     log.info("app", "ReviewBuddy is already running with this database");
     return;
   }
-  writeServiceOwner(databaseFile, { headless: true, ready: false });
 
   let service: ReviewService | undefined;
   let stopIntake: (() => void) | undefined;
@@ -41,8 +40,6 @@ async function main(): Promise<void> {
     try {
       stopIntake?.();
       service?.close();
-      clearServiceOwner(databaseFile);
-      // This reference also keeps the handle from being garbage collected, which would drop the lock.
       lock.close();
     } catch (error) {
       log.error("app", "could not shut down cleanly", error);
@@ -84,7 +81,7 @@ async function main(): Promise<void> {
     void service.checkGhAuth();
     service.startPolling();
     stopIntake = await startPrIntake(databaseFile, intakeHandlers(service));
-    writeServiceOwner(databaseFile, { headless: true, ready: true });
+    lock.setReady();
     log.info("app", "ReviewBuddy daemon ready");
   } catch (error) {
     log.error("app", "ReviewBuddy daemon could not start", error);

@@ -87,6 +87,32 @@ it("formats issues for reading and strips terminal control characters", async ()
   expect(lines).toContain("      " + "x ".repeat(60).trimEnd());
 });
 
+it("wraps text whose indent is wider than the terminal", async () => {
+  const key = addPr("o/r", 1);
+  const body = [
+    "head",
+    " ".repeat(150) + "deep code here",
+    " ".repeat(150) + ".",
+    "\t".repeat(90) + "- item",
+  ];
+  store.createIssue(key, "User", { body: body.join("\n"), status: "open" });
+  const { stdout } = await run("issue", "list");
+  expect(stdout).toMatch(/head\n +deep code here\n +\.\n +- item\n/);
+  expect(stdout.split("\n").every((line) => line.length <= 100)).toBe(true);
+});
+
+it("reads the saved turn while the service is still starting", async () => {
+  const key = addPr("o/r", 1);
+  store.addMessage(key, "agent", "Done");
+  const lock = lockReviewService(paths.databaseFile)!;
+  try {
+    const { stdout } = await run("pr", "latest", "o/r#1", "--json");
+    expect(JSON.parse(stdout)).toMatchObject({ status: "finished", result: { body: "Done" } });
+  } finally {
+    lock.close();
+  }
+});
+
 it("shows a PR's recommendation, issue counts, and latest reply", async () => {
   const key = addPr("o/r", 1);
   const classification = (recommendation: string, reason: string) =>
@@ -97,6 +123,9 @@ it("shows a PR's recommendation, issue counts, and latest reply", async () => {
   expect(await latest()).toEqual({ status: "error" });
   store.setFirstLookPending(key, true);
   expect(await latest()).toEqual({ status: "in progress" });
+  store.setTurnsPaused(key, true);
+  expect(await latest()).toEqual({ status: "error", error: "Stopped by you." });
+  store.setTurnsPaused(key, false);
   store.addMessage(key, "system", "Codex could not run: no credits");
   expect(await latest()).toEqual({ status: "error", error: "Codex could not run: no credits" });
   store.setFirstLookPending(key, false);
@@ -119,6 +148,8 @@ it("shows a PR's recommendation, issue counts, and latest reply", async () => {
   // A specialist's failure is not the turn's.
   store.addMessage(key, "system", "DB could not run.");
   expect(await latest()).toEqual({ status: "finished", result });
+  store.addMessage(key, "system", "No such skill. This batch was not sent. Edit and resend your request.");
+  expect(await latest()).toMatchObject({ status: "error", error: expect.stringMatching(/^No such skill/) });
   store.addMessage(key, "system", "Codex could not run: no credits");
   expect(await latest()).toMatchObject({ status: "error" });
 
@@ -139,6 +170,7 @@ it("reports service state and errors as JSON", async () => {
   expect(await json("status")).toEqual({ code: 0, output: { status: "stopped" } });
   expect(await json("stop")).toEqual({ code: 0, output: { status: "stopped", changed: false } });
   const lock = lockReviewService(paths.databaseFile)!;
+  lock.setReady();
   expect(await json("status")).toEqual({ code: 0, output: { status: "running" } });
   expect(await json("start")).toEqual({ code: 0, output: { status: "running", changed: false } });
   lock.close();

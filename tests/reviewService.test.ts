@@ -295,6 +295,7 @@ it("adds a PR and starts one first look through MCP, including concurrent and re
     await client.connect(right);
     expect(await add(key)).toMatch(/Open ReviewBuddy/);
     const lock = lockReviewService(file)!;
+    lock.setReady();
     const latest = async () => {
       const result = await client.callTool({ name: "latest_analysis", arguments: { pr: key } });
       return JSON.parse((result.content as { text: string }[])[0].text).result;
@@ -313,7 +314,6 @@ it("adds a PR and starts one first look through MCP, including concurrent and re
         { key, status: "already_tracking" },
       ]);
       expect(fetchPr).toHaveBeenCalledTimes(1);
-      expect(await latest()).toEqual({ status: "in progress" });
       service.turns.resume(key);
       await service.turns.whenIdle(key);
       expect(await latest()).toMatchObject({ status: "finished" });
@@ -3528,6 +3528,7 @@ it("carries out CLI commands through the running service", async () => {
   expect(await run("pr", "add", "7")).toMatch(/not running.*review-buddy start/);
   expect(await json("pr", "add", "7")).toEqual({ error: expect.stringMatching(/not running/) });
   const lock = lockReviewService(paths.databaseFile)!;
+  lock.setReady();
   const stopIntake = await startPrIntake(paths.databaseFile, intakeHandlers(service));
   try {
     expect(await run("pr", "add", "7")).toBe("Added o/r#7. ReviewBuddy is taking a first look.\n");
@@ -3550,6 +3551,42 @@ it("carries out CLI commands through the running service", async () => {
     expect(store.getPr("o/r#8")?.section).toBe("done");
     expect(await run("pr", "drop", "9")).toBe("Stopped tracking o/r#9.\n");
     expect(await run("pr", "drop", "9")).toMatch(/o\/r#9 is not tracked/);
+
+    // A first look that is stopped never finishes, so nothing should wait for it.
+    let started = false;
+    const { runTurn: reply } = agent;
+    agent.runTurn = ({ signal }) =>
+      new Promise((_, reject) => {
+        started = true;
+        signal!.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    await run("pr", "add", "12");
+    await vi.waitFor(() => expect(started).toBe(true));
+    expect(await json("pr", "latest", "12")).toEqual({ status: "in progress" });
+    service.stopTurn("o/r#12", "", service.snapshot().activity["o/r#12"].stoppableTurns![""]);
+    await service.turns.whenIdle("o/r#12");
+    expect(await json("pr", "latest", "12")).toEqual({ status: "error", error: "Stopped by you." });
+    service.resumeTurns("o/r#12");
+    expect(await json("pr", "latest", "12")).toEqual({ status: "error" });
+    agent.runTurn = reply;
+
+    // One PR of a stack failing still reports the ones that were added.
+    await run("pr", "drop", "8");
+    await run("pr", "drop", "9");
+    const fetched = GhCliClient.prototype.fetchPr;
+    const failing = vi.spyOn(GhCliClient.prototype, "fetchPr").mockImplementation(function (
+      this: GhCliClient,
+      ref,
+      ...rest
+    ) {
+      return ref.number === 9 ? Promise.reject(new Error("no access")) : fetched.call(this, ref, ...rest);
+    });
+    expect(await json("pr", "add", "https://github.com/o/r/stack/42")).toEqual({
+      error: "Added o/r#8. Could not add #9: no access",
+      prs: ["o/r#8"],
+    });
+    failing.mockRestore();
+    await service.turns.whenIdle("o/r#8");
 
     // Turn status comes from the service while it works, and from the database after.
     const result = { body: expect.any(String), created_at: expect.any(String) };

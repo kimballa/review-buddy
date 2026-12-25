@@ -1,6 +1,6 @@
 // Core application service: queue operations, GitHub polling, agent turns, and config proposals.
 
-import { COULD_NOT_RUN, RECOVERY_FAILED } from "./readPrs";
+import { COULD_NOT_RUN, NOT_SENT, RECOVERY_FAILED } from "./readPrs";
 import { createHash, randomUUID } from "node:crypto";
 import { nextLastCiResult } from "../shared/ciStatus";
 import { findFile, hunkRanges } from "../shared/codeRefs";
@@ -798,7 +798,8 @@ export class ReviewService {
       }
     }
     if (failures.length) {
-      return { ok: false, error: `Added ${added.length} PR(s). Could not add ${failures.join("; ")}` };
+      const done = added.length ? `Added ${added.join(", ")}. ` : "";
+      return { ok: false, error: `${done}Could not add ${failures.join("; ")}`, added };
     }
     const key: string | undefined = added[0] ?? trackedKey;
     return key ? { ok: true, key, added } : { ok: false, error: "This stack has no pull requests." };
@@ -2437,11 +2438,7 @@ export class ReviewService {
       if (job.kind === "reviewerSelection" && wave.parent.signal.aborted) return;
       if (error instanceof UnavailableSkillError && chatIds) {
         store.setChatDelivery(key, chatIds, "unsent");
-        store.addMessage(
-          key,
-          "system",
-          error.message + " This batch was not sent. Edit and resend your request.",
-        );
+        store.addMessage(key, "system", error.message + NOT_SENT + " Edit and resend your request.");
         this.deps.onChange(key);
         return;
       }

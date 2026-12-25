@@ -84,6 +84,8 @@ export function readAgentReplies(db: DatabaseSync, key: string, limit: number = 
 export const COULD_NOT_RUN = " could not run: ";
 /** Starts the message saved when a turn fails while recovering an earlier review. */
 export const RECOVERY_FAILED = "Specialist triage recovery failed.";
+/** In the message saved when chat is refused before a turn starts. */
+export const NOT_SENT = " This batch was not sent.";
 
 /** The main conversation's latest turn. Replies are rows as stored. */
 export type LatestTurn =
@@ -96,9 +98,10 @@ export type LatestTurn =
  *
  * @param db Open state database.
  * @param key Stored PR key.
- * @param working Whether a turn is running or queued, which only the running service knows.
+ * @param working Whether a turn is running or queued, which only the running service knows; undefined
+ *   when none runs.
  */
-export function readLatestTurn(db: DatabaseSync, key: string, working: boolean): LatestTurn {
+export function readLatestTurn(db: DatabaseSync, key: string, working: boolean | undefined): LatestTurn {
   const [reply] = readAgentReplies(db, key, 1);
   if (working) return { status: "in progress", ...(reply && { previous: reply }) };
   // A failure counts until a later turn replies.
@@ -107,16 +110,17 @@ export function readLatestTurn(db: DatabaseSync, key: string, working: boolean):
       `SELECT body FROM message_entries
        WHERE conversation_id=(SELECT conversation_id FROM conversation_keys WHERE key=?1)
          AND role='system' AND reviewer_id IS NULL
-         AND (instr(body, ?2) > 0 OR instr(body, ?3) = 1)
+         AND (instr(body, ?2) > 0 OR instr(body, ?3) = 1 OR instr(body, ?4) > 0)
          AND id > COALESCE((SELECT MAX(id) FROM message_entries
            WHERE conversation_id=(SELECT conversation_id FROM conversation_keys WHERE key=?1)
              AND role='agent' AND reviewer_id IS NULL AND reviewer_request IS NULL), 0)
        ORDER BY id DESC LIMIT 1`,
     )
-    .get(key, COULD_NOT_RUN, RECOVERY_FAILED);
+    .get(key, COULD_NOT_RUN, RECOVERY_FAILED, NOT_SENT);
   if (failure) return { status: "error", error: String(failure.body) };
   if (reply) return { status: "finished", result: reply };
-  // Saved when the PR is added and cleared by its first reply, so an unfinished one resumes at the next start.
-  const pending = db.prepare("SELECT first_look_pending FROM prs WHERE key=?").get(key)?.first_look_pending;
-  return { status: pending ? "in progress" : "error" };
+  const pr = db.prepare("SELECT first_look_pending,turns_paused FROM prs WHERE key=?").get(key);
+  if (pr?.turns_paused) return { status: "error", error: "Stopped by you." };
+  // Without a service, an unfinished first look waits for the next start, which resumes it.
+  return { status: working === undefined && pr?.first_look_pending ? "in progress" : "error" };
 }

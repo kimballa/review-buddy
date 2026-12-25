@@ -1,67 +1,83 @@
 import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  clearServiceOwner,
   isServiceRunning,
   lockReviewService,
   serviceOwner,
+  serviceReady,
   stopRunningService,
-  writeServiceOwner,
 } from "../src/main/reviewServiceLock";
-
-/** Holds the lock as the service does, and exits on SIGTERM. */
-const HOLDER = `
-  const { DatabaseSync } = require("node:sqlite");
-  const { writeFileSync } = require("node:fs");
-  const file = process.argv[1];
-  const lock = new DatabaseSync(file + ".service-lock");
-  lock.exec("BEGIN EXCLUSIVE");
-  writeFileSync(file + ".service.json", JSON.stringify({ pid: process.pid, headless: true, ready: true }));
-  process.on("SIGTERM", () => { lock.close(); process.exit(0); });
-  setInterval(() => {}, 1000);
-  console.log("ready");
-`;
 
 let dir: string;
 let file: string;
+let child: ChildProcess | undefined;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "rb-lock-"));
   file = join(dir, "state.sqlite");
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  child?.kill("SIGKILL");
+  child = undefined;
+  rmSync(dir, { recursive: true, force: true });
+});
 
-describe.skipIf(process.platform === "win32")("review service ownership", () => {
-  it("reports the owner only while the lock is held", () => {
+/** Takes the lock in another process, drops every reference to it, and becomes ready after a while. */
+async function holdElsewhere(readyAfterMs = 0): Promise<number> {
+  const script = join(dir, "hold.ts");
+  writeFileSync(
+    script,
+    `import { lockReviewService } from ${JSON.stringify(resolve("src/main/reviewServiceLock.ts"))};
+     setTimeout(lockReviewService(${JSON.stringify(file)}, true)!.setReady, ${readyAfterMs});
+     setInterval(() => (globalThis as any).gc(), 50);
+     console.log("held");`,
+  );
+  child = spawn(process.execPath, ["--expose-gc", "--no-warnings", "scripts/runSource.mjs", script], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  await once(child.stdout!, "data");
+  return child.pid!;
+}
+
+describe.skipIf(process.platform === "win32")("review service lock", () => {
+  it("names the process that holds it, and nobody once it is closed", () => {
     expect(isServiceRunning(file)).toBe(false);
     const lock = lockReviewService(file)!;
-    writeServiceOwner(file, { headless: true, ready: true });
-    expect(isServiceRunning(file)).toBe(true);
-    expect(serviceOwner(file)).toEqual({ pid: process.pid, headless: true, ready: true });
-    // As after a crash: the record stays, but its pid must not be trusted.
+    expect(serviceOwner(file)).toEqual({ pid: process.pid, headless: false, ready: false });
+    lock.setReady();
+    expect(serviceOwner(file)).toMatchObject({ ready: true });
     lock.close();
     expect(isServiceRunning(file)).toBe(false);
     expect(serviceOwner(file)).toBeUndefined();
-    clearServiceOwner(file);
   });
 
-  it("stops the process that holds the lock", async () => {
-    const child = spawn(process.execPath, ["-e", HOLDER, file], { stdio: ["ignore", "pipe", "ignore"] });
-    try {
-      await once(child.stdout, "data");
-      expect(isServiceRunning(file)).toBe(true);
-      expect(await stopRunningService(file)).toBe(true);
-      expect(isServiceRunning(file)).toBe(false);
-    } finally {
-      child.kill("SIGKILL");
-    }
+  it("names another process, across garbage collection", async () => {
+    const pid = await holdElsewhere(300);
+    expect(serviceOwner(file)).toEqual({ pid, headless: true, ready: false });
+    expect(await serviceReady(file, 5_000)).toBe(true);
+    expect(serviceOwner(file)).toEqual({ pid, headless: true, ready: true });
+    expect(lockReviewService(file)).toBeUndefined();
   });
 
-  it("does nothing when no service runs, even with a stale record", async () => {
-    writeFileSync(file + ".service.json", JSON.stringify({ pid: process.pid, headless: true, ready: true }));
+  it("is released by a killed process, whose id no longer counts", async () => {
+    await holdElsewhere();
+    const exited = once(child!, "exit");
+    child!.kill("SIGKILL");
+    await exited;
+    expect(serviceOwner(file)).toBeUndefined();
     expect(await stopRunningService(file)).toBe(false);
+    lockReviewService(file)!.close();
+  });
+
+  it("leads stop to the process that holds it", async () => {
+    await holdElsewhere();
+    const exited = once(child!, "exit");
+    expect(await stopRunningService(file)).toBe(true);
+    expect(isServiceRunning(file)).toBe(false);
+    expect((await exited)[1]).toBe("SIGTERM");
   });
 });

@@ -15,9 +15,13 @@ export function oneLine(text: string): string {
 
 /** Wraps one line at spaces, indenting continuations like the line itself (or its list marker). */
 function wrap(line: string, width: number): string[] {
-  const hang = " ".repeat(line.match(/^\s*(?:[-*+] |\d+[.)] )?/)![0].length);
+  if (!line.trim()) return [""];
+  // Past half the width, an indent would leave no room for text.
+  const limit = Math.floor(width / 2);
+  const indent = line.length - line.trimStart().length;
+  let rest = " ".repeat(Math.min(indent, limit)) + line.trim();
+  const hang = " ".repeat(Math.min(rest.match(/^\s*(?:[-*+] |\d+[.)] )?/)![0].length, limit));
   const lines: string[] = [];
-  let rest = line;
   while (rest.length > width) {
     const space = rest.lastIndexOf(" ", width);
     // A word longer than the line, such as a URL, stays whole.

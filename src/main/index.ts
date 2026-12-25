@@ -2,7 +2,6 @@
 
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import type { DatabaseSync } from "node:sqlite";
 import { delimiter, dirname, join } from "node:path";
 import { BrowserWindow, Menu, app, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
@@ -32,13 +31,8 @@ import { intakeHandlers, startPrIntake } from "./mcp/prIntake";
 import type { AppPaths } from "./paths";
 import { addLogSecret, log } from "./log";
 import { ReviewService } from "./reviewService";
-import {
-  clearServiceOwner,
-  lockReviewService,
-  serviceOwner,
-  stopRunningService,
-  writeServiceOwner,
-} from "./reviewServiceLock";
+import { lockReviewService, serviceOwner, stopRunningService } from "./reviewServiceLock";
+import type { ServiceLock } from "./reviewServiceLock";
 import { createAgent, createGitHub, logToolPaths, prepareServiceFiles } from "./serviceHost";
 import { applyLoginShellPath } from "./shellPath";
 import { Store } from "./store";
@@ -506,7 +500,7 @@ function createWindow(service: ReviewService): BrowserWindow {
 }
 
 /** Offers to stop a daemon that holds the database, so the app can run the service itself. */
-async function takeOverFromDaemon(databaseFile: string): Promise<DatabaseSync | undefined> {
+async function takeOverFromDaemon(databaseFile: string): Promise<ServiceLock | undefined> {
   if (!serviceOwner(databaseFile)?.headless) return undefined;
   const { response } = await dialog.showMessageBox({
     type: "question",
@@ -525,17 +519,14 @@ async function takeOverFromDaemon(databaseFile: string): Promise<DatabaseSync | 
 void app.whenReady().then(async () => {
   if (process.platform === "darwin" && !app.isPackaged && existsSync(DEV_ICON)) app.dock?.setIcon(DEV_ICON);
   const paths = DEMO ? demoPaths() : resolveAppPaths(process.env, homedir());
+  let lock: ServiceLock | undefined;
   try {
-    const lock = lockReviewService(paths.databaseFile) ?? (await takeOverFromDaemon(paths.databaseFile));
+    lock = lockReviewService(paths.databaseFile) ?? (await takeOverFromDaemon(paths.databaseFile));
     if (!lock) {
       log.info("app", "ReviewBuddy is already running with this database");
       return app.quit();
     }
-    writeServiceOwner(paths.databaseFile, { headless: false, ready: true });
-    app.on("quit", () => {
-      clearServiceOwner(paths.databaseFile);
-      lock.close();
-    });
+    app.on("quit", lock.close);
   } catch (error) {
     log.error("app", "could not lock the state database for ReviewBuddy", error);
     dialog.showErrorBox("ReviewBuddy could not start", paths.databaseFile + "\n" + String(error));
@@ -572,6 +563,7 @@ void app.whenReady().then(async () => {
   try {
     const stopIntake = await startPrIntake(paths.databaseFile, intakeHandlers(service));
     app.on("before-quit", stopIntake);
+    lock.setReady();
   } catch (error) {
     log.error("app", "could not start MCP PR intake", error);
   }

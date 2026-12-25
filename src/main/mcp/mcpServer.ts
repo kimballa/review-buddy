@@ -160,7 +160,7 @@ export function createMcpServer(databaseFile: string): McpServer {
     },
     async ({ pr }) => {
       const parsed = parsePrInput(pr, "");
-      const working = parsed.ok && (await isTurnUnderWay(databaseFile, prKey(parsed.ref)));
+      const working = parsed.ok ? await isTurnUnderWay(databaseFile, prKey(parsed.ref)) : undefined;
       return read(pr, (db, key) => readLatestTurn(db, key, working));
     },
   );

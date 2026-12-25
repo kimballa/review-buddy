@@ -84,7 +84,7 @@ export function prStatus(databaseFile: string, key: string): PrOverview {
 }
 
 /** Reads how the latest turn on a PR went; throws when the PR is not tracked. */
-export function latestTurn(databaseFile: string, key: string, working: boolean): LatestTurn {
+export function latestTurn(databaseFile: string, key: string, working: boolean | undefined): LatestTurn {
   return readDatabase(databaseFile, (db) => readLatestTurn(db, trackedPr(db, key).key, working));
 }
 
