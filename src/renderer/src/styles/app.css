@@ -626,6 +626,9 @@ body.resizing {
 
 .row-comets {
   --comet-spacing: 500;
+  --comet-trail: #79fff3;
+  --comet-head: #edfffd;
+  --comet-glow: #74fff3;
   position: absolute;
   inset: -8px;
   width: calc(100% + 16px);
@@ -633,6 +636,12 @@ body.resizing {
   display: none;
   pointer-events: none;
   z-index: 1;
+}
+
+:root[data-theme="light"] .row-comets {
+  --comet-trail: #008493;
+  --comet-head: #00677d;
+  --comet-glow: #29b6c6;
 }
 
 /* Every dash ends at the same point on the 1000-unit border. Shorter and brighter
@@ -644,7 +653,7 @@ body.resizing {
   height: calc(100% - 15px);
   rx: calc(var(--radius) - 0.5px);
   fill: none;
-  stroke: #79fff3;
+  stroke: var(--comet-trail);
   stroke-width: 2px;
   stroke-linecap: round;
   stroke-dasharray: var(--comet-length) calc(var(--comet-spacing) - var(--comet-length));
@@ -671,9 +680,9 @@ body.resizing {
 }
 
 .row-comets rect:last-child {
-  stroke: #edfffd;
+  stroke: var(--comet-head);
   stroke-width: 3.8px;
-  filter: drop-shadow(0 0 2px #74fff3) drop-shadow(0 0 3px var(--accent));
+  filter: drop-shadow(0 0 2px var(--comet-glow)) drop-shadow(0 0 3px var(--accent));
   opacity: 1;
 }
 
