@@ -16,34 +16,79 @@ import { formatIssues, listIssues } from "./issueList";
 import { formatLatest, formatPrList, formatPrStatus, latestTurn, listPrs, prStatus } from "./prs";
 import { daemonLogFile, startDaemon } from "./service";
 
-const USAGE = `Usage: review-buddy <command> [options]
-
-Service:
+const DAEMON_COMMANDS = `Service:
   start [--config <file>] [-X:key=value ...]
                               Run ReviewBuddy in the background, without a window; each -X
                               overrides a config.toml setting for this run
   stop                        Stop ReviewBuddy, whether in the background or the app
-  status                      Print Running or Stopped
+  status                      Print Running or Stopped`;
 
-Pull requests:
+const PR_COMMANDS = `Pull requests:
   pr list [--all]             List tracked pull requests; --all includes Done
   pr add <pr or URL>          Track a pull request and start its first look; a stack
                               URL adds the whole stack and prints each new one
   pr drop <pr>                Stop tracking a pull request
   pr close <pr>               Move a pull request to Done (it stays as it is on GitHub)
   pr status <pr>              Show the recommendation, issue counts, CI, and summary
-  pr latest <pr>              Show the latest turn's status and reply
+  pr latest <pr>              Show the latest turn's status and reply`;
 
-Issues:
+const ISSUE_COMMANDS = `Issues:
   issue list [--all] [--pr <pr>]
                               List open issues on pull requests that are not Done; --all
                               includes resolved issues and Done
   issue add --pr <pr> <text>  File an issue
-  issue close <number>        Mark an issue resolved
+  issue close <number>        Mark an issue resolved`;
 
-<pr> is owner/repo#123, repo#123 (your repository), or 123 (in default_repo).
-Add --json to any command for JSON; a failure prints {"error": "..."} and still exits nonzero.
-Commands that change something need ReviewBuddy to be running.`;
+const PR_FORMAT = "<pr> is owner/repo#123, repo#123 (your repository), or 123 (in default_repo).";
+
+const USAGE = `Usage: review-buddy <command> [options]
+
+${DAEMON_COMMANDS}
+
+${PR_COMMANDS}
+
+${ISSUE_COMMANDS}
+
+${PR_FORMAT}
+Add \`--json\` to any command for JSON output.
+Use \`review-buddy help\` for more info on various topics.
+Modification commands require ReviewBuddy to be running. See \`review-buddy help daemon\`.`;
+
+const HELP_TOPICS = new Map([
+  ["pr", `${PR_COMMANDS}\n\n${PR_FORMAT}\nExample: review-buddy pr status owner/repo#123`],
+  [
+    "issue",
+    `${ISSUE_COMMANDS}\n\nExample: review-buddy issue add --pr owner/repo#123 "Check retry handling"`,
+  ],
+  [
+    "daemon",
+    `${DAEMON_COMMANDS}
+
+The app and the background service share the same config and database. Start one
+to add or change PRs and issues. Run review-buddy status to check whether either
+is running. The background service writes daemon.log beside state.sqlite.`,
+  ],
+  [
+    "mcp",
+    `MCP lets Codex and Claude Code track PRs and read ReviewBuddy's findings.
+Open ReviewBuddy, ask it to /setup-mcp for your client, then start a new session
+in that client. Try asking it to add owner/repo#123 to ReviewBuddy.
+
+Tools such as list_issues and latest_analysis can read saved results at any time.
+Tools that make changes, such as add_pr and respond_to_issue, need the app or
+background service running. See review-buddy help daemon.`,
+  ],
+  [
+    "config",
+    `ReviewBuddy reads $XDG_CONFIG_HOME/ReviewBuddy/config.toml, which defaults to
+~/.config/ReviewBuddy/config.toml. Use Settings → Edit config in the app, or edit
+the file directly and restart. Set default_repo = "owner/repo" to use bare PR numbers.
+
+For a single background run, use review-buddy start --config <file> to layer
+another TOML file over your usual settings. Repeat -X:key=value to override
+individual settings, as in review-buddy start -X:poll_interval_seconds=120.`,
+  ],
+]);
 
 /** Widest text, even on a wide terminal. */
 const MAX_WIDTH = 100;
@@ -274,7 +319,7 @@ class PartialError extends Error {
 /** The command was typed wrong; its message is shown with the usage. */
 class UsageError extends Error {}
 
-function parse(argv: string[], env: CliEnvironment): { command: Command; call: Invocation } | "help" {
+function parse(argv: string[], env: CliEnvironment): { command: Command; call: Invocation } | string {
   const { overrides, rest: args } = splitOverrideArguments(argv);
   let parsed;
   try {
@@ -287,7 +332,27 @@ function parse(argv: string[], env: CliEnvironment): { command: Command; call: I
     throw new UsageError((error as Error).message, { cause: error });
   }
   const { values, positionals } = parsed;
-  if (values.help || !argv.length || positionals[0] === "help") return "help";
+  if (positionals[0] === "help") {
+    if (
+      positionals.length > 2 ||
+      overrides.length ||
+      values.all ||
+      values.config !== undefined ||
+      values.pr !== undefined
+    )
+      throw new UsageError("help takes only an optional topic");
+    const topic = positionals[1];
+    if (topic === undefined) {
+      const topics = [...HELP_TOPICS.keys()];
+      return values.json
+        ? JSON.stringify({ topics }, null, 2)
+        : `Usage: review-buddy help <topic>\n\nTopics:\n  ${topics.join("\n  ")}`;
+    }
+    const help = HELP_TOPICS.get(topic);
+    if (help === undefined) throw new UsageError(`unknown help topic: ${topic}`);
+    return values.json ? JSON.stringify({ topic, help }, null, 2) : help;
+  }
+  if (values.help || !argv.length) return USAGE;
   const words = Object.hasOwn(COMMANDS, positionals[0] ?? "") ? 1 : 2;
   const name = positionals.slice(0, words).join(" ");
   if (!Object.hasOwn(COMMANDS, name))
@@ -328,7 +393,7 @@ function parse(argv: string[], env: CliEnvironment): { command: Command; call: I
 export async function runCli(argv: string[], env: CliEnvironment): Promise<CliResult> {
   try {
     const parsed = parse(argv, env);
-    const output = parsed === "help" ? USAGE : await parsed.command.run(parsed.call);
+    const output = typeof parsed === "string" ? parsed : await parsed.command.run(parsed.call);
     return { code: 0, stdout: output + "\n", stderr: "" };
   } catch (error) {
     const wrongUsage = error instanceof UsageError;
