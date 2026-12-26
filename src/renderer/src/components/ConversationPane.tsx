@@ -1240,7 +1240,7 @@ export function ConversationPane({
                     });
                     if (action === "none") return;
                     event.preventDefault();
-                    if (action === "submit" || (attachment && (event.metaKey || event.ctrlKey))) {
+                    if (action === "submit") {
                       send();
                       return;
                     }

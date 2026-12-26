@@ -1,8 +1,9 @@
 import { useEffect, useRef, type ReactElement } from "react";
 
-const MOD: string = navigator.userAgent.includes("Mac") ? "⌘" : "Ctrl+";
+const IS_MAC: boolean = navigator.userAgent.includes("Mac");
+const MOD: string = IS_MAC ? "⌘" : "Ctrl+";
 
-const HOTKEYS: [keys: string, action: string][] = [
+const HOTKEYS: [keys: string, action: string, alternate?: string][] = [
   [`${MOD}O`, "Track pull request"],
   [`${MOD}T`, "New conversation"],
   [`${MOD}J`, "Next PR"],
@@ -10,8 +11,7 @@ const HOTKEYS: [keys: string, action: string][] = [
   [`${MOD}N`, "New window"],
   [`${MOD}W`, "Close window"],
   ["Enter", "Send message"],
-  ["Shift+Enter", "New line in a message"],
-  [`${MOD}Enter`, "New line, or send with an issue attached"],
+  ["Shift + Enter", "Newline in a message", IS_MAC ? "⌘ Enter" : "Ctrl + Enter"],
 ];
 
 /** Lists the keyboard shortcuts. */
@@ -27,7 +27,7 @@ export function HotkeysDialog({ onClose }: { onClose: () => void }): ReactElemen
   return (
     <dialog
       ref={dialog}
-      className="dialog small"
+      className="dialog"
       aria-labelledby="hotkeys-title"
       onCancel={(event) => {
         event.preventDefault();
@@ -36,11 +36,17 @@ export function HotkeysDialog({ onClose }: { onClose: () => void }): ReactElemen
     >
       <h2 id="hotkeys-title">Hotkeys</h2>
       <dl className="hotkeys">
-        {HOTKEYS.map(([keys, action]) => (
+        {HOTKEYS.map(([keys, action, alternate]) => (
           <div key={action}>
             <dt>{action}</dt>
             <dd>
               <kbd>{keys}</kbd>
+              {alternate && (
+                <>
+                  <br />
+                  <kbd>{alternate}</kbd>
+                </>
+              )}
             </dd>
           </div>
         ))}
