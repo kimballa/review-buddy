@@ -239,8 +239,20 @@ it("does not create a database that is missing", async () => {
   expect(result.stderr).toContain("No ReviewBuddy data");
 });
 
+it("lists help topics and prints help for a topic", async () => {
+  const index = await run("help");
+  expect(index).toMatchObject({ code: 0, stderr: "" });
+  expect(index.stdout).toContain("\n  pr\n  issue\n  daemon\n  mcp\n  config\n");
+
+  const daemon = await run("help", "daemon");
+  expect(daemon).toMatchObject({ code: 0, stderr: "" });
+  expect(daemon.stdout).toContain("daemon.log");
+});
+
 it("reports wrong usage", async () => {
   expect(await run("--help")).toMatchObject({ code: 0 });
+  expect(await run("help", "unknown")).toMatchObject({ code: 2 });
+  expect(await run("help", "pr", "add")).toMatchObject({ code: 2 });
   expect(await run("issue", "drop")).toMatchObject({ code: 2 });
   expect(await run("issue", "list", "--bogus")).toMatchObject({ code: 2 });
   expect(await run("issue", "list", "--pr")).toMatchObject({ code: 2 });
