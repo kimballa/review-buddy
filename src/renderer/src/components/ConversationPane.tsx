@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TipCard } from "./TipCard";
+import { WarningIcon } from "./icons/WarningIcon";
 import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject } from "react";
 import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
@@ -353,10 +354,13 @@ function MessageView({
 /** Asks the user to list an unknown repository in the config, with a checkout for reviews to read. */
 function RepoSetupCard({ repo, onAdd }: { repo: string; onAdd: (repo: string) => void }): ReactElement {
   return (
-    <div className="msg card">
-      <div className="card-title">Repository not configured</div>
+    <div className="msg card repo-setup">
+      <div className="card-title">
+        <WarningIcon />
+        Repository not configured
+      </div>
       <div>
-        Reviews of {repo} can’t read a local checkout.{" "}
+        Agentic reviewers are more capable with full source. Reviews of {repo} can’t read a local checkout.{" "}
         <button type="button" className="link-button" onClick={() => onAdd(repo)}>
           Add {repo} to your config
         </button>
