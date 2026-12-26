@@ -55,8 +55,8 @@ const ENTER_FOLLOW_MS: number = 220;
 const VIEW_RETRY_MS = 1000;
 const MIN_VISIBLE_REPLY_HEIGHT = 16;
 
-/** Composer hint for sending and inserting a newline. */
-const COMPOSER_HINT: string = "↵ to send, Shift + ↵ for a newline";
+/** Composer hint for the platform's newline chord. */
+const NEWLINE_HINT: string = navigator.userAgent.includes("Mac") ? "⌘↵" : "Ctrl+↵";
 
 export type ApprovalChat = Pick<PermissionTimeoutNotice, "id" | "conversationId" | "requestId"> & {
   timedOut?: true;
@@ -1216,10 +1216,10 @@ export function ConversationPane({
                     reviewer
                       ? "Read-only conversation"
                       : attachment
-                        ? `Discuss this issue… (${COMPOSER_HINT})`
+                        ? `Discuss this issue… (${NEWLINE_HINT} to send)`
                         : !attached
                           ? "Message ReviewBuddy…"
-                          : `Ask ${agentName} about this PR… (${COMPOSER_HINT})`
+                          : `Ask ${agentName} about this PR… (↵ to send, ${NEWLINE_HINT} for a new line)`
                   }
                   aria-label="Message the agent"
                   aria-autocomplete="list"
