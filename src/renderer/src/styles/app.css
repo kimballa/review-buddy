@@ -2085,9 +2085,14 @@ body.resizing {
     opacity: 0;
   }
 }
-.activity-details-clip,
-.section-clip {
+.activity-details-clip {
   overflow: hidden;
+}
+.section-clip {
+  min-height: 0;
+  overflow: clip;
+  /* Keep the glow around the card border visible at the edge of the section. */
+  overflow-clip-margin: 8px;
 }
 .md a.skill-ref,
 .prompt-panel .skill-ref {
