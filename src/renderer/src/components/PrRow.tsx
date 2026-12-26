@@ -39,12 +39,18 @@ function sideOf(event: DragEvent<HTMLDivElement>): DropSide {
   return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
+const COMET_TRAIL_LENGTHS = Array.from({ length: 25 }, (_, index) => 78 - index * 3);
+
 function CardComets({ kind }: { kind: "working" | "attention" }): ReactElement {
   return (
     <svg className={`row-comets row-comets--${kind}`} aria-hidden="true">
-      {[78, 55, 34, 16, 2, 1].map((length) => (
-        <rect key={length} pathLength={1000} style={{ "--comet-length": length } as React.CSSProperties} />
-      ))}
+      <g className="comet-trail">
+        {COMET_TRAIL_LENGTHS.map((length) => (
+          <rect key={length} pathLength={1000} style={{ "--comet-length": length } as React.CSSProperties} />
+        ))}
+      </g>
+      <rect className="comet-halo" pathLength={1000} />
+      <rect className="comet-head" pathLength={1000} />
     </svg>
   );
 }

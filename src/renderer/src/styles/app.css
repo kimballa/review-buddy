@@ -639,13 +639,14 @@ body.resizing {
 }
 
 :root[data-theme="light"] .row-comets {
-  --comet-trail: #008493;
-  --comet-head: #00677d;
-  --comet-glow: #29b6c6;
+  --comet-trail: #b50083;
+  --comet-head: #94006e;
+  --comet-glow: #eb59be;
+  --comet-outer-glow: var(--accent-2);
 }
 
-/* Every dash ends at the same point on the 1000-unit border. Shorter and brighter
-   dashes build up the trail toward the head, including around the corners. */
+/* The trail dashes end at the same point on the 1000-unit border. Their overlap builds
+   brightness toward the head, and blurring them as a group smooths the falloff. */
 .row-comets rect {
   x: 7.5px;
   y: 7.5px;
@@ -654,24 +655,23 @@ body.resizing {
   rx: calc(var(--radius) - 0.5px);
   fill: none;
   stroke: var(--comet-trail);
-  stroke-width: 2px;
+  stroke-width: 3px;
   stroke-linecap: round;
   stroke-dasharray: var(--comet-length) calc(var(--comet-spacing) - var(--comet-length));
   stroke-dashoffset: calc(var(--comet-length) - var(--comet-travel));
-  opacity: 0.23;
 }
 
-.row-comets rect:first-child {
-  stroke-width: 3px;
-  filter: blur(1.2px);
+.comet-trail {
+  filter: blur(1.35px);
 }
 
-.row-comets rect:nth-last-child(3) {
-  opacity: 0.65;
+.comet-trail rect {
+  opacity: 0.085;
 }
 
 /* A short, wide dash adds a soft halo across the path at the head. */
-.row-comets rect:nth-last-child(2) {
+.row-comets .comet-halo {
+  --comet-length: 2;
   stroke-width: 6.5px;
   stroke-linecap: butt;
   stroke-dashoffset: calc(var(--comet-length) / 2 - var(--comet-travel));
@@ -679,11 +679,11 @@ body.resizing {
   opacity: 0.75;
 }
 
-.row-comets rect:last-child {
+.row-comets .comet-head {
+  --comet-length: 1;
   stroke: var(--comet-head);
   stroke-width: 3.8px;
-  filter: drop-shadow(0 0 2px var(--comet-glow)) drop-shadow(0 0 3px var(--accent));
-  opacity: 1;
+  filter: drop-shadow(0 0 2px var(--comet-glow)) drop-shadow(0 0 3px var(--comet-outer-glow, var(--accent)));
 }
 
 .row-comets--working {
