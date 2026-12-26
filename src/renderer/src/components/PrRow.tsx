@@ -39,6 +39,16 @@ function sideOf(event: DragEvent<HTMLDivElement>): DropSide {
   return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
+function CardComets({ kind }: { kind: "working" | "attention" }): ReactElement {
+  return (
+    <svg className={`row-comets row-comets--${kind}`} aria-hidden="true">
+      {[78, 55, 34, 16, 2, 1].map((length) => (
+        <rect key={length} pathLength={1000} style={{ "--comet-length": length } as React.CSSProperties} />
+      ))}
+    </svg>
+  );
+}
+
 /**
  * Renders one PR as a draggable, selectable thick row.
  *
@@ -52,11 +62,13 @@ export function PrRow(props: PrRowProps): ReactElement {
   if (props.selected) classes.push("selected");
   const needsAttention = props.needsApproval || props.unseenPermissionTimeout;
   const reviewUpdated = !needsAttention && pr.reviewUpdateMessageId !== undefined;
+  const working = !!(activity?.running || activity?.runningReviewers?.length);
   if (needsAttention) classes.push("needs-approval");
   if (reviewUpdated) classes.push("review-updated");
+  if (working) classes.push("working");
   if (props.dragging) classes.push("dragging");
-  const agentLabel: string | undefined = activity?.running
-    ? "agent…"
+  const agentLabel: string | undefined = working
+    ? "working…"
     : activity?.pendingFollowUp
       ? "pending"
       : undefined;
@@ -80,6 +92,8 @@ export function PrRow(props: PrRowProps): ReactElement {
       onDragOver={(event) => props.onDragOver(event, sideOf(event))}
       onDrop={(event) => props.onDrop(event, sideOf(event))}
     >
+      <CardComets kind="working" />
+      {needsAttention && !props.selected && <CardComets kind="attention" />}
       <span className="ci">
         <CiIndicator status={pr.ciStatus} lastResult={pr.lastCiResult} detail={pr.ciDetail} />
       </span>
