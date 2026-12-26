@@ -4428,6 +4428,8 @@ it("suggests adding an unlisted repository once per first look, in place of the 
     const key = "o/r#7";
     const suggestions = () => service.messages(key).filter(({ body }) => body === REPO_NOT_CONFIGURED);
     await service.addPr(key);
+    // The conversation is already open here, before the first look has added the card.
+    expect(service.showTip(key)).not.toBe("checkout");
     await service.turns.whenIdle(key);
     expect(suggestions()).toMatchObject([{ role: "activity" }]);
     expect(service.showTip(key)).not.toBe("checkout");

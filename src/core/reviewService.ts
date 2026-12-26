@@ -1344,7 +1344,12 @@ export class ReviewService {
     if (pr) {
       if (this.config.repositories[pr.repo.toLowerCase()]?.workingDirectory) {
         if (!reviewersFor(this.config.reviewAgents, pr.repo).length) eligible.push("reviewers");
-      } else if (!this.hasRepoSuggestion(key)) eligible.push("checkout");
+      } else if (
+        // An unlisted repository gets a card instead, which its first look may not have added yet.
+        !this.hasRepoSuggestion(key) &&
+        (this.config.repositories[pr.repo.toLowerCase()] || !store.pendingFirstLooks().includes(key))
+      )
+        eligible.push("checkout");
     }
     const { codex, claude } = this.config;
     if (!demo && isCodexInstalled(codex.path) && resolveClaudePath(claude.path).ok) eligible.push("platform");
