@@ -26,6 +26,7 @@ import { isPolledSection, sectionForState } from "../shared/sections";
 import {
   COMMENT_OUTCOME_UNKNOWN,
   CONVERSATION_RESET,
+  REPO_NOT_CONFIGURED,
   reviewerConversationId,
   SECTION_TITLES,
   ISSUE_RESOLUTION_TITLES,
@@ -1341,12 +1342,26 @@ export class ReviewService {
     const eligible: Tip[] = [];
     if (!demo && !hasMcp(this.deps.agent.platform)) eligible.push("mcp");
     if (pr) {
-      if (!this.config.repositories[pr.repo.toLowerCase()]?.workingDirectory) eligible.push("checkout");
-      else if (!reviewersFor(this.config.reviewAgents, pr.repo).length) eligible.push("reviewers");
+      if (this.config.repositories[pr.repo.toLowerCase()]?.workingDirectory) {
+        if (!reviewersFor(this.config.reviewAgents, pr.repo).length) eligible.push("reviewers");
+      } else if (!this.hasRepoSuggestion(key)) eligible.push("checkout");
     }
     const { codex, claude } = this.config;
     if (!demo && isCodexInstalled(codex.path) && resolveClaudePath(claude.path).ok) eligible.push("platform");
     return store.showTip(key, eligible, this.now().toLocaleDateString("sv-SE"));
+  }
+
+  /** Adds the card for an unlisted repository, once until the conversation is reset. */
+  private suggestAddingRepo(pr: TrackedPr): void {
+    if (this.config.repositories[pr.repo.toLowerCase()] || this.hasRepoSuggestion(pr.key)) return;
+    this.deps.store.addMessage(pr.key, "activity", REPO_NOT_CONFIGURED);
+    this.deps.onChange(pr.key);
+  }
+
+  private hasRepoSuggestion(key: string): boolean {
+    return this.deps.store
+      .listMessages(key, true)
+      .some(({ role, body }) => role === "activity" && body === REPO_NOT_CONFIGURED);
   }
 
   dismissTip(key: string, hide: boolean): void {
@@ -2416,6 +2431,7 @@ export class ReviewService {
         prompt = firstLookPrompt(previewContext, patch, details, loaded.text);
         reviewedSha = details.headSha;
         this.handOff(key, "first look", template);
+        this.suggestAddingRepo(pr);
       } else if (job.kind === "followUp") {
         // An incremental diff only makes sense when the agent has the previous patch.
         const previousIncomplete = store.lastPatchIncomplete(key);

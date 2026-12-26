@@ -8,6 +8,7 @@ import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
 import {
   CONVERSATION_RESET,
+  REPO_NOT_CONFIGURED,
   ISSUE_RESOLUTION_TITLES,
   SECTION_TITLES,
   reviewerConversationId,
@@ -81,6 +82,10 @@ export interface ConversationPaneProps {
   onViewReviewUpdate: (key: string, messageId: number) => Promise<boolean>;
   /** Agent display name. */
   agentName: string;
+  /** Lowercased repositories that have a local checkout configured. */
+  checkoutRepos: string[];
+  /** Opens the config at where the repository is added. */
+  onAddRepo: (repo: string) => void;
   /** When true, new messages appear without animating in. */
   reducedMotion: boolean;
   /** Current PR's unsent chat message. */
@@ -345,6 +350,21 @@ function MessageView({
   );
 }
 
+/** Asks the user to list an unknown repository in the config, with a checkout for reviews to read. */
+function RepoSetupCard({ repo, onAdd }: { repo: string; onAdd: (repo: string) => void }): ReactElement {
+  return (
+    <div className="msg card">
+      <div className="card-title">Repository not configured</div>
+      <div>
+        Reviews of {repo} can’t read a local checkout.{" "}
+        <button type="button" className="link-button" onClick={() => onAdd(repo)}>
+          Add {repo} to your config
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** One-line link to an issue the agent created or resolved. */
 function IssueEventCard({
   issue,
@@ -435,6 +455,8 @@ export function ConversationPane({
   onPresentReviewUpdate,
   onViewReviewUpdate,
   agentName,
+  checkoutRepos,
+  onAddRepo,
   reducedMotion,
   draft,
   setDraft,
@@ -528,8 +550,12 @@ export function ConversationPane({
   const revealTimeout = !showIssues && messages?.some(({ id }) => id === timeoutTargetId);
   const revealReviewUpdate =
     !showIssues && !reviewerId && messages?.some(({ id }) => id === requestedUpdateId);
+  const repo = attached ? pr.repo.toLowerCase() : "";
   const entries: Array<{ message: ConversationMessage; reasoning?: string[] }> = [];
   for (const message of messages ?? []) {
+    const suggestsRepo = message.role === "activity" && message.body === REPO_NOT_CONFIGURED;
+    // The suggestion goes away once the repository has a checkout.
+    if (suggestsRepo && checkoutRepos.includes(repo)) continue;
     if (message.role === "reasoning") {
       const previous = entries.at(-1)?.reasoning;
       if (previous) previous.push(message.body);
@@ -1083,6 +1109,8 @@ export function ConversationPane({
                       </details>
                     ) : timedOutIds.has(message.id) ? (
                       <PermissionTimeoutMessage message={message} />
+                    ) : message.role === "activity" && message.body === REPO_NOT_CONFIGURED ? (
+                      <RepoSetupCard repo={repo} onAdd={onAddRepo} />
                     ) : (
                       <MessageView
                         message={message}

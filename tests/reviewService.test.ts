@@ -9,7 +9,7 @@
 // per episode (background polls keep a dismissed banner hidden, a Sync shows it again), a
 // successful call clears it, and Check again clears it and polls once gh is signed in.
 
-import { CONVERSATION_RESET } from "../src/shared/types";
+import { CONVERSATION_RESET, REPO_NOT_CONFIGURED } from "../src/shared/types";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { reviewPermissions } from "../src/core/agents/codexPermissions";
@@ -4414,6 +4414,32 @@ it("chooses tips from Codex registration, checkout, applicable reviewers and ins
     expect(service.showTip(add(4))).toBeNull();
     writeFileSync(join(bin, "codex"), "", { mode: 0o755 });
     expect(service.showTip(add(5))).toBe("platform");
+  } finally {
+    vi.unstubAllEnvs();
+    store.close();
+  }
+});
+
+it("suggests adding an unlisted repository once per first look, in place of the checkout tip", async () => {
+  const store = await Store.open(":memory:");
+  vi.stubEnv("PATH", dir);
+  try {
+    const service = makeService(store);
+    const key = "o/r#7";
+    const suggestions = () => service.messages(key).filter(({ body }) => body === REPO_NOT_CONFIGURED);
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    expect(suggestions()).toMatchObject([{ role: "activity" }]);
+    expect(service.showTip(key)).not.toBe("checkout");
+
+    expect(service.resetConversation(key)).toEqual({ ok: true });
+    await service.turns.whenIdle(key);
+    expect(suggestions()).toHaveLength(2);
+
+    const listed = makeService(store, agent, false, ['-X:repos."o/r".personal_code_paths=["src"]']);
+    await listed.addPr("o/r#8");
+    await listed.turns.whenIdle("o/r#8");
+    expect(listed.messages("o/r#8").map(({ body }) => body)).not.toContain(REPO_NOT_CONFIGURED);
   } finally {
     vi.unstubAllEnvs();
     store.close();

@@ -296,6 +296,10 @@ export type PostCommentResult = SaveResult | { ok: false; error: string; uncerta
 /** Activity message that marks where a conversation was reset. */
 export const CONVERSATION_RESET = "Conversation reset. The agent no longer sees earlier messages.";
 
+/** The activity entry that the conversation shows as a card for adding the PR's repository to the config. */
+export const REPO_NOT_CONFIGURED =
+  "This repository is not in your config. Add it with a working directory so reviews can read a local checkout.";
+
 export const COMMENT_OUTCOME_UNKNOWN =
   "ReviewBuddy could not confirm whether GitHub posted the comment. Check the PR before posting again.";
 
