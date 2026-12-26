@@ -1336,6 +1336,18 @@ body.resizing {
   margin-bottom: 4px;
 }
 
+.card.warning .card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Capitals sit above the middle of their line, so centering the icon alone leaves it low. */
+.card.warning .card-title svg {
+  position: relative;
+  top: -1px;
+}
+
 :root[data-theme="light"] .card.bottom-line .card-title {
   color: var(--text);
 }

@@ -177,6 +177,7 @@ function ConfigFields({
   setChanges,
   commit,
   flush,
+  focusRepo,
 }: {
   settings: SettingsView;
   autoApprove: boolean;
@@ -185,9 +186,10 @@ function ConfigFields({
   /** Saves a field's pending edit. Pass the input so unreadable numbers are rejected. */
   commit: (field: FieldId, input?: HTMLInputElement) => void;
   flush: () => Promise<boolean>;
+  focusRepo?: string;
 }): ReactElement {
   const repoInputRef = useRef<HTMLInputElement>(null);
-  const [newRepo, setNewRepo] = useState("");
+  const [newRepo, setNewRepo] = useState(focusRepo && !settings.repositories[focusRepo] ? focusRepo : "");
   const [repoError, setRepoError] = useState("");
   const current = { ...settings, autoApprove, ...changes };
   const repositories = { ...settings.repositories, ...changes.repositories };
@@ -270,7 +272,7 @@ function ConfigFields({
           <option key={repo} value={repo} />
         ))}
       </datalist>
-      <Section name="UI" open>
+      <Section name="UI" open={!focusRepo}>
         <label>
           Cursor
           <select
@@ -512,7 +514,7 @@ function ConfigFields({
         {textInput("ghPath", "gh path", "Find gh on PATH", { wide: true })}
         <small className="config-wide">The gh path applies after restart.</small>
       </Section>
-      <Section name="Repositories">
+      <Section name="Repositories" open={!!focusRepo}>
         <div className="config-wide config-repos">
           {Object.entries(repositories).map(
             ([repo, repoSettings]) =>
@@ -521,6 +523,7 @@ function ConfigFields({
                   <label>
                     Working directory
                     <input
+                      autoFocus={repo === focusRepo}
                       placeholder="Path to a local checkout"
                       value={repoSettings.workingDirectory}
                       onChange={(event) =>
@@ -564,6 +567,7 @@ function ConfigFields({
               Add a new repo
               <input
                 ref={repoInputRef}
+                autoFocus={!!focusRepo && !repositories[focusRepo]}
                 placeholder="owner/repo"
                 list="config-known-repos"
                 value={newRepo}
@@ -596,10 +600,13 @@ function ConfigFields({
 
 export function ConfigDialog({
   autoApprove,
+  focusRepo,
   onClose,
   onSaved,
 }: {
   autoApprove: boolean;
+  /** Lowercased owner/repo to open the Repositories section at, ready to add or edit. */
+  focusRepo?: string;
   onClose: () => void;
   onSaved: (changes: SettingsChanges) => void;
 }): ReactElement {
@@ -718,6 +725,7 @@ export function ConfigDialog({
               setChanges={setChanges}
               commit={commit}
               flush={() => queue.current}
+              focusRepo={focusRepo}
             />
           )}
           {!result && <p>Loading settings…</p>}

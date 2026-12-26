@@ -2,12 +2,15 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TipCard } from "./TipCard";
+import { WarningIcon } from "./icons/WarningIcon";
 import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject } from "react";
 import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
 import {
   CONVERSATION_RESET,
+  CHECKOUT_NOT_USED,
+  REPO_NOT_CONFIGURED,
   ISSUE_RESOLUTION_TITLES,
   SECTION_TITLES,
   reviewerConversationId,
@@ -81,6 +84,10 @@ export interface ConversationPaneProps {
   onViewReviewUpdate: (key: string, messageId: number) => Promise<boolean>;
   /** Agent display name. */
   agentName: string;
+  /** Lowercased repositories that have a local checkout configured. */
+  checkoutRepos: string[];
+  /** Opens the config at where the repository is added. */
+  onAddRepo: (repo: string) => void;
   /** When true, new messages appear without animating in. */
   reducedMotion: boolean;
   /** Current PR's unsent chat message. */
@@ -345,6 +352,44 @@ function MessageView({
   );
 }
 
+/** A conversation card for something about the review's setup that the user can fix. */
+function WarningCard({ title, children }: { title: string; children: ReactNode }): ReactElement {
+  return (
+    <div className="msg card warning">
+      <div className="card-title">
+        <WarningIcon />
+        {title}
+      </div>
+      <div>{children}</div>
+    </div>
+  );
+}
+
+/** Asks the user to list an unknown repository in the config, with a checkout for reviews to read. */
+function RepoSetupCard({ repo, onAdd }: { repo: string; onAdd: (repo: string) => void }): ReactElement {
+  return (
+    <WarningCard title="Repository not configured">
+      Agentic reviewers are more capable with full source. Reviews of {repo} can’t read a local checkout.{" "}
+      <button type="button" className="link-button" onClick={() => onAdd(repo)}>
+        Add {repo} to your config
+      </button>
+    </WarningCard>
+  );
+}
+
+/** Offers to restart a review whose checkout was configured after the agent began. */
+function CheckoutNotUsedCard({ onRestart }: { onRestart: () => void }): ReactElement {
+  return (
+    <WarningCard title="Checkout was not used this turn">
+      A local checkout was configured for this repo while the agent was active.{" "}
+      <button type="button" className="link-button" onClick={onRestart}>
+        Restart the conversation
+      </button>{" "}
+      to have the agent use it.
+    </WarningCard>
+  );
+}
+
 /** One-line link to an issue the agent created or resolved. */
 function IssueEventCard({
   issue,
@@ -435,6 +480,8 @@ export function ConversationPane({
   onPresentReviewUpdate,
   onViewReviewUpdate,
   agentName,
+  checkoutRepos,
+  onAddRepo,
   reducedMotion,
   draft,
   setDraft,
@@ -528,8 +575,14 @@ export function ConversationPane({
   const revealTimeout = !showIssues && messages?.some(({ id }) => id === timeoutTargetId);
   const revealReviewUpdate =
     !showIssues && !reviewerId && messages?.some(({ id }) => id === requestedUpdateId);
+  const repo = attached ? pr.repo.toLowerCase() : "";
   const entries: Array<{ message: ConversationMessage; reasoning?: string[] }> = [];
   for (const message of messages ?? []) {
+    const suggestsRepo = message.role === "activity" && message.body === REPO_NOT_CONFIGURED;
+    // The suggestion goes away once the repository has a checkout.
+    if (suggestsRepo && checkoutRepos.includes(repo)) continue;
+    // A reset since then has already restarted the conversation.
+    if (message.role === "activity" && message.body === CHECKOUT_NOT_USED && message.id < resetId) continue;
     if (message.role === "reasoning") {
       const previous = entries.at(-1)?.reasoning;
       if (previous) previous.push(message.body);
@@ -1083,6 +1136,12 @@ export function ConversationPane({
                       </details>
                     ) : timedOutIds.has(message.id) ? (
                       <PermissionTimeoutMessage message={message} />
+                    ) : message.role === "activity" && message.body === REPO_NOT_CONFIGURED ? (
+                      <RepoSetupCard repo={repo} onAdd={onAddRepo} />
+                    ) : message.role === "activity" && message.body === CHECKOUT_NOT_USED ? (
+                      <CheckoutNotUsedCard
+                        onRestart={() => void window.reviewBuddy.resetConversation(pr.key, true)}
+                      />
                     ) : (
                       <MessageView
                         message={message}

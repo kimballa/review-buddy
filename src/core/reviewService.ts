@@ -26,6 +26,8 @@ import { isPolledSection, sectionForState } from "../shared/sections";
 import {
   COMMENT_OUTCOME_UNKNOWN,
   CONVERSATION_RESET,
+  REPO_NOT_CONFIGURED,
+  CHECKOUT_NOT_USED,
   reviewerConversationId,
   SECTION_TITLES,
   ISSUE_RESOLUTION_TITLES,
@@ -1341,12 +1343,42 @@ export class ReviewService {
     const eligible: Tip[] = [];
     if (!demo && !hasMcp(this.deps.agent.platform)) eligible.push("mcp");
     if (pr) {
-      if (!this.config.repositories[pr.repo.toLowerCase()]?.workingDirectory) eligible.push("checkout");
-      else if (!reviewersFor(this.config.reviewAgents, pr.repo).length) eligible.push("reviewers");
+      if (this.config.repositories[pr.repo.toLowerCase()]?.workingDirectory) {
+        if (!reviewersFor(this.config.reviewAgents, pr.repo).length) eligible.push("reviewers");
+      } else if (
+        // An unlisted repository gets a card instead, which its first look may not have added yet.
+        !this.hasRepoSuggestion(key) &&
+        (this.config.repositories[pr.repo.toLowerCase()] || !store.pendingFirstLooks().includes(key))
+      )
+        eligible.push("checkout");
     }
     const { codex, claude } = this.config;
     if (!demo && isCodexInstalled(codex.path) && resolveClaudePath(claude.path).ok) eligible.push("platform");
     return store.showTip(key, eligible, this.now().toLocaleDateString("sv-SE"));
+  }
+
+  private hasCheckout(pr: TrackedPr): boolean {
+    return !!this.config.repositories[pr.repo.toLowerCase()]?.workingDirectory;
+  }
+
+  /** Adds the restart card if a turn that started without a checkout ends with one configured. */
+  private reportUnusedCheckout(pr: TrackedPr): void {
+    if (!this.deps.store.getPr(pr.key) || !this.hasCheckout(pr)) return;
+    this.deps.store.addMessage(pr.key, "activity", CHECKOUT_NOT_USED);
+    this.deps.onChange(pr.key);
+  }
+
+  /** Adds the card for an unlisted repository, once until the conversation is reset. */
+  private suggestAddingRepo(pr: TrackedPr): void {
+    if (this.config.repositories[pr.repo.toLowerCase()] || this.hasRepoSuggestion(pr.key)) return;
+    this.deps.store.addMessage(pr.key, "activity", REPO_NOT_CONFIGURED);
+    this.deps.onChange(pr.key);
+  }
+
+  private hasRepoSuggestion(key: string): boolean {
+    return this.deps.store
+      .listMessages(key, true)
+      .some(({ role, body }) => role === "activity" && body === REPO_NOT_CONFIGURED);
   }
 
   dismissTip(key: string, hide: boolean): void {
@@ -2196,15 +2228,24 @@ export class ReviewService {
 
   private async promptContext(pr: TrackedPr): Promise<PromptContext> {
     const reviewer = (await this.reviewerLogin()) || "the reviewer";
-    const repo = this.config.repositories[pr.repo.toLowerCase()];
     return {
       reviewer,
       prKey: pr.key,
       prUrl: pr.url,
       title: pr.title,
+      networkAccess: this.config.agent.networkAccess,
+      ...this.repositoryContext(pr),
+    };
+  }
+
+  /** What a prompt says about the PR's repository, from the config as it is now. */
+  private repositoryContext(
+    pr: TrackedPr,
+  ): Pick<PromptContext, "personalCodePaths" | "workingDirectory" | "memories"> {
+    const repo = this.config.repositories[pr.repo.toLowerCase()];
+    return {
       personalCodePaths: repo?.personalCodePaths ?? [],
       workingDirectory: repo?.workingDirectory ?? "",
-      networkAccess: this.config.agent.networkAccess,
       memories: loadMemories(this.memoriesDir, repo?.workingDirectory),
     };
   }
@@ -2225,11 +2266,15 @@ export class ReviewService {
     }
     const wave = new ReviewWave(tracked?.headSha ?? "", ++this.nextTurnId);
     this.waves.set(key, wave);
+    // Held in memory only: a checkout added while the turn runs is reported when it ends.
+    const hadCheckout = !!tracked && this.hasCheckout(tracked);
     try {
       await this.executeTurn(key, tracked, job, wave);
     } finally {
       await wave.finish();
       this.waves.delete(key);
+      if (tracked && !hadCheckout && !wave.stoppedTracking && !this.closed)
+        this.reportUnusedCheckout(tracked);
       void this.syncThreadArchive(key);
     }
   }
@@ -2416,6 +2461,7 @@ export class ReviewService {
         prompt = firstLookPrompt(previewContext, patch, details, loaded.text);
         reviewedSha = details.headSha;
         this.handOff(key, "first look", template);
+        this.suggestAddingRepo(pr);
       } else if (job.kind === "followUp") {
         // An incremental diff only makes sense when the agent has the previous patch.
         const previousIncomplete = store.lastPatchIncomplete(key);
@@ -2725,9 +2771,7 @@ export class ReviewService {
         this.deps.onChange(key);
       }
       if (automatic.length) {
-        const { snapshot } = plan;
-        const memories = loadMemories(this.memoriesDir, plan.context.workingDirectory);
-        const context: PromptContext = { ...plan.context, memories };
+        const { snapshot, context } = plan;
         const wave = this.waves.get(key)!;
         wave.head = pending.head;
         await this.collectReviews(
@@ -3507,6 +3551,14 @@ export class ReviewService {
         wave.reviewers.set(id, { id: ++this.nextTurnId, controller });
         onChange(key);
         try {
+          // The prompt and runAgent's file access read the config in the same tick, so they agree.
+          const prompt = firstLookPrompt(
+            { ...previewContext, ...this.repositoryContext(pr) },
+            patch,
+            details,
+            text,
+            instruction,
+          );
           const reply = await this.runAgent(
             {
               prKey: key,
@@ -3517,7 +3569,7 @@ export class ReviewService {
               signal: turnSignal,
               skills,
             },
-            firstLookPrompt(previewContext, patch, details, text, instruction),
+            prompt,
             name,
             false,
             details.headSha,

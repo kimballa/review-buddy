@@ -114,7 +114,8 @@ export function App(): ReactElement {
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
   const [repoFilter, setRepoFilter] = useState<string>("all");
   const [showDoneFilter, setShowDoneFilter] = useState<boolean | undefined>(undefined);
-  const [showConfig, setShowConfig] = useState(false);
+  // The config dialog is open when set; `repo` is the repository it opens at.
+  const [configDialog, setConfigDialog] = useState<{ repo?: string }>();
   const [showAgents, setShowAgents] = useState(false);
   const [showHotkeys, setShowHotkeys] = useState(false);
   const [mine, setMine] = useState(false);
@@ -501,7 +502,7 @@ export function App(): ReactElement {
             }
           }}
         >
-          <button onClick={() => setShowConfig(true)}>Edit config</button>
+          <button onClick={() => setConfigDialog({})}>Edit config</button>
           <button onClick={() => setShowProposals(true)}>Proposals{proposalBadge}</button>
           <button onClick={() => setShowAgents(true)}>Review agents</button>
           <button onClick={() => setShowHotkeys(true)}>Hotkeys</button>
@@ -600,6 +601,8 @@ export function App(): ReactElement {
               permissions={snapshot.permissions.filter(({ key }) => key === selected.key)}
               permissionTimeouts={permissionTimeouts.filter(({ key }) => key === selected.key)}
               agentName={agentName}
+              checkoutRepos={snapshot.config.checkoutRepos}
+              onAddRepo={(repo) => setConfigDialog({ repo })}
               reducedMotion={reducedMotion}
               draft={drafts[selected.key] ?? ""}
               setDraft={(draft) => setDrafts((current) => ({ ...current, [selected.key]: draft }))}
@@ -639,10 +642,11 @@ export function App(): ReactElement {
           }
         />
       ))}
-      {showConfig && (
+      {configDialog && (
         <ConfigDialog
           autoApprove={snapshot.autoApprove}
-          onClose={() => setShowConfig(false)}
+          focusRepo={configDialog.repo}
+          onClose={() => setConfigDialog(undefined)}
           onSaved={(changes) => {
             if (changes.autoApprove !== undefined) setAutoSaveError("");
             setThemeOverride(undefined);
