@@ -1,13 +1,10 @@
 # ReviewBuddy
 
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="assets/wordmark.png">
-  <img src="assets/wordmark-animated.webp" width="360" height="80" alt="Review//Buddy">
-</picture>
+![Review//Buddy](./assets/wordmark-animated.webp)
 
 A curated inbox of the pull requests you review, and agentic support in focusing your review attention.
 
-<img src="assets/demo-dark.webp" width="800" alt="ReviewBuddy in dark mode with the pull request queue and an agent review">
+![ReviewBuddy in dark mode with the pull request queue and an agent review](./assets/demo-dark.webp)
 
 Requirements and scope: [docs/requirements.md](docs/requirements.md).
 
