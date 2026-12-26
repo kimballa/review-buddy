@@ -666,6 +666,8 @@ body.resizing {
 }
 
 .comet-trail rect {
+  /* The long dashes form a thin tail. Only the shorter dashes widen near the head. */
+  stroke-width: clamp(1px, calc(5px - var(--comet-length) * 0.12px), 3px);
   opacity: 0.085;
 }
 
