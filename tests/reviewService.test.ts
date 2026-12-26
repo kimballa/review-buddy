@@ -9,7 +9,7 @@
 // per episode (background polls keep a dismissed banner hidden, a Sync shows it again), a
 // successful call clears it, and Check again clears it and polls once gh is signed in.
 
-import { CONVERSATION_RESET, REPO_NOT_CONFIGURED } from "../src/shared/types";
+import { CHECKOUT_NOT_USED, CONVERSATION_RESET, REPO_NOT_CONFIGURED } from "../src/shared/types";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { reviewPermissions } from "../src/core/agents/codexPermissions";
@@ -4444,6 +4444,52 @@ it("suggests adding an unlisted repository once per first look, in place of the 
     expect(listed.messages("o/r#8").map(({ body }) => body)).not.toContain(REPO_NOT_CONFIGURED);
   } finally {
     vi.unstubAllEnvs();
+    store.close();
+  }
+});
+
+it("tells a starting specialist about a new checkout and offers a restart when the turn ends", async () => {
+  const store = await Store.open(":memory:");
+  const checkout = realpathSync(dir);
+  const specialists: Array<{ prompt: string; workingDirectory?: string }> = [];
+  let service: ReviewService;
+  let turns = 0;
+  const reviewAgent: ReviewAgent = {
+    ...agent,
+    runTurn: async (conversation, prompt) => {
+      // The checkout is configured while the first look's agent is working.
+      if (++turns === 1)
+        service["updateConfig"](
+          (config) => ({
+            ...config,
+            repositories: { "o/r": { personalCodePaths: ["src/auth"], workingDirectory: checkout } },
+          }),
+          "checkout",
+        );
+      else if (conversation.history.length === 0)
+        specialists.push({ prompt, workingDirectory: conversation.workingDirectory });
+      return { text: conversation.reviewerNames ? '{"reviewers":["DB"]}' : "ok", threadId: "t" };
+    },
+  };
+  try {
+    service = makeService(store, reviewAgent);
+    service.saveReviewers([{ repo: "", name: "DB", instruction: "Check locks", trigger: "sql" }]);
+    const key = "o/r#7";
+    const restarts = () => service.messages(key).filter(({ body }) => body === CHECKOUT_NOT_USED);
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    expect(specialists).toHaveLength(1);
+    expect(specialists[0].workingDirectory).toBe(checkout);
+    expect(specialists[0].prompt).toContain("A local checkout is available at " + checkout);
+    expect(specialists[0].prompt).toContain("- src/auth");
+    expect(specialists[0].prompt).not.toContain("No local checkout is configured");
+    expect(restarts()).toMatchObject([{ role: "activity" }]);
+
+    // The restarted turn has the checkout from the start.
+    expect(service.resetConversation(key)).toEqual({ ok: true });
+    await service.turns.whenIdle(key);
+    expect(restarts()).toHaveLength(1);
+  } finally {
     store.close();
   }
 });

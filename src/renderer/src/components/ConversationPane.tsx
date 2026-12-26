@@ -9,6 +9,7 @@ import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
 import {
   CONVERSATION_RESET,
+  CHECKOUT_NOT_USED,
   REPO_NOT_CONFIGURED,
   ISSUE_RESOLUTION_TITLES,
   SECTION_TITLES,
@@ -351,21 +352,41 @@ function MessageView({
   );
 }
 
+/** A conversation card for something about the review's setup that the user can fix. */
+function WarningCard({ title, children }: { title: string; children: ReactNode }): ReactElement {
+  return (
+    <div className="msg card warning">
+      <div className="card-title">
+        <WarningIcon />
+        {title}
+      </div>
+      <div>{children}</div>
+    </div>
+  );
+}
+
 /** Asks the user to list an unknown repository in the config, with a checkout for reviews to read. */
 function RepoSetupCard({ repo, onAdd }: { repo: string; onAdd: (repo: string) => void }): ReactElement {
   return (
-    <div className="msg card repo-setup">
-      <div className="card-title">
-        <WarningIcon />
-        Repository not configured
-      </div>
-      <div>
-        Agentic reviewers are more capable with full source. Reviews of {repo} can’t read a local checkout.{" "}
-        <button type="button" className="link-button" onClick={() => onAdd(repo)}>
-          Add {repo} to your config
-        </button>
-      </div>
-    </div>
+    <WarningCard title="Repository not configured">
+      Agentic reviewers are more capable with full source. Reviews of {repo} can’t read a local checkout.{" "}
+      <button type="button" className="link-button" onClick={() => onAdd(repo)}>
+        Add {repo} to your config
+      </button>
+    </WarningCard>
+  );
+}
+
+/** Offers to restart a review whose checkout was configured after the agent began. */
+function CheckoutNotUsedCard({ onRestart }: { onRestart: () => void }): ReactElement {
+  return (
+    <WarningCard title="Checkout was not used this turn">
+      A local checkout was configured for this repo while the agent was active.{" "}
+      <button type="button" className="link-button" onClick={onRestart}>
+        Restart the conversation
+      </button>{" "}
+      to have the agent use it.
+    </WarningCard>
   );
 }
 
@@ -560,6 +581,8 @@ export function ConversationPane({
     const suggestsRepo = message.role === "activity" && message.body === REPO_NOT_CONFIGURED;
     // The suggestion goes away once the repository has a checkout.
     if (suggestsRepo && checkoutRepos.includes(repo)) continue;
+    // A reset since then has already restarted the conversation.
+    if (message.role === "activity" && message.body === CHECKOUT_NOT_USED && message.id < resetId) continue;
     if (message.role === "reasoning") {
       const previous = entries.at(-1)?.reasoning;
       if (previous) previous.push(message.body);
@@ -1115,6 +1138,10 @@ export function ConversationPane({
                       <PermissionTimeoutMessage message={message} />
                     ) : message.role === "activity" && message.body === REPO_NOT_CONFIGURED ? (
                       <RepoSetupCard repo={repo} onAdd={onAddRepo} />
+                    ) : message.role === "activity" && message.body === CHECKOUT_NOT_USED ? (
+                      <CheckoutNotUsedCard
+                        onRestart={() => void window.reviewBuddy.resetConversation(pr.key, true)}
+                      />
                     ) : (
                       <MessageView
                         message={message}

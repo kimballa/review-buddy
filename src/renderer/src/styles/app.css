@@ -1336,14 +1336,14 @@ body.resizing {
   margin-bottom: 4px;
 }
 
-.card.repo-setup .card-title {
+.card.warning .card-title {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
 /* Capitals sit above the middle of their line, so centering the icon alone leaves it low. */
-.card.repo-setup .card-title svg {
+.card.warning .card-title svg {
   position: relative;
   top: -1px;
 }
