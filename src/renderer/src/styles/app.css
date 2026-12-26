@@ -570,7 +570,6 @@ body.resizing {
 }
 
 .row.selected {
-  overflow: hidden;
   background: var(--row-selected);
   border-color: var(--border-strong);
 }
@@ -586,6 +585,7 @@ body.resizing {
   top: 0;
   bottom: 0;
   width: 3px;
+  border-radius: var(--radius) 0 0 var(--radius);
   background: var(--accent-2);
   box-shadow: var(--glow-2);
 }
@@ -616,6 +616,132 @@ body.resizing {
   box-shadow:
     var(--card-shadow),
     0 0 8px color-mix(in srgb, var(--approval-border) 35%, transparent);
+}
+
+@property --comet-travel {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+.row-comets {
+  --comet-spacing: 500;
+  --comet-trail: #79fff3;
+  --comet-head: #edfffd;
+  --comet-glow: #74fff3;
+  position: absolute;
+  inset: -8px;
+  width: calc(100% + 16px);
+  height: calc(100% + 16px);
+  display: none;
+  pointer-events: none;
+  z-index: 1;
+}
+
+:root[data-theme="light"] .row-comets {
+  --comet-trail: #b50083;
+  --comet-head: #94006e;
+  --comet-glow: #eb59be;
+  --comet-outer-glow: var(--accent-2);
+}
+
+/* The trail dashes end at the same point on the 1000-unit border. Their overlap builds
+   brightness toward the head, and blurring them as a group smooths the falloff. */
+.row-comets rect {
+  x: 7.5px;
+  y: 7.5px;
+  width: calc(100% - 15px);
+  height: calc(100% - 15px);
+  rx: calc(var(--radius) - 0.5px);
+  fill: none;
+  stroke: var(--comet-trail);
+  stroke-width: 3px;
+  stroke-linecap: round;
+  stroke-dasharray: var(--comet-length) calc(var(--comet-spacing) - var(--comet-length));
+  stroke-dashoffset: calc(var(--comet-length) - var(--comet-travel));
+}
+
+.comet-trail {
+  filter: blur(1.35px);
+}
+
+.comet-trail rect {
+  opacity: 0.085;
+}
+
+.row:not(.needs-approval, .review-updated) .comet-trail rect {
+  /* The long dashes form a thin tail. Only the shorter dashes widen near the head. */
+  stroke-width: clamp(1px, calc(5px - var(--comet-length) * 0.12px), 3px);
+}
+
+/* A short, wide dash adds a soft halo across the path at the head. */
+.row-comets .comet-halo {
+  --comet-length: 2;
+  stroke-width: 6.5px;
+  stroke-linecap: butt;
+  stroke-dashoffset: calc(var(--comet-length) / 2 - var(--comet-travel));
+  filter: blur(1.4px);
+  opacity: 0.75;
+}
+
+.row-comets .comet-head {
+  --comet-length: 1;
+  stroke: var(--comet-head);
+  stroke-width: 3.8px;
+  filter: drop-shadow(0 0 2px var(--comet-glow)) drop-shadow(0 0 3px var(--comet-outer-glow, var(--accent)));
+}
+
+.row-comets--working {
+  opacity: 0;
+  animation: comet-lap 12s linear infinite;
+  transition:
+    opacity 350ms ease,
+    display 350ms allow-discrete;
+}
+
+.row.working .row-comets--working {
+  display: block;
+  opacity: 1;
+}
+
+@starting-style {
+  .row.working .row-comets--working {
+    opacity: 0;
+  }
+}
+
+@keyframes comet-lap {
+  to {
+    --comet-travel: 1000;
+  }
+}
+
+.row-comets--attention {
+  --comet-spacing: 1000;
+  display: block;
+  animation: comet-attention 20s linear infinite;
+  mask-image:
+    linear-gradient(to bottom, #000 11px, transparent 17px),
+    linear-gradient(
+      to right,
+      transparent 7px,
+      #000 19px,
+      #000 calc(100% - 19px),
+      transparent calc(100% - 7px)
+    );
+  mask-composite: intersect;
+}
+
+/* Travel 600 units in 4.8s (1.5× lap speed), then wait beyond the top edge. */
+@keyframes comet-attention {
+  24%,
+  100% {
+    --comet-travel: 600;
+  }
+}
+
+:root[data-reduced-motion="true"] .row .row-comets {
+  display: none;
 }
 
 .row.dragging {
