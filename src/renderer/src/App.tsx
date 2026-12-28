@@ -440,92 +440,95 @@ export function App(): ReactElement {
           />
           show done
         </label>
-        <span className="spacer" />
-        {(approvalPrs.size > 0 || permissionTimeouts.length > 0) && (
-          <>
-            <button type="button" className="btn approval-menu-button" popoverTarget="approvals">
-              Approvals{" "}
-              <span className="badge-count">{snapshot.permissions.length + permissionTimeouts.length}</span>
+        <div className="topbar-controls">
+          {(approvalPrs.size > 0 || permissionTimeouts.length > 0) && (
+            <>
+              <button type="button" className="btn approval-menu-button" popoverTarget="approvals">
+                Approvals{" "}
+                <span className="badge-count">{snapshot.permissions.length + permissionTimeouts.length}</span>
+              </button>
+              <div id="approvals" className="popup" popover="auto">
+                {[...approvalPrs].map(([key, requests]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={(event) => {
+                      event.currentTarget.parentElement?.hidePopover();
+                      selectPr(key, true);
+                    }}
+                  >
+                    {key} · {requests.length} pending
+                  </button>
+                ))}
+                {permissionTimeouts.map((notice) => (
+                  <button
+                    key={notice.id}
+                    type="button"
+                    onClick={(event) => {
+                      event.currentTarget.parentElement?.hidePopover();
+                      selectPr(notice.key, true, notice);
+                    }}
+                  >
+                    {notice.key} · Permission escalation timed out
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          <Tooltip content="Auto-approve routine issue changes and reviewer launches up to the soft limit. Additional file reads, specialist writes, and edits to user findings beyond status require approval.">
+            <label className="auto-mode">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={autoApprove}
+                onChange={(event) => changeAutoApprove(event.target.checked)}
+              />
+              Auto
+            </label>
+          </Tooltip>
+          <Tooltip
+            content={proposalCount ? "Settings · " + proposalCount + " pending proposals" : "Settings"}
+          >
+            <button className="btn icon" aria-label="Settings" popoverTarget="settings">
+              <SettingsIcon />
             </button>
-            <div id="approvals" className="popup" popover="auto">
-              {[...approvalPrs].map(([key, requests]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={(event) => {
-                    event.currentTarget.parentElement?.hidePopover();
-                    selectPr(key, true);
-                  }}
-                >
-                  {key} · {requests.length} pending
-                </button>
-              ))}
-              {permissionTimeouts.map((notice) => (
-                <button
-                  key={notice.id}
-                  type="button"
-                  onClick={(event) => {
-                    event.currentTarget.parentElement?.hidePopover();
-                    selectPr(notice.key, true, notice);
-                  }}
-                >
-                  {notice.key} · Permission escalation timed out
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-        <Tooltip content="Auto-approve routine issue changes and reviewer launches up to the soft limit. Additional file reads, specialist writes, and edits to user findings beyond status require approval.">
-          <label className="auto-mode">
-            <input
-              type="checkbox"
-              role="switch"
-              checked={autoApprove}
-              onChange={(event) => changeAutoApprove(event.target.checked)}
-            />
-            Auto
-          </label>
-        </Tooltip>
-        <Tooltip content={proposalCount ? "Settings · " + proposalCount + " pending proposals" : "Settings"}>
-          <button className="btn icon" aria-label="Settings" popoverTarget="settings">
-            <SettingsIcon />
-          </button>
-        </Tooltip>
-        {proposalBadge}
-        <div
-          className="popup"
-          id="settings"
-          popover="auto"
-          onClick={(event) => {
-            if (event.target instanceof Element && event.target.closest("button")) {
-              event.currentTarget.hidePopover();
-            }
-          }}
-        >
-          <button onClick={() => setConfigDialog({})}>Edit config</button>
-          <button onClick={() => setShowProposals(true)}>Proposals{proposalBadge}</button>
-          <button onClick={() => setShowAgents(true)}>Review agents</button>
-          <button onClick={() => setShowHotkeys(true)}>Hotkeys</button>
-          <button onClick={() => void window.reviewBuddy.openPrompts().then(setSaveError)}>
-            Prompts directory
-          </button>
-          <button onClick={() => void window.reviewBuddy.openMemories().then(setSaveError)}>
-            Memories directory
-          </button>
-        </div>
-        <div className="segmented" role="group" aria-label="Theme">
-          {THEME_OPTIONS.map((option) => (
-            <button
-              key={option.value}
-              aria-pressed={snapshot.config.theme === option.value}
-              onClick={() => {
-                setThemeOverride(undefined);
-                void window.reviewBuddy.setTheme(option.value).then(showSaveResult);
-              }}
-            >
-              {option.label}
+          </Tooltip>
+          {proposalBadge}
+          <div
+            className="popup"
+            id="settings"
+            popover="auto"
+            onClick={(event) => {
+              if (event.target instanceof Element && event.target.closest("button")) {
+                event.currentTarget.hidePopover();
+              }
+            }}
+          >
+            <button onClick={() => setConfigDialog({})}>Edit config</button>
+            <button onClick={() => setShowProposals(true)}>Proposals{proposalBadge}</button>
+            <button onClick={() => setShowAgents(true)}>Review agents</button>
+            <button onClick={() => setShowHotkeys(true)}>Hotkeys</button>
+            <button onClick={() => void window.reviewBuddy.openPrompts().then(setSaveError)}>
+              Prompts directory
             </button>
-          ))}
+            <button onClick={() => void window.reviewBuddy.openMemories().then(setSaveError)}>
+              Memories directory
+            </button>
+          </div>
+          <div className="segmented" role="group" aria-label="Theme">
+            {THEME_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                aria-pressed={snapshot.config.theme === option.value}
+                onClick={() => {
+                  setThemeOverride(undefined);
+                  void window.reviewBuddy.setTheme(option.value).then(showSaveResult);
+                }}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
       <div className="notices">

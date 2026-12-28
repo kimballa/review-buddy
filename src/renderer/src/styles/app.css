@@ -2,7 +2,7 @@
 
 :root {
   --font-body:
-    "Hanken Grotesk Variable", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    "Plus Jakarta Sans Variable", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: "Cousine", ui-monospace, Menlo, monospace;
   --list-width: 288px;
   --radius: 6px;
@@ -172,7 +172,7 @@ a {
 .app {
   display: grid;
   /* Top bar, notices (empty unless a banner shows), then the panes. */
-  grid-template-rows: 52px auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   /* Keep a crowded top bar from widening the panes past the window. */
   grid-template-columns: minmax(0, 1fr);
   height: 100%;
@@ -180,9 +180,12 @@ a {
 
 .topbar {
   display: flex;
+  flex-wrap: wrap;
+  align-content: center;
   align-items: center;
   gap: 12px;
-  padding: 0 14px 0 86px;
+  min-height: 52px;
+  padding: 10px 14px 10px 86px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
   box-shadow: var(--card-shadow);
@@ -192,6 +195,15 @@ a {
 
 .topbar > * {
   -webkit-app-region: no-drag;
+}
+
+.topbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: inherit;
+  margin-inline-start: auto;
 }
 
 :root[data-theme="dark"] .topbar {
@@ -388,13 +400,13 @@ body.resizing {
   cursor: default;
 }
 
-.topbar > .badge-count {
+.topbar-controls > .badge-count {
   position-anchor: --settings-button;
 }
 [popovertarget="conversations"] + .badge-count {
   position-anchor: --conversation-button;
 }
-.topbar > .badge-count,
+.topbar-controls > .badge-count,
 [popovertarget="conversations"] + .badge-count {
   position: absolute;
   top: anchor(bottom);
@@ -443,11 +455,13 @@ body.resizing {
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--text-dim);
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .segmented {
   display: inline-flex;
+  flex: none;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: hidden;
@@ -843,7 +857,8 @@ body.resizing {
   min-width: 0;
 }
 
-.row-meta .chip {
+.row-meta .chip,
+.pr-header .chip {
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -1033,10 +1048,12 @@ body.resizing {
 
 .content {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  /* Keep the tabs and a scrollable thread when the pane needs vertical scrolling. */
+  grid-template-rows: auto max-content minmax(64px, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
   min-height: 0;
   min-width: 0;
+  overflow-y: auto;
 }
 
 .empty-state {
@@ -1076,6 +1093,7 @@ body.resizing {
 .pr-header {
   margin: 14px 18px 0;
   padding: 14px 18px;
+  overflow-wrap: anywhere;
 }
 
 .pr-header h1 {
@@ -1109,6 +1127,8 @@ body.resizing {
 
 .pr-header .actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
   margin-left: auto;
 }
@@ -2750,11 +2770,14 @@ dialog.dialog::backdrop {
 }
 @media (max-width: 1100px) {
   .topbar {
-    gap: 6px;
+    gap: 6px 4px;
   }
   .topbar .select {
-    max-width: 110px;
-    min-width: 0;
+    max-width: 104px;
+    padding-inline: 5px;
+  }
+  .topbar .segmented button {
+    padding-inline: 5px;
   }
   .topbar .logo {
     letter-spacing: 0;
