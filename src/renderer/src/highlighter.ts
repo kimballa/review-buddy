@@ -107,12 +107,12 @@ export async function highlight(code: string, lang: string): Promise<string> {
  *
  * @param code Source text.
  * @param lang Language from `languageForPath`.
- * @returns Escaped HTML of each line, or undefined when the file is too long to highlight.
+ * @returns Escaped HTML with a newline between lines, or undefined when the file is too long to highlight.
  */
-export async function highlightLines(code: string, lang: string): Promise<string[] | undefined> {
+export async function highlightFile(code: string, lang: string): Promise<string | undefined> {
   if (code.length > MAX_FILE_LENGTH) return undefined;
   const loaded = await load(lang);
   return loaded.instance
     .codeToHtml(code, { ...THEME_OPTIONS, lang: loaded.lang, structure: "inline" })
-    .split("<br>");
+    .replaceAll("<br>", "\n");
 }

@@ -20,8 +20,9 @@ it.each([
 });
 
 it("resolves fence aliases and passes other names through", () => {
-  expect(["ts", "shell", "python", "mystery"].map(fenceLanguage)).toEqual([
+  expect(["ts", "shell", "shellscript", "python", "mystery"].map(fenceLanguage)).toEqual([
     "typescript",
+    "bash",
     "bash",
     "python",
     "mystery",

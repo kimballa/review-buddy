@@ -2,7 +2,7 @@
 
 const LANGUAGES: ReadonlyMap<string, string> = new Map(
   Object.entries({
-    bash: "sh bash zsh shell",
+    bash: "sh bash zsh shell shellscript",
     bat: "bat cmd",
     c: "c",
     clojure: "clj cljs cljc edn",
