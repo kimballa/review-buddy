@@ -9,6 +9,7 @@ import type { GhAuthProblem, GhAuthStatus } from "../shared/ghAuth";
 import { elapsed, log } from "./log";
 import { COMMENT_OUTCOME_UNKNOWN } from "../shared/types";
 import type { CommentLocation, PrRef, PrState } from "../shared/types";
+import { encodePath } from "../shared/codeRefs";
 import { diffFileContents, hasAllHunks, patchFromFiles } from "./filePatch";
 
 const GITHUB_HOST = "github.com";
@@ -17,6 +18,8 @@ export const FILES_PER_PAGE = 100;
 export const MAX_LISTED_FILES = 3_000;
 const MAX_RECONSTRUCTED_HUNK_BYTES = 32 * 1024 * 1024;
 const MAX_RECONSTRUCTED_BLOB_RESPONSE = 16 * 1024 * 1024;
+/** Largest file shown in the app. */
+const MAX_VIEWED_FILE_BYTES = 4 * 1024 * 1024;
 export const FILE_FIELDS = ".[] | {filename, previous_filename, status, patch, additions, deletions, sha}";
 
 export function isDiffTooLarge(error: unknown): boolean {
@@ -167,6 +170,10 @@ export interface GitHubAdapter {
    * @param headSha Expected head of the PR diff.
    */
   fetchChangedFiles(ref: PrRef, headSha: string): Promise<ChangedFile[]>;
+  /** Lists the path of every file at a commit. GitHub cuts the list short for very large repositories. */
+  fetchFilePaths(ref: PrRef, sha: string): Promise<string[]>;
+  /** Fetches a file's text at a commit. */
+  fetchFile(ref: PrRef, sha: string, path: string): Promise<string>;
   /**
    * Fetches the patch between two commits of the PR's repository.
    *
@@ -629,6 +636,34 @@ export class GitHubCli implements GitHubAdapter {
     const currentHead = await this.run(["api", `repos/${ref.repo}/pulls/${ref.number}`, "--jq", ".head.sha"]);
     if (currentHead.trim() !== headSha) throw new Error("The PR head changed while loading the diff.");
     return this.parseChangedFiles(stdout);
+  }
+
+  /** @inheritdoc */
+  async fetchFilePaths(ref: PrRef, sha: string): Promise<string[]> {
+    const stdout = await this.run([
+      "api",
+      `repos/${ref.repo}/git/trees/${sha}?recursive=1`,
+      "--jq",
+      '.tree[] | select(.type == "blob") | .path | @json',
+    ]);
+    return stdout
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => text(JSON.parse(line)));
+  }
+
+  /** @inheritdoc */
+  fetchFile(ref: PrRef, sha: string, path: string): Promise<string> {
+    return this.run(
+      [
+        "api",
+        "-H",
+        "Accept: application/vnd.github.raw+json",
+        `repos/${ref.repo}/contents/${encodePath(path)}?ref=${sha}`,
+      ],
+      undefined,
+      { maxBuffer: MAX_VIEWED_FILE_BYTES },
+    );
   }
 
   /** Lists every changed file, one `FILE_FIELDS` JSON object per line. */

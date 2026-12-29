@@ -5,29 +5,41 @@ import type { ReactElement, ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import type { Components, Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { resolveCodeRef } from "../../../shared/codeRefs";
 import type { PrFileIndex } from "../../../shared/codeRefs";
 import {
   ADDITIONAL_REVIEWERS_LANG,
+  ATTENTION_LANG,
   CLASSIFICATION_LANG,
+  DIFF_LANG,
+  FILE_LANG,
   PROPOSAL_LANG,
   QUESTIONS_LANG,
   directiveBlocks,
   classificationReason,
   parseAdditionalReviewers,
+  parseAttention,
   parseClassification,
+  parseLocationCard,
   parseProposal,
   parseQuestions,
 } from "../../../shared/directives";
 import { RECOMMENDATION_TITLES, SECTION_TITLES } from "../../../shared/types";
 import type { ReviewerRequestStatus, SaveResult } from "../../../shared/types";
 import { highlight } from "../highlighter";
-import { CODE_REF_CLASS, remarkCodeRefs } from "../../../shared/remarkCodeRefs";
+import { remarkCodeRefs } from "../../../shared/remarkCodeRefs";
 import { SKILL_URL_SCHEME, remarkSkillRefs } from "../../../shared/remarkSkillRefs";
+import {
+  FILE_URL_SCHEME,
+  findSection,
+  parseFileUrl,
+  resolveDocumentLink,
+  resolveFileRef,
+} from "../../../shared/viewers";
+import { ReviewedContext, ViewerContext } from "../viewerContext";
+import { AttentionCard, DiffCard, FileCard } from "./ViewerCards";
 import { CopyButton } from "./CopyButton";
 import { SkillLink } from "./SkillLink";
 import { Tooltip } from "./Tooltip";
-import { ExternalLinkIcon } from "./icons/ExternalLinkIcon";
 
 /** Props for a highlighted code block. */
 interface CodeBlockProps {
@@ -74,7 +86,30 @@ const DirectiveActionsContext = createContext<{
   postQuestions?: (markdown: string) => void;
   reviewerRequest?: ReviewerRequestAction;
   directiveOffsets?: ReadonlySet<number>;
+  document?: RepositoryDocument;
 }>({});
+
+/** A Markdown file of the PR, against which its links resolve. */
+interface RepositoryDocument {
+  /** Repository-relative path. */
+  path: string;
+  /** GitHub URL of the file at the revision shown. */
+  url: string;
+}
+
+/** Scrolls to the heading or footnote of a rendered document that a link names. */
+export function showSection(body: Element | null, section: string): void {
+  const headings = [...(body?.querySelectorAll("h1, h2, h3, h4, h5, h6") ?? [])];
+  const target =
+    body?.querySelector("#" + CSS.escape(section)) ??
+    headings[
+      findSection(
+        section,
+        headings.map((heading) => heading.textContent),
+      )
+    ];
+  target?.scrollIntoView({ block: "start" });
+}
 
 /** Renders the questions as a numbered Markdown list for copying and posting. */
 export function questionsMarkdown(questions: readonly string[]): string {
@@ -108,6 +143,15 @@ function DirectiveCard({ lang, body }: { lang: string; body: string }): ReactEle
     const reviewers = parseAdditionalReviewers(body);
     if (!reviewers || !reviewerRequest) return null;
     return <AdditionalReviewersCard reviewers={reviewers} request={reviewerRequest} />;
+  }
+  if (lang === ATTENTION_LANG) {
+    const locations = parseAttention(body);
+    return locations ? <AttentionCard locations={locations} /> : null;
+  }
+  if (lang === DIFF_LANG || lang === FILE_LANG) {
+    const location = parseLocationCard(body);
+    if (!location) return null;
+    return lang === DIFF_LANG ? <DiffCard location={location} /> : <FileCard location={location} />;
   }
   const proposal = parseProposal(body);
   if (!proposal) return null;
@@ -208,21 +252,68 @@ function textOf(children: ReactNode): string {
   return "";
 }
 
+const CARD_LANGS: readonly string[] = [
+  CLASSIFICATION_LANG,
+  PROPOSAL_LANG,
+  QUESTIONS_LANG,
+  ADDITIONAL_REVIEWERS_LANG,
+  ATTENTION_LANG,
+  DIFF_LANG,
+  FILE_LANG,
+];
+
 const MarkdownCode: NonNullable<Components["code"]> = ({ className, children, node }) => {
   const { directiveOffsets } = useContext(DirectiveActionsContext);
   const lang: string | undefined = /language-([\w-]+)/.exec(className ?? "")?.[1];
   const code = textOf(children).replace(/\n$/, "");
   if (!lang && !code.includes("\n")) return <code>{children}</code>;
-  if (
-    (lang === CLASSIFICATION_LANG ||
-      lang === PROPOSAL_LANG ||
-      lang === QUESTIONS_LANG ||
-      lang === ADDITIONAL_REVIEWERS_LANG) &&
-    directiveOffsets?.has(node?.position?.start.offset ?? -1)
-  ) {
+  if (lang && CARD_LANGS.includes(lang) && directiveOffsets?.has(node?.position?.start.offset ?? -1)) {
     return <DirectiveCard lang={lang} body={code} />;
   }
   return <CodeBlock code={code} lang={lang ?? "text"} />;
+};
+
+const MarkdownLink: NonNullable<Components["a"]> = ({
+  href,
+  children,
+  className,
+  title,
+  "aria-label": label,
+}) => {
+  const { open } = useContext(ViewerContext);
+  const reviewed = useContext(ReviewedContext);
+  const { document } = useContext(DirectiveActionsContext);
+  if (href?.startsWith(SKILL_URL_SCHEME))
+    return (
+      <SkillLink skill={href.slice(SKILL_URL_SCHEME.length)} className={className}>
+        {children}
+      </SkillLink>
+    );
+  const file = href && parseFileUrl(href);
+  const linked = document && href ? resolveDocumentLink(href, document.path) : undefined;
+  return (
+    <Tooltip content={title ?? ""}>
+      <a
+        href={href}
+        className={className}
+        aria-label={label}
+        onClick={(event) => {
+          event.preventDefault();
+          if (file) open({ ...file, reviewed });
+          else if (linked?.section && linked.path === document?.path)
+            showSection(event.currentTarget.closest(".md"), linked.section);
+          // Only GitHub can show a folder.
+          else if (linked && /(^|\/)$/.test(linked.path))
+            void window.reviewBuddy.openExternal(new URL(href!, document!.url).href);
+          else if (linked) open({ kind: "file", ...linked });
+          // The main process accepts only https://github.com URLs, for the default browser.
+          else if (href) void window.reviewBuddy.openExternal(href);
+        }}
+      >
+        {children}
+      </a>
+    </Tooltip>
+  );
 };
 
 const components: Components = {
@@ -230,28 +321,7 @@ const components: Components = {
   code: MarkdownCode,
   // Agent output never loads images: remote URLs could leak data, so show the alt text instead.
   img: ({ alt }) => <span className="mono">[image{alt ? `: ${alt}` : ""}]</span>,
-  // Links open in the default browser (the main process accepts only https://github.com URLs).
-  a: ({ href, children, className, title, "aria-label": label }) =>
-    href?.startsWith(SKILL_URL_SCHEME) ? (
-      <SkillLink skill={href.slice(SKILL_URL_SCHEME.length)} className={className}>
-        {children}
-      </SkillLink>
-    ) : (
-      <Tooltip content={title ?? ""}>
-        <a
-          href={href}
-          className={className}
-          aria-label={label}
-          onClick={(event) => {
-            event.preventDefault();
-            if (href) void window.reviewBuddy.openExternal(href);
-          }}
-        >
-          {children}
-          {className?.split(" ").includes(CODE_REF_CLASS) && <ExternalLinkIcon className="ext-icon" />}
-        </a>
-      </Tooltip>
-    ),
+  a: MarkdownLink,
 };
 
 /** Props for the markdown renderer. */
@@ -260,7 +330,9 @@ export interface MarkdownProps {
   source: string;
   /** Whether ReviewBuddy directive fences can render as cards. */
   renderDirectives?: boolean;
-  /** The PR's changed files; when given, code references such as `service.py:38` link to GitHub. */
+  /** Set when the source is a file of the PR, so that its links open other files and its own sections. */
+  document?: RepositoryDocument;
+  /** The PR's changed files; when given, code references such as `service.py:38` open the file. */
   fileIndex?: PrFileIndex | null;
   /** When given, a questions card offers a button that calls this with the questions as markdown. */
   onPostQuestions?: (markdown: string) => void;
@@ -270,9 +342,9 @@ export interface MarkdownProps {
   skills?: ReadonlySet<string>;
 }
 
-/** Keeps the `skill:` links the skill plugin makes; react-markdown would otherwise drop the scheme. */
+/** Keeps the links that ReviewBuddy's own plugins make; react-markdown would otherwise drop their schemes. */
 function urlTransform(url: string): string {
-  return url.startsWith(SKILL_URL_SCHEME) ? url : defaultUrlTransform(url);
+  return url.startsWith(SKILL_URL_SCHEME) || url.startsWith(FILE_URL_SCHEME) ? url : defaultUrlTransform(url);
 }
 
 /**
@@ -285,6 +357,7 @@ function urlTransform(url: string): string {
 export function Markdown({
   source,
   renderDirectives = true,
+  document,
   fileIndex,
   onPostQuestions,
   reviewerRequest,
@@ -292,7 +365,7 @@ export function Markdown({
 }: MarkdownProps): ReactElement {
   const plugins: PluggableList = useMemo(() => {
     const list: PluggableList = [remarkGfm];
-    if (fileIndex) list.push(remarkCodeRefs((ref) => resolveCodeRef(ref, fileIndex)) as unknown as Pluggable);
+    if (fileIndex) list.push(remarkCodeRefs((ref) => resolveFileRef(ref, fileIndex)) as unknown as Pluggable);
     if (skills?.size) list.push(remarkSkillRefs(skills) as unknown as Pluggable);
     return list;
   }, [fileIndex, skills]);
@@ -302,7 +375,7 @@ export function Markdown({
   );
   return (
     <DirectiveActionsContext.Provider
-      value={{ postQuestions: onPostQuestions, reviewerRequest, directiveOffsets }}
+      value={{ postQuestions: onPostQuestions, reviewerRequest, directiveOffsets, document }}
     >
       <div className="md">
         <ReactMarkdown remarkPlugins={plugins} components={components} urlTransform={urlTransform}>

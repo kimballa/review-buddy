@@ -94,6 +94,8 @@ export interface TrackedPr {
   position: number;
   /** Head commit SHA last observed by the poller, or empty before the first fetch. */
   headSha: string;
+  /** Tip of the base branch last observed by the poller, or empty before the first fetch. */
+  baseSha: string;
   /** Head commit SHA the agent last reviewed; empty until the first look completes. */
   lastReviewedSha: string;
   /** Login of whoever authored the latest head commit, used in reclassification notes. */
@@ -142,7 +144,15 @@ export interface MessageDetails {
 export type IssueEvent = "created" | "resolved" | IssueResolution;
 
 /** One entry in a PR's conversation thread or activity feed. */
+/** The comparison an agent read, which its line numbers refer to. */
+export interface ReviewedDiff {
+  head: string;
+  /** Base branch commit for a whole-PR diff, or the older commit of an increment. Empty when unknown. */
+  base: string;
+}
+
 export interface ConversationMessage {
+  reviewed?: ReviewedDiff;
   reviewer?: string;
   hasPrompt?: boolean;
   toolCall?: "pending" | "complete" | "unavailable";
@@ -355,6 +365,31 @@ export const ISSUE_RESOLUTION_TITLES: Record<IssueResolution, string> = {
   fixed: "Fixed",
   notWorthFixing: "Not worth fixing",
 };
+
+/** One file's diff in a PR, or why there is none. */
+export type FileDiffResult =
+  | {
+      ok: true;
+      path: string;
+      previousPath?: string;
+      /** True when the PR deletes the file. */
+      removed: boolean;
+      /** Unified-diff hunks; may be empty. */
+      patch: string;
+      /** Explains an empty or partial patch; empty otherwise. */
+      note: string;
+      /** The file in GitHub's review of the PR. */
+      url: string;
+    }
+  | { ok: false; error: string };
+
+/** A file's text at the PR's head, or why there is none. */
+export type FileContentResult =
+  /** `url` shows the file at that commit on GitHub. */
+  { ok: true; path: string; text: string; url: string } | { ok: false; error: string };
+
+/** Whether a file opened in the user's editor. `readOnly` when it is a copy, not the file in their checkout. */
+export type OpenInEditorResult = { ok: true; readOnly: boolean } | { ok: false; error: string };
 
 /** Whether a coding agent's response was queued. */
 export type IssueResponseResult = { ok: true; id: number } | { ok: false; error: string };

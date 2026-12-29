@@ -33,6 +33,7 @@ import { specialistRecovery } from "./specialistRecovery";
 import { toolCalls } from "./toolCalls";
 import { tracking } from "./tracking";
 import { turnPause } from "./turnPause";
+import { viewerTools } from "./viewerTools";
 
 // Explicit imports keep migrations in the Electron main bundle.
 export const migrations = [
@@ -69,6 +70,7 @@ export const migrations = [
   agentThreads,
   supersededThreads,
   platformTip,
+  viewerTools,
 ];
 
 function appliedMigrationNames(db: DatabaseSync): string[] {

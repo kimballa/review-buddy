@@ -11,7 +11,7 @@ Specialists report findings to ReviewBuddy and only request writes when specific
 Each specialist write requires user approval. Include findings whose writes failed or were denied
 in the report.
 
-ReviewBuddy reads four kinds of fenced blocks from your replies. Each block contains one JSON object.
+ReviewBuddy reads these kinds of fenced blocks from your replies. Each block contains one JSON object.
 
 Classification (`recommendation` is one of `approve`, `quickGlance`, `needsReview`, `reject`,
 always about the whole PR; see [bottom-line](../bottom-line/SKILL.md). Sections: `untriaged`, `needsReview`, `quickGlance`, `waitingOnAuthor`; only the
@@ -29,6 +29,34 @@ question. ReviewBuddy shows them as a card; only the reviewer can post them, aft
 ```reviewbuddy-questions
 {"questions": ["Is the backfill safe on the production table size?", "Why does retry ignore the 429 case?"]}
 ```
+
+Changes worth a closer look. Whenever you point the reviewer at code that deserves attention, list
+every place here, directly above the classification block, or last when there is none. ReviewBuddy
+shows a panel whose links open each diff. Give a repo-relative `file` that the PR changes, inclusive
+`line` and `endLine` taken from the patch, and a one-phrase `reason`. Lines count on the head side. For
+deleted lines, use base-side numbers and add `"side": "old"`:
+
+```reviewbuddy-attention
+{"locations": [{"file": "src/orders/service.py", "line": 38, "endLine": 45, "reason": "Debit runs before the status check."}]}
+```
+
+A diff card shows up to 15 lines of one diff inside your reply, where the block appears. Use it for the
+few lines your explanation depends on, instead of quoting the patch. It takes the same fields as one
+location above:
+
+```reviewbuddy-diff
+{"file": "src/orders/service.py", "line": 38, "endLine": 45, "reason": "The new guard."}
+```
+
+A file card invites the reviewer to open a whole file, changed by the PR or not. `line`, `endLine`, and
+`reason` are optional:
+
+```reviewbuddy-file
+{"file": "docs/orders.md", "reason": "Describes the state machine."}
+```
+
+When the reviewer asks to see a change or file, open it with `OpenDiff` or `PreviewFile` instead. In
+prose, write repo-relative paths such as `src/orders/service.py:38`. ReviewBuddy links them to the file.
 
 Additional reviewers are shown when [reviewer selection](../select-reviewers/SKILL.md) exceeds
 the configured automatic reviewer limit. ReviewBuddy builds this card from the selection and starts its listed
