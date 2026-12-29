@@ -6,6 +6,7 @@ import { delimiter, dirname, join } from "node:path";
 import { BrowserWindow, Menu, app, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
 import type { IpcMainInvokeEvent } from "electron";
 import { IPC } from "../shared/api";
+import type { OpenInEditorResult } from "../shared/types";
 import type { ChangeEvent } from "../shared/api";
 import type { GhAuthProblem } from "../shared/ghAuth";
 import { isGithubHttpsUrl } from "../shared/prInput";
@@ -13,6 +14,7 @@ import { SANDBOX_LABELS } from "../shared/settings";
 import { toSectionId } from "../shared/sections";
 import { toThemePreference } from "../shared/theme";
 import { PLATFORM_NAMES } from "../shared/types";
+import type { OpenViewerEvent } from "../shared/viewers";
 import type { CommentLocation, IssueLocation } from "../shared/types";
 import {
   DEFAULT_WINDOW_HEIGHT,
@@ -30,6 +32,7 @@ import { DemoGitHub, seedDemo } from "./demo";
 import { resolveAppPaths } from "../core/paths";
 import { intakeHandlers, startPrIntake } from "../core/mcp/prIntake";
 import type { AppPaths } from "../core/paths";
+import { editorCommand, startEditor } from "../core/editor";
 import { addLogSecret, log } from "../core/log";
 import { ReviewService } from "../core/reviewService";
 import { lockReviewService, serviceOwner, stopRunningService } from "../core/reviewServiceLock";
@@ -99,6 +102,13 @@ function isIssueLocation(value: unknown): value is IssueLocation {
 function broadcast(prKey?: string): void {
   const event: ChangeEvent = prKey ? { prKey } : {};
   for (const window of BrowserWindow.getAllWindows()) window.webContents.send(IPC.changed, event);
+}
+
+/** Shows a diff or file in every window's tabs for the PR; false when there is no window. */
+function openViewer(event: OpenViewerEvent): boolean {
+  const windows = BrowserWindow.getAllWindows();
+  for (const window of windows) window.webContents.send(IPC.openViewer, event);
+  return windows.length > 0;
 }
 
 function demoPaths(): AppPaths {
@@ -199,6 +209,7 @@ async function createService(paths: AppPaths): Promise<ReviewService | undefined
     databasePath: paths.databaseFile,
     demo: DEMO,
     onChange: broadcast,
+    onOpenViewer: openViewer,
   });
 }
 
@@ -361,6 +372,41 @@ function registerIpc(service: ReviewService): void {
   });
   ipcMain.handle(IPC.getPrFiles, (_event, key: unknown) =>
     typeof key === "string" ? service.prFiles(key) : null,
+  );
+  ipcMain.handle(IPC.getFileDiff, (_event, key: unknown, path: unknown) =>
+    typeof key === "string" && typeof path === "string"
+      ? service.fileDiff(key, path)
+      : { ok: false, error: "Invalid file request." },
+  );
+  ipcMain.handle(IPC.getFileContent, (_event, key: unknown, path: unknown) =>
+    typeof key === "string" && typeof path === "string"
+      ? service.fileContent(key, path)
+      : { ok: false, error: "Invalid file request." },
+  );
+  ipcMain.handle(
+    IPC.openInEditor,
+    async (_event, key: unknown, path: unknown, line: unknown): Promise<OpenInEditorResult> => {
+      if (typeof key !== "string" || typeof path !== "string")
+        return { ok: false, error: "Invalid file request." };
+      // Rejects when no app opens these links.
+      const vscode = await app.getApplicationInfoForProtocol("vscode://").catch(() => undefined);
+      const found = await service.fileOnDisk(key, path);
+      if (!found.ok) return found;
+      const command = editorCommand(
+        process.env,
+        vscode?.path ?? "",
+        process.platform,
+        found.file,
+        typeof line === "number" && Number.isSafeInteger(line) && line > 0 ? line : undefined,
+      );
+      if (!command) return { ok: false, error: "No editor found. Set $EDITOR and restart ReviewBuddy." };
+      try {
+        await startEditor(command);
+      } catch {
+        return { ok: false, error: `Could not start ${command[0]}.` };
+      }
+      return { ok: true, readOnly: found.copy };
+    },
   );
   ipcMain.handle(IPC.sendMessage, (_event, key: unknown, text: unknown) =>
     typeof key === "string" && typeof text === "string"

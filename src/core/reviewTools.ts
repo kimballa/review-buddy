@@ -6,6 +6,7 @@ import { MEMORY_NAME } from "./memories";
 import { validateProposal } from "../shared/directives";
 import { MAX_POLL_SECONDS, MIN_POLL_SECONDS } from "../shared/settings";
 import type { ConfigProposal, Issue, Reviewer } from "../shared/types";
+import { parseLocation, type CodeLocation } from "../shared/viewers";
 
 const string = { type: "string" };
 const integer = { type: "integer", minimum: 1 };
@@ -153,6 +154,28 @@ export const startReviewerTool = tool(
   { name: string, focus: string },
   ["name"],
 );
+
+const viewerFields = { file: string, line: integer, endLine: integer };
+export const viewerTools = [
+  tool(
+    "OpenDiff",
+    "Show the user this PR's diff of one changed file in a tab beside the conversation. Use it when the user asks to see a change. Optional inclusive line and endLine scroll to and highlight those lines. They count on the head side, or on the base side with side old, which is for deleted lines.",
+    { ...viewerFields, side: { type: "string", enum: ["new", "old"] } },
+    ["file"],
+  ),
+  tool(
+    "PreviewFile",
+    "Show the user a whole file from the repository, with this PR applied, in a tab beside the conversation. Use it when the user asks to see a file. Optional inclusive line and endLine scroll to and highlight those lines.",
+    viewerFields,
+    ["file"],
+  ),
+];
+
+export function viewerLocation(value: unknown): CodeLocation {
+  const location = parseLocation(argumentsFor(value, ["file", "line", "endLine", "side"]));
+  if (!location) throw new Error("Provide a repository-relative file and a valid line range.");
+  return location;
+}
 
 function argumentsFor(value: unknown, allowed: string[]): Record<string, unknown> {
   if (

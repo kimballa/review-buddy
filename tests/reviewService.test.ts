@@ -21,14 +21,15 @@ import { resolveAppPaths } from "../src/core/paths";
 import { createHash } from "node:crypto";
 import { seedPrompts } from "../src/core/skills";
 import {
-  realpathSync,
-  readFileSync,
-  symlinkSync,
-  renameSync,
   mkdirSync,
-  writeFileSync,
   mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
   rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,6 +47,7 @@ import { GitHubCli, GhCommentError } from "../src/core/github";
 import { log } from "../src/core/log";
 import { loadMemories, saveMemory } from "../src/core/memories";
 import { ReviewService } from "../src/core/reviewService";
+import type { ReviewServiceDeps } from "../src/core/reviewService";
 import { Store } from "../src/core/store";
 
 interface FakePrState {
@@ -229,6 +231,7 @@ function makeService(
   headless = false,
   overrides: string[] = [],
   inactiveAgents: ReviewAgent[] = [],
+  deps: Partial<ReviewServiceDeps> = {},
 ): ReviewService {
   seedPrompts(dir);
   const configFile = new ConfigFile(join(dir, "config.toml"));
@@ -247,6 +250,7 @@ function makeService(
     headless,
     demo: false,
     onChange: () => undefined,
+    ...deps,
   });
 }
 
@@ -4982,4 +4986,65 @@ it("keeps old conversations when an override turns deletion off", async () => {
     vi.useRealTimers();
     store.close();
   }
+});
+
+it("opens diffs and files for the user's requests, and only then", async () => {
+  const store = await Store.open(":memory:");
+  const opened: unknown[] = [];
+  const github = new GitHubCli(async (args, input) => {
+    if (args.some((arg) => arg.includes("/git/trees/"))) return '"docs/guide.md"\n"orders/service.py"\n';
+    if (args.some((arg) => arg.includes("/contents/docs/guide.md?ref=" + pr.head))) return "# Guide\n";
+    return stubGh(args, input);
+  });
+  const service = makeService(store, agent, false, [], [], {
+    github,
+    onOpenViewer: (event) => opened.push(event) > 0,
+  });
+  const key = "o/r#7";
+  const results: unknown[] = [];
+  agent.runTurn = async ({ tools }) => {
+    for (const [tool, args] of [
+      ["OpenDiff", { file: "service.py", line: 12, endLine: 13 }],
+      ["OpenDiff", { file: "docs/guide.md" }],
+      ["PreviewFile", { file: "docs/guide.md" }],
+      ["PreviewFile", { file: "../secrets.md" }],
+    ] as const)
+      results.push(await tools!.call(tool, args).catch((error: Error) => error.message));
+    return { text: "Done", threadId: "" };
+  };
+  await service.addPr("7");
+  await service.turns.whenIdle(key);
+  expect(opened).toEqual([]);
+  results.length = 0;
+  service.sendMessage(key, "Show me the service diff and the guide.");
+  await service.turns.whenIdle(key);
+  expect(results).toEqual([
+    { opened: "orders/service.py" },
+    "This PR does not change docs/guide.md.",
+    { opened: "docs/guide.md" },
+    "../secrets.md does not exist in this PR.",
+  ]);
+  expect(opened).toEqual([
+    { prKey: key, kind: "diff", path: "orders/service.py", range: { start: 12, end: 13, side: "new" } },
+    { prKey: key, kind: "file", path: "docs/guide.md", range: undefined },
+  ]);
+  expect(await service.fileContent(key, "docs/guide.md")).toEqual({
+    ok: true,
+    path: "docs/guide.md",
+    text: "# Guide\n",
+    url: `https://github.com/o/r/blob/${pr.head}/docs/guide.md`,
+  });
+  // Without a checkout, the editor gets a copy that cannot be edited by mistake.
+  const onDisk = await service.fileOnDisk(key, "docs/guide.md");
+  if (!onDisk.ok) throw new Error(onDisk.error);
+  expect(onDisk.copy).toBe(true);
+  expect(readFileSync(onDisk.file, "utf8")).toBe("# Guide\n");
+  expect(statSync(onDisk.file).mode & 0o222).toBe(0);
+  expect(await service.fileDiff(key, "orders/service.py")).toMatchObject({
+    ok: true,
+    removed: false,
+    note: "",
+    url: expect.stringMatching(/^https:\/\/github\.com\/o\/r\/pull\/7\/files#diff-[0-9a-f]{64}$/),
+  });
+  store.close();
 });

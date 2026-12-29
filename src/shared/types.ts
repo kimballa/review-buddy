@@ -356,6 +356,31 @@ export const ISSUE_RESOLUTION_TITLES: Record<IssueResolution, string> = {
   notWorthFixing: "Not worth fixing",
 };
 
+/** One file's diff in a PR, or why there is none. */
+export type FileDiffResult =
+  | {
+      ok: true;
+      path: string;
+      previousPath?: string;
+      /** True when the PR deletes the file. */
+      removed: boolean;
+      /** Unified-diff hunks; may be empty. */
+      patch: string;
+      /** Explains an empty or partial patch; empty otherwise. */
+      note: string;
+      /** The file in GitHub's review of the PR. */
+      url: string;
+    }
+  | { ok: false; error: string };
+
+/** A file's text at the PR's head, or why there is none. */
+export type FileContentResult =
+  /** `url` shows the file at that commit on GitHub. */
+  { ok: true; path: string; text: string; url: string } | { ok: false; error: string };
+
+/** Whether a file opened in the user's editor. `readOnly` when it is a copy, not the file in their checkout. */
+export type OpenInEditorResult = { ok: true; readOnly: boolean } | { ok: false; error: string };
+
 /** Whether a coding agent's response was queued. */
 export type IssueResponseResult = { ok: true; id: number } | { ok: false; error: string };
 

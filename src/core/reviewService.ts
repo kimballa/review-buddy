@@ -2,12 +2,16 @@
 
 import { COULD_NOT_RUN, NOT_SENT, RECOVERY_FAILED } from "./readPrs";
 import { createHash, randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { nextLastCiResult } from "../shared/ciStatus";
-import { findFile, hunkRanges } from "../shared/codeRefs";
+import { encodePath, findFile, hunkRanges, locateFile, repositoryPath } from "../shared/codeRefs";
 import { classifyGhError } from "../shared/ghAuth";
 import type { GhAuthStatus, GhAuthView } from "../shared/ghAuth";
 import type { PrFileIndex } from "../shared/codeRefs";
+import type { OpenViewerEvent } from "../shared/viewers";
+import { hasAllHunks } from "./filePatch";
 import { MIN_LIST_WIDTH } from "../shared/layout";
 import type { UserTagCheck } from "../shared/userTags";
 import type { SettingsResult } from "../shared/settings";
@@ -47,6 +51,8 @@ import type {
   MemoryScope,
   ConversationMessage,
   DeleteOldResult,
+  FileContentResult,
+  FileDiffResult,
   IssueLocation,
   IssueResponse,
   IssueResponseResult,
@@ -69,6 +75,7 @@ import {
   ReviewThreadResumeError,
   USER_STOPPED_TURN,
 } from "./agents/agent";
+import { resolveCheckout } from "./agents/checkout";
 import {
   canonicalCheckout,
   applyConfigChange,
@@ -114,6 +121,8 @@ import {
   configProposal,
   proposeConfigChangeTool,
   issueTools,
+  viewerLocation,
+  viewerTools,
   startReviewerTool,
   issueFields,
   requestedReviewer,
@@ -165,6 +174,8 @@ export interface ReviewServiceDeps {
   demo: boolean;
   /** Called with a PR key when that PR's conversation changes, or with no key for queue-wide changes. */
   onChange: (prKey?: string) => void;
+  /** Shows a diff or file to the user; false when no window is open. Absent without a UI. */
+  onOpenViewer?: (event: OpenViewerEvent) => boolean;
   /** Clock; injectable for tests. */
   now?: () => Date;
 }
@@ -202,6 +213,12 @@ function latestRecommendation(history: ConversationMessage[]): Recommendation | 
     if (recommendation) return recommendation;
   }
   return undefined;
+}
+
+/** A PR's changed files at one head commit, as GitHub lists them and as the index the UI uses. */
+interface PrChanges {
+  files: ChangedFile[];
+  index: PrFileIndex;
 }
 
 type SaveFollowUpIssue = (save: () => Issue, previous?: Issue) => Issue;
@@ -254,7 +271,7 @@ export class ReviewService {
   /** Head SHA for which a catch-up turn was already requested in this process, keyed by PR. */
   private readonly catchUpRequested: Map<string, string> = new Map();
   /** Changed-file lists per PR key, refetched when the stored head moves. */
-  private readonly fileIndexes: Map<string, { headSha: string; index: Promise<PrFileIndex> }> = new Map();
+  private readonly changedFiles: Map<string, { headSha: string; changes: Promise<PrChanges> }> = new Map();
   /** Last observed `gh` auth state, shown as a banner while there is a problem. */
   private ghAuth: GhAuthView = { problem: "none", detail: "", episode: 0 };
   /** In-flight `gh auth status` check, shared by concurrent failures. */
@@ -946,7 +963,7 @@ export class ReviewService {
     this.trackingLifetimes.delete(key);
     this.patchFiles.remove(key);
     this.catchUpRequested.delete(key);
-    this.fileIndexes.delete(key);
+    this.changedFiles.delete(key);
     for (const { request, decide } of this.permissions.values()) {
       if (request.key === key) decide(false);
     }
@@ -1131,26 +1148,38 @@ export class ReviewService {
    * @returns The file index, or null when the PR is unknown, has no head yet, or GitHub fails.
    */
   async prFiles(key: string): Promise<PrFileIndex | null> {
+    return (await this.prChanges(key))?.index ?? null;
+  }
+
+  private async prChanges(key: string): Promise<PrChanges | null> {
     const pr: TrackedPr | undefined = this.deps.store.getPr(key);
     if (!pr || !pr.headSha) return null;
-    let cached = this.fileIndexes.get(key);
+    let cached = this.changedFiles.get(key);
     if (!cached || cached.headSha !== pr.headSha) {
-      cached = { headSha: pr.headSha, index: this.loadFileIndex(pr) };
-      this.fileIndexes.set(key, cached);
+      cached = { headSha: pr.headSha, changes: this.loadChanges(pr) };
+      this.changedFiles.set(key, cached);
     }
     try {
-      return await cached.index;
+      return await cached.changes;
     } catch (error: unknown) {
-      if (this.fileIndexes.get(key) === cached) this.fileIndexes.delete(key);
+      if (this.changedFiles.get(key) === cached) this.changedFiles.delete(key);
       log.error("gh", `listing changed files failed for ${key}`, error);
       await this.noteGhFailure(error, false);
       return null;
     }
   }
 
-  private async loadFileIndex(pr: TrackedPr): Promise<PrFileIndex> {
-    const files: ChangedFile[] = await this.deps.github.fetchChangedFiles(refOf(pr), pr.headSha);
-    return {
+  private async loadChanges(pr: TrackedPr): Promise<PrChanges> {
+    const { github } = this.deps;
+    const [files, paths] = await Promise.all([
+      github.fetchChangedFiles(refOf(pr), pr.headSha),
+      // Without the list, only changed files can be viewed.
+      github.fetchFilePaths(refOf(pr), pr.headSha).catch((error: unknown): string[] => {
+        log.warn("gh", `listing repository files failed for ${pr.key}: ${String(error)}`);
+        return [];
+      }),
+    ]);
+    const index: PrFileIndex = {
       repo: pr.repo,
       number: pr.number,
       headSha: pr.headSha,
@@ -1160,7 +1189,94 @@ export class ReviewService {
         removed: file.status === "removed",
         hunks: hunkRanges(file.patch),
       })),
+      paths,
+      checkout: this.config.repositories[pr.repo.toLowerCase()]?.workingDirectory,
     };
+    return { files, index };
+  }
+
+  /**
+   * Returns the diff of one changed file.
+   *
+   * @param key PR key.
+   * @param path Path of the file, or a unique suffix of it.
+   */
+  async fileDiff(key: string, path: string): Promise<FileDiffResult> {
+    const changes = await this.prChanges(key);
+    if (!changes)
+      return { ok: false, error: "Could not load this PR's changed files. Sync the PR and try again." };
+    const { files, index } = changes;
+    const target = findFile(repositoryPath(path, index), index.files);
+    const file = target && files.find((file) => file.path === target.path);
+    if (!file) return { ok: false, error: `This PR does not change ${path}.` };
+    const { previousPath, status, patch, additions, deletions } = file;
+    const note = patch
+      ? hasAllHunks(file)
+        ? ""
+        : "GitHub returned only part of this diff."
+      : additions === 0 && deletions === 0 && status === "renamed"
+        ? "The file moved without other changes."
+        : "GitHub has no text diff for this file. It may be empty, binary or too large.";
+    return {
+      ok: true,
+      path: file.path,
+      ...(previousPath && { previousPath }),
+      removed: status === "removed",
+      patch,
+      note,
+      url: `https://github.com/${index.repo}/pull/${index.number}/files#${target.anchor}`,
+    };
+  }
+
+  /**
+   * Returns a file's text at the PR's head.
+   *
+   * @param key PR key.
+   * @param path Path of the file. A changed file can also be named by a unique suffix.
+   */
+  async fileContent(key: string, path: string): Promise<FileContentResult> {
+    const pr = this.deps.store.getPr(key);
+    const index = await this.prFiles(key);
+    if (!pr || !index)
+      return { ok: false, error: "Could not load this PR's files. Sync the PR and try again." };
+    const found = locateFile(path, index);
+    if (!found) return { ok: false, error: `${path} does not exist in this PR.` };
+    try {
+      const text = await this.deps.github.fetchFile(refOf(pr), index.headSha, found);
+      if (text.includes("\0")) return { ok: false, error: `${found} is a binary file.` };
+      const url = `https://github.com/${index.repo}/blob/${index.headSha}/${encodePath(found)}`;
+      return { ok: true, path: found, text, url };
+    } catch (error: unknown) {
+      if (/MAXBUFFER/.test(String(error))) return { ok: false, error: `${found} is too large to show.` };
+      await this.noteGhFailure(error, false);
+      return { ok: false, error: `Could not load ${found} from GitHub.` };
+    }
+  }
+
+  /**
+   * Finds a file on disk with the text it has at the PR's head, for the user's editor.
+   *
+   * @returns The file in the configured checkout, or a read-only copy when the checkout differs.
+   */
+  async fileOnDisk(
+    key: string,
+    path: string,
+  ): Promise<{ ok: true; file: string; copy: boolean } | { ok: false; error: string }> {
+    const content = await this.fileContent(key, path);
+    if (!content.ok) return content;
+    const repo = this.deps.store.getPr(key)?.repo.toLowerCase() ?? "";
+    const checkout = this.config.repositories[repo]?.workingDirectory;
+    if (checkout) {
+      try {
+        const file = join(await resolveCheckout(checkout, process.cwd()), content.path);
+        if ((await readFile(file, "utf8")) === content.text) return { ok: true, file, copy: false };
+      } catch {
+        // The checkout is unavailable or lacks the file.
+      }
+    }
+    const file = join(await mkdtemp(join(tmpdir(), "ReviewBuddy-file-")), basename(content.path));
+    await writeFile(file, content.text, { mode: 0o444 });
+    return { ok: true, file, copy: true };
   }
 
   private readonly knownSkills = new Set<string>();
@@ -2965,7 +3081,7 @@ export class ReviewService {
       specs: reviewer
         ? issueTools
         : [
-            ...(pr ? [...issueTools, startReviewerTool] : []),
+            ...(pr ? [...issueTools, ...viewerTools, startReviewerTool] : []),
             listReviewersTool,
             proposeConfigChangeTool,
             setupMcpTool,
@@ -3037,6 +3153,11 @@ export class ReviewService {
         }
         if (!pr) throw new Error("No PR attached.");
         if (tool === "ListIssues") return this.issues(key);
+        if (!reviewer && (tool === "OpenDiff" || tool === "PreviewFile")) {
+          // Tabs that open while nobody asked would interrupt what the user is reading.
+          if (!chat) throw new Error("Only available when answering the user. Use a card in your reply.");
+          return this.showViewer(key, tool, args);
+        }
         if (tool === "StartReviewer" && chat) {
           const { selected, detail } = requestedReviewer(args, available, pr.repo);
           const task = this.startChatReviewer(pr, wave, signal, selected, detail);
@@ -3103,6 +3224,20 @@ export class ReviewService {
         return issue;
       },
     };
+  }
+
+  /** Opens a tab at the agent's request. */
+  private async showViewer(key: string, tool: "OpenDiff" | "PreviewFile", args: unknown): Promise<object> {
+    const { file, range } = viewerLocation(args);
+    const index = await this.prFiles(key);
+    if (!index) throw new Error("Could not load this PR's files.");
+    const diff = tool === "OpenDiff";
+    const path = diff ? findFile(repositoryPath(file, index), index.files)?.path : locateFile(file, index);
+    if (!path)
+      throw new Error(diff ? `This PR does not change ${file}.` : `${file} does not exist in this PR.`);
+    if (!this.deps.onOpenViewer?.({ prKey: key, kind: diff ? "diff" : "file", path, range }))
+      throw new Error("No ReviewBuddy window is open. Use a card in your reply.");
+    return { opened: path };
   }
 
   private async runAgent(

@@ -1,6 +1,6 @@
 // Right-pane view of one PR: header with summary, the agent conversation and activity feed, and a composer.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TipCard } from "./TipCard";
 import { WarningIcon } from "./icons/WarningIcon";
 import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject } from "react";
@@ -27,7 +27,13 @@ import type {
   TrackedPr,
 } from "../../../shared/types";
 import { ciIndicator } from "../../../shared/ciStatus";
-import { resolveCodeRef, type PrFileIndex } from "../../../shared/codeRefs";
+import { findFile, locateFile, repositoryPath, resolveCodeRef } from "../../../shared/codeRefs";
+import type { PrFileIndex } from "../../../shared/codeRefs";
+import { closeViewer, hideViewer, keepViewer, openViewer, viewerTitle } from "../../../shared/viewers";
+import type { ViewerTabs, ViewerTarget } from "../../../shared/viewers";
+import { ViewerContext } from "../viewerContext";
+import { DiffViewer } from "./DiffViewer";
+import { FileViewer } from "./FileViewer";
 import { parseIssueDiscussion, type DiscussedIssue } from "../../../shared/issueDiscussion";
 import { composerKeyAction } from "../../../shared/composerKeys";
 import type { ComposerKeyAction } from "../../../shared/composerKeys";
@@ -71,6 +77,9 @@ export interface ConversationPaneProps {
   attach: (issue?: Issue) => void;
   onClose: () => void;
   onSetChatDone: (done: boolean) => void;
+  /** Diff and file tabs of this PR. */
+  viewers: ViewerTabs;
+  updateViewers: (key: string, update: (tabs: ViewerTabs) => ViewerTabs) => void;
   /** Its conversation, oldest first; undefined while it loads. */
   messages: ConversationMessage[] | undefined;
   /** Agent activity for the PR, if any. */
@@ -470,6 +479,8 @@ export function ConversationPane({
   attach,
   onClose,
   onSetChatDone,
+  viewers,
+  updateViewers,
   messages: allMessages,
   activity,
   permissions,
@@ -509,6 +520,8 @@ export function ConversationPane({
   const requestedUpdateId = reviewUpdate?.messageId;
   const unreadUpdateId = "reviewUpdateMessageId" in pr ? pr.reviewUpdateMessageId : undefined;
   const showIssues = choice === "issues";
+  const viewing = viewers.active !== undefined;
+  const showThread = !showIssues && !viewing;
   const open = issues.filter((i) => i.status === "open").length;
   const reviewers = new Map<string, string>();
   const nativeStatuses = new Map<string, string>();
@@ -531,7 +544,7 @@ export function ConversationPane({
   const reviewerId = reviewers.has(choice) ? choice : "";
   const chatPermissions = permissions.filter(({ conversationId }) => conversationId === reviewerId);
   const revealApproval =
-    !showIssues && !approvalChat?.timedOut && chatPermissions.some(({ id }) => id === approvalChat?.id);
+    showThread && !approvalChat?.timedOut && chatPermissions.some(({ id }) => id === approvalChat?.id);
   const timeoutRef = useRef<HTMLDivElement>(null);
   const approvalRef = useRef<HTMLElement>(null);
   const reviewUpdateRef = useRef<HTMLDivElement>(null);
@@ -572,9 +585,9 @@ export function ConversationPane({
       )?.id
     : undefined;
   const timeoutTargetId = requestedTimeoutId ?? focusedTimeout?.id;
-  const revealTimeout = !showIssues && messages?.some(({ id }) => id === timeoutTargetId);
+  const revealTimeout = showThread && messages?.some(({ id }) => id === timeoutTargetId);
   const revealReviewUpdate =
-    !showIssues && !reviewerId && messages?.some(({ id }) => id === requestedUpdateId);
+    showThread && !reviewerId && messages?.some(({ id }) => id === requestedUpdateId);
   const repo = attached ? pr.repo.toLowerCase() : "";
   const entries: Array<{ message: ConversationMessage; reasoning?: string[] }> = [];
   for (const message of messages ?? []) {
@@ -596,6 +609,7 @@ export function ConversationPane({
   const paused = !reviewerId && activity?.paused;
   function select(id: string): void {
     if (reviewers.has(id)) setTabs((current) => (current.includes(id) ? current : [...current, id]));
+    updateViewers(pr.key, hideViewer);
     setChoice(id);
     setTargetIssue(undefined);
   }
@@ -615,6 +629,29 @@ export function ConversationPane({
     const thread = threadRef.current;
     if (thread && followThread.current) thread.scrollTop = thread.scrollHeight;
   }, []);
+
+  const headSha = attached ? pr.headSha : "";
+  const viewerActions = useMemo(
+    () => ({
+      prKey: pr.key,
+      headSha,
+      open: ({ kind, path, range }: ViewerTarget, preview?: boolean): void => {
+        // An agent can write one path in several ways. They share a tab.
+        const found =
+          fileIndex &&
+          (kind === "diff"
+            ? findFile(repositoryPath(path, fileIndex), fileIndex.files)?.path
+            : locateFile(path, fileIndex));
+        updateViewers(pr.key, (tabs) => openViewer(tabs, { kind, path: found || path, range }, preview));
+      },
+      onGrow: followDetails,
+    }),
+    [pr.key, headSha, fileIndex, updateViewers, followDetails],
+  );
+  const viewerTabRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    viewerTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [viewers.active]);
 
   // Newest message already present when this PR's conversation loaded; only later ones animate in,
   // so the first render and switching PRs never animate. Set during render (not in an effect) so
@@ -639,7 +676,7 @@ export function ConversationPane({
   const animatingAppend: boolean = lastId > appendedAfter;
   // Messages loaded when opening the PR still use the card's jump to the unread reply.
   const liveUpdateId =
-    !showIssues &&
+    showThread &&
     !reviewerId &&
     baseline &&
     unreadUpdateId !== undefined &&
@@ -677,7 +714,7 @@ export function ConversationPane({
     };
     frame = requestAnimationFrame(follow);
     return () => cancelAnimationFrame(frame);
-  }, [lastId, pr.key, reviewerId, animatingAppend, running, showIssues]);
+  }, [lastId, pr.key, reviewerId, animatingAppend, running, showThread]);
 
   useLayoutEffect(() => {
     const notice = timeoutRef.current;
@@ -852,6 +889,7 @@ export function ConversationPane({
   }
 
   function typeInComposer(event: KeyboardEvent<HTMLElement>): void {
+    if (viewing) return;
     const box = composerRef.current;
     if (
       !box ||
@@ -894,388 +932,436 @@ export function ConversationPane({
   const workingText = `${reviewer || agentName} is ${!reviewerId && activity?.stopping ? "stopping" : "working"}${queueStatus}`;
 
   return (
-    <section className="content" aria-label={`Conversation for ${pr.key}`} onKeyDown={typeInComposer}>
-      <header className="pr-header">
-        <h1>{pr.title}</h1>
-        <div className="meta">
-          {attached && (
-            <>
-              {" "}
-              <PrLink url={pr.url} prKey={pr.key} text={pr.key} />
-              <span>@{pr.author}</span>
-              <span className="chip">{SECTION_TITLES[pr.section]}</span>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <CiIndicator status={pr.ciStatus} lastResult={pr.lastCiResult} detail={pr.ciDetail} />
-                {ciIndicator(pr.ciStatus, pr.lastCiResult, pr.ciDetail).label}
-              </span>
-              {pr.threadsTotal > 0 && (
-                <span>
-                  {pr.threadsUnresolved} of {pr.threadsTotal} threads unresolved
-                </span>
-              )}
-              {issues.length > 0 && (
-                <span>
-                  {open} / {issues.length} local issues open
-                </span>
-              )}
-              <TagChips pr={pr} />
-            </>
-          )}
-          <span className="actions">
+    <ViewerContext value={viewerActions}>
+      <section className="content" aria-label={`Conversation for ${pr.key}`} onKeyDown={typeInComposer}>
+        <header className="pr-header">
+          <h1>{pr.title}</h1>
+          <div className="meta">
             {attached && (
               <>
-                <Tooltip content={canSync ? "Poll GitHub now" : ""}>
-                  <button
-                    className={`btn sync${syncing ? " busy" : ""}`}
-                    onClick={sync}
-                    disabled={!canSync || syncing}
-                    aria-busy={syncing}
-                  >
-                    <SyncIcon className="sync-icon" />
-                    Sync
-                  </button>
-                </Tooltip>
-                <button className="btn" onClick={() => void window.reviewBuddy.openExternal(pr.url)}>
-                  <GitHubIcon />
-                  GitHub
-                </button>
+                {" "}
+                <PrLink url={pr.url} prKey={pr.key} text={pr.key} />
+                <span>@{pr.author}</span>
+                <span className="chip">{SECTION_TITLES[pr.section]}</span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <CiIndicator status={pr.ciStatus} lastResult={pr.lastCiResult} detail={pr.ciDetail} />
+                  {ciIndicator(pr.ciStatus, pr.lastCiResult, pr.ciDetail).label}
+                </span>
+                {pr.threadsTotal > 0 && (
+                  <span>
+                    {pr.threadsUnresolved} of {pr.threadsTotal} threads unresolved
+                  </span>
+                )}
+                {issues.length > 0 && (
+                  <span>
+                    {open} / {issues.length} local issues open
+                  </span>
+                )}
+                <TagChips pr={pr} />
               </>
             )}
-            {!attached && (
-              <button className="btn" type="button" onClick={() => onSetChatDone(!pr.done)}>
-                <ArchiveIcon />
-                {pr.done ? "Unarchive" : "Archive"}
-              </button>
-            )}
-            {attached && (
-              <Tooltip
-                content={
-                  activity?.running
-                    ? "Stop the running turn to reset this conversation"
-                    : "Reset conversation"
-                }
-              >
+            <span className="actions">
+              {attached && (
+                <>
+                  <Tooltip content={canSync ? "Poll GitHub now" : ""}>
+                    <button
+                      className={`btn sync${syncing ? " busy" : ""}`}
+                      onClick={sync}
+                      disabled={!canSync || syncing}
+                      aria-busy={syncing}
+                    >
+                      <SyncIcon className="sync-icon" />
+                      Sync
+                    </button>
+                  </Tooltip>
+                  <button className="btn" onClick={() => void window.reviewBuddy.openExternal(pr.url)}>
+                    <GitHubIcon />
+                    GitHub
+                  </button>
+                </>
+              )}
+              {!attached && (
+                <button className="btn" type="button" onClick={() => onSetChatDone(!pr.done)}>
+                  <ArchiveIcon />
+                  {pr.done ? "Unarchive" : "Archive"}
+                </button>
+              )}
+              {attached && (
+                <Tooltip
+                  content={
+                    activity?.running
+                      ? "Stop the running turn to reset this conversation"
+                      : "Reset conversation"
+                  }
+                >
+                  <button
+                    className="btn icon"
+                    aria-label="Reset conversation"
+                    disabled={activity?.running}
+                    onClick={() => void window.reviewBuddy.resetConversation(pr.key)}
+                  >
+                    <ResetIcon />
+                  </button>
+                </Tooltip>
+              )}
+              <Tooltip content={conversationsLabel}>
                 <button
                   className="btn icon"
-                  aria-label="Reset conversation"
-                  disabled={activity?.running}
-                  onClick={() => void window.reviewBuddy.resetConversation(pr.key)}
+                  aria-label={conversationsLabel}
+                  popoverTarget="conversations"
+                  disabled={reviewers.size === 0}
                 >
-                  <ResetIcon />
+                  <ConversationsIcon />
                 </button>
               </Tooltip>
-            )}
-            <Tooltip content={conversationsLabel}>
-              <button
-                className="btn icon"
-                aria-label={conversationsLabel}
-                popoverTarget="conversations"
-                disabled={reviewers.size === 0}
-              >
-                <ConversationsIcon />
-              </button>
-            </Tooltip>
-            {hiddenConversationCount > 0 && (
-              <span className="badge-count" aria-hidden="true">
-                {hiddenConversationCount}
-              </span>
-            )}
-            <Tooltip content={attached ? "Close review" : "Close conversation"}>
-              <button
-                className="btn icon"
-                aria-label={attached ? "Close review" : "Close conversation"}
-                onClick={onClose}
-              >
-                ×
-              </button>
-            </Tooltip>
-            <div
-              popover="auto"
-              id="conversations"
-              className="popup"
-              onClick={(e) => e.currentTarget.hidePopover()}
-            >
-              <button aria-pressed={!reviewerId && !showIssues} onClick={() => select("")}>
-                ReviewBuddy (main)
-              </button>
-              {[...reviewers].map(([id, name]) => (
-                <button key={id} aria-pressed={id === reviewerId} onClick={() => select(id)}>
-                  <span>
-                    {name}
-                    {nativeStatuses.has(id) && ` · ${nativeStatuses.get(id)}`}
-                  </span>
-                  {!visibleTabs.includes(id) && (
-                    <span className="conversation-dot" role="img" aria-label="No open tab" />
-                  )}
-                </button>
-              ))}
-              <button
-                className="popup-action"
-                onClick={() => setTabs((current) => [...new Set([...current, ...reviewers.keys()])])}
-              >
-                Open all reviewers
-              </button>
-            </div>
-          </span>
-        </div>
-        {attached && pr.summary && (
-          <div className="summary">
-            <div className="summary-label">Summary</div>
-            <Markdown source={pr.summary} fileIndex={fileIndex} />
-          </div>
-        )}
-      </header>
-      <nav className="review-tabs" aria-label="Review tabs">
-        <button aria-pressed={!reviewerId && !showIssues} onClick={() => select("")}>
-          Agent
-          {needsApproval.has("") ? (
-            <ApprovalDot />
-          ) : (
-            timedOutChats.has("") && <ApprovalDot label="Permission escalation timed out" />
-          )}
-        </button>
-        {attached && (
-          <button aria-pressed={showIssues} onClick={() => select("issues")}>
-            Issues{open > 0 && " · " + open}
-          </button>
-        )}
-        {visibleTabs.map((id) => (
-          <span key={id}>
-            <button aria-pressed={reviewerId === id} onClick={() => select(id)}>
-              {reviewers.get(id)}
-              {needsApproval.has(id) ? (
-                <ApprovalDot />
-              ) : (
-                timedOutChats.has(id) && <ApprovalDot label="Permission escalation timed out" />
+              {hiddenConversationCount > 0 && (
+                <span className="badge-count" aria-hidden="true">
+                  {hiddenConversationCount}
+                </span>
               )}
-            </button>
-            {tabs.includes(id) && !needsApproval.has(id) && !timedOutChats.has(id) && (
-              <button
-                aria-label={"Close " + reviewers.get(id)}
-                onClick={() => {
-                  setTabs(tabs.filter((t) => t !== id));
-                  if (reviewerId === id) select("");
-                }}
+              <Tooltip content={attached ? "Close review" : "Close conversation"}>
+                <button
+                  className="btn icon"
+                  aria-label={attached ? "Close review" : "Close conversation"}
+                  onClick={onClose}
+                >
+                  ×
+                </button>
+              </Tooltip>
+              <div
+                popover="auto"
+                id="conversations"
+                className="popup"
+                onClick={(e) => e.currentTarget.hidePopover()}
               >
-                ×
-              </button>
-            )}
-          </span>
-        ))}
-      </nav>
-      {attached && showIssues ? (
-        <Issues
-          prKey={pr.key}
-          repo={pr.repo}
-          headSha={pr.headSha}
-          issues={issues}
-          targetId={targetIssue}
-          fileIndex={fileIndex}
-          discuss={(issue) => {
-            attach(issue);
-            select("");
-            requestAnimationFrame(() => composerRef.current?.focus());
-          }}
-          post={onPostComment}
-        />
-      ) : (
-        <>
-          <div
-            id="conversation"
-            className="thread"
-            ref={threadRef}
-            tabIndex={0}
-            aria-live="polite"
-            onScroll={(event) => {
-              const thread = event.currentTarget;
-              followThread.current = thread.scrollHeight - thread.scrollTop - thread.clientHeight <= 24;
-            }}
-          >
-            {messages?.length === 0 && (
-              <div className="msg activity">
-                {attached ? "No activity yet." : "Send a message to start a conversation with ReviewBuddy."}
+                <button aria-pressed={!reviewerId && showThread} onClick={() => select("")}>
+                  ReviewBuddy (main)
+                </button>
+                {[...reviewers].map(([id, name]) => (
+                  <button key={id} aria-pressed={id === reviewerId && !viewing} onClick={() => select(id)}>
+                    <span>
+                      {name}
+                      {nativeStatuses.has(id) && ` · ${nativeStatuses.get(id)}`}
+                    </span>
+                    {!visibleTabs.includes(id) && (
+                      <span className="conversation-dot" role="img" aria-label="No open tab" />
+                    )}
+                  </button>
+                ))}
+                <button
+                  className="popup-action"
+                  onClick={() => setTabs((current) => [...new Set([...current, ...reviewers.keys()])])}
+                >
+                  Open all reviewers
+                </button>
               </div>
+            </span>
+          </div>
+          {attached && pr.summary && (
+            <div className="summary">
+              <div className="summary-label">Summary</div>
+              <Markdown source={pr.summary} fileIndex={fileIndex} />
+            </div>
+          )}
+        </header>
+        <nav className="review-tabs" aria-label="Review tabs">
+          <button aria-pressed={!reviewerId && showThread} onClick={() => select("")}>
+            Agent
+            {needsApproval.has("") ? (
+              <ApprovalDot />
+            ) : (
+              timedOutChats.has("") && <ApprovalDot label="Permission escalation timed out" />
             )}
-            {entries.map(({ message, reasoning }) => {
-              const entering =
-                !message.recoveredPermissionTimeout && message.id > appendedAfter && !settled.has(message.id);
-              const timeoutTarget = revealTimeout && message.id === timeoutTargetId;
-              return (
-                <div
-                  key={
-                    message.permissionTimeoutRequestId === undefined
-                      ? message.id
-                      : `permission-timeout:${message.permissionTimeoutRequestId}`
-                  }
-                  ref={
-                    timeoutTarget
-                      ? timeoutRef
-                      : message.id === reviewUpdateMessageId
-                        ? reviewUpdateRef
-                        : undefined
-                  }
-                  role={message.role === "agent" ? "article" : undefined}
-                  tabIndex={message.role === "agent" || message.role === "system" ? -1 : undefined}
-                  className={`msg-slot${entering ? " enter" : ""}`}
-                  onAnimationEnd={(event) => {
-                    if (event.target === event.currentTarget) {
-                      setSettled((ids) => new Set(ids).add(message.id));
-                    }
+          </button>
+          {attached && (
+            <button aria-pressed={showIssues && !viewing} onClick={() => select("issues")}>
+              Issues{open > 0 && " · " + open}
+            </button>
+          )}
+          {visibleTabs.map((id) => (
+            <span key={id}>
+              <button aria-pressed={reviewerId === id && !viewing} onClick={() => select(id)}>
+                {reviewers.get(id)}
+                {needsApproval.has(id) ? (
+                  <ApprovalDot />
+                ) : (
+                  timedOutChats.has(id) && <ApprovalDot label="Permission escalation timed out" />
+                )}
+              </button>
+              {tabs.includes(id) && !needsApproval.has(id) && !timedOutChats.has(id) && (
+                <button
+                  aria-label={"Close " + reviewers.get(id)}
+                  onClick={() => {
+                    setTabs(tabs.filter((t) => t !== id));
+                    if (reviewerId === id) select("");
                   }}
                 >
-                  <div className="msg-clip">
-                    {reasoning ? (
-                      <details className="reasoning">
-                        <summary>Reasoning</summary>
-                        <ReactMarkdown
-                          allowedElements={["p", "strong", "em", "ul", "ol", "li", "pre", "code", "br"]}
-                          unwrapDisallowed
-                        >
-                          {reasoning.join("\n\n")}
-                        </ReactMarkdown>
-                      </details>
-                    ) : timedOutIds.has(message.id) ? (
-                      <PermissionTimeoutMessage message={message} />
-                    ) : message.role === "activity" && message.body === REPO_NOT_CONFIGURED ? (
-                      <RepoSetupCard repo={repo} onAdd={onAddRepo} />
-                    ) : message.role === "activity" && message.body === CHECKOUT_NOT_USED ? (
-                      <CheckoutNotUsedCard
-                        onRestart={() => void window.reviewBuddy.resetConversation(pr.key, true)}
+                  ×
+                </button>
+              )}
+            </span>
+          ))}
+          {viewers.tabs.map((tab) => {
+            const { id, path, preview } = tab;
+            const active = id === viewers.active;
+            const title = viewerTitle(tab);
+            return (
+              <span key={id} data-preview={preview || undefined}>
+                <Tooltip content={preview ? `${path} · Double-click to keep this tab` : path}>
+                  <button
+                    ref={active ? viewerTabRef : undefined}
+                    aria-pressed={active}
+                    onClick={() => updateViewers(pr.key, (tabs) => ({ ...tabs, active: id }))}
+                    onDoubleClick={() => updateViewers(pr.key, (tabs) => keepViewer(tabs, id))}
+                  >
+                    {title}
+                  </button>
+                </Tooltip>
+                <button
+                  aria-label={"Close " + title}
+                  onClick={() => updateViewers(pr.key, (tabs) => closeViewer(tabs, id))}
+                >
+                  ×
+                </button>
+              </span>
+            );
+          })}
+        </nav>
+        {viewers.tabs.map((tab) => (
+          <section
+            key={tab.id}
+            className="viewer"
+            aria-label={viewerTitle(tab)}
+            hidden={tab.id !== viewers.active}
+          >
+            {tab.kind === "diff" ? <DiffViewer tab={tab} /> : <FileViewer tab={tab} />}
+          </section>
+        ))}
+        {/* Stays mounted behind a diff or file, so that it keeps its scroll position. */}
+        <div className="conversation-view" hidden={viewing}>
+          {attached && showIssues ? (
+            <Issues
+              prKey={pr.key}
+              repo={pr.repo}
+              headSha={pr.headSha}
+              issues={issues}
+              targetId={targetIssue}
+              fileIndex={fileIndex}
+              discuss={(issue) => {
+                attach(issue);
+                select("");
+                requestAnimationFrame(() => composerRef.current?.focus());
+              }}
+              post={onPostComment}
+            />
+          ) : (
+            <>
+              <div
+                id="conversation"
+                className="thread"
+                ref={threadRef}
+                tabIndex={0}
+                aria-live="polite"
+                onScroll={(event) => {
+                  const thread = event.currentTarget;
+                  followThread.current = thread.scrollHeight - thread.scrollTop - thread.clientHeight <= 24;
+                }}
+              >
+                {messages?.length === 0 && (
+                  <div className="msg activity">
+                    {attached
+                      ? "No activity yet."
+                      : "Send a message to start a conversation with ReviewBuddy."}
+                  </div>
+                )}
+                {entries.map(({ message, reasoning }) => {
+                  const entering =
+                    !message.recoveredPermissionTimeout &&
+                    message.id > appendedAfter &&
+                    !settled.has(message.id);
+                  const timeoutTarget = revealTimeout && message.id === timeoutTargetId;
+                  return (
+                    <div
+                      key={
+                        message.permissionTimeoutRequestId === undefined
+                          ? message.id
+                          : `permission-timeout:${message.permissionTimeoutRequestId}`
+                      }
+                      ref={
+                        timeoutTarget
+                          ? timeoutRef
+                          : message.id === reviewUpdateMessageId
+                            ? reviewUpdateRef
+                            : undefined
+                      }
+                      role={message.role === "agent" ? "article" : undefined}
+                      tabIndex={message.role === "agent" || message.role === "system" ? -1 : undefined}
+                      className={`msg-slot${entering ? " enter" : ""}`}
+                      onAnimationEnd={(event) => {
+                        if (event.target === event.currentTarget) {
+                          setSettled((ids) => new Set(ids).add(message.id));
+                        }
+                      }}
+                    >
+                      <div className="msg-clip">
+                        {reasoning ? (
+                          <details className="reasoning">
+                            <summary>Reasoning</summary>
+                            <ReactMarkdown
+                              allowedElements={["p", "strong", "em", "ul", "ol", "li", "pre", "code", "br"]}
+                              unwrapDisallowed
+                            >
+                              {reasoning.join("\n\n")}
+                            </ReactMarkdown>
+                          </details>
+                        ) : timedOutIds.has(message.id) ? (
+                          <PermissionTimeoutMessage message={message} />
+                        ) : message.role === "activity" && message.body === REPO_NOT_CONFIGURED ? (
+                          <RepoSetupCard repo={repo} onAdd={onAddRepo} />
+                        ) : message.role === "activity" && message.body === CHECKOUT_NOT_USED ? (
+                          <CheckoutNotUsedCard
+                            onRestart={() => void window.reviewBuddy.resetConversation(pr.key, true)}
+                          />
+                        ) : (
+                          <MessageView
+                            message={message}
+                            issue={issues.find(({ id }) => id === message.issueId)}
+                            agentName={reviewer || agentName}
+                            select={select}
+                            onOpenIssue={(id) => {
+                              select("issues");
+                              setTargetIssue(id);
+                            }}
+                            fileIndex={fileIndex}
+                            queued={activity?.queuedMessageIds.includes(message.id) ?? false}
+                            beforeReset={message.id < resetId}
+                            onPostQuestions={attached ? onPostComment : undefined}
+                            skills={skills}
+                            reducedMotion={reducedMotion}
+                            followDetails={followDetails}
+                            entering={entering}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                {running && (
+                  <div className="status">
+                    <div className="msg-clip">
+                      <StatusText key={reviewerId} text={workingText} animate={!reducedMotion} working>
+                        {workingText}
+                      </StatusText>
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div>
+                {!reviewer && !!allMessages?.length && (
+                  <TipCard
+                    conversation={pr.key}
+                    follow={followDetails}
+                    lastReply={allMessages.findLast((m) => m.role === "agent")?.id}
+                  />
+                )}
+                {chatPermissions.length > 0 && (
+                  <div className="chat-permissions" aria-label="Pending agent approvals">
+                    {chatPermissions.map((request) => (
+                      <PermissionCard
+                        key={request.id}
+                        request={request}
+                        ref={request.id === approvalChat?.id ? approvalRef : undefined}
                       />
+                    ))}
+                  </div>
+                )}
+                {attachment && !reviewer && (
+                  <div className="issue-attachment">
+                    <span>
+                      Discuss · {attachment.code || "#" + attachment.id} · {attachment.body}
+                    </span>
+                    <button className="btn icon" aria-label="Remove attachment" onClick={() => attach()}>
+                      ×
+                    </button>
+                  </div>
+                )}
+                <div className="composer">
+                  <div className="composer-input">
+                    {picker.menu}
+                    <textarea
+                      ref={composerRef}
+                      disabled={!!reviewer}
+                      value={reviewer ? "" : draft}
+                      placeholder={
+                        reviewer
+                          ? "Read-only conversation"
+                          : attachment
+                            ? `Discuss this issue… (${NEWLINE_HINT} to send)`
+                            : !attached
+                              ? "Message ReviewBuddy…"
+                              : `Ask ${agentName} about this PR… (↵ to send, ${NEWLINE_HINT} for a new line)`
+                      }
+                      aria-label="Message the agent"
+                      aria-autocomplete="list"
+                      aria-controls={picker.listId}
+                      aria-activedescendant={picker.activeId}
+                      onBlur={picker.close}
+                      onSelect={(event) => picker.select(event.currentTarget)}
+                      onChange={(event) => picker.edit(event.currentTarget)}
+                      onKeyDown={(event) => {
+                        if (picker.handleKey(event)) return;
+                        const action: ComposerKeyAction = composerKeyAction({
+                          key: event.key,
+                          isComposing: event.nativeEvent.isComposing,
+                          keyCode: event.keyCode,
+                          metaKey: event.metaKey,
+                          ctrlKey: event.ctrlKey,
+                          shiftKey: event.shiftKey,
+                        });
+                        if (action === "none") return;
+                        event.preventDefault();
+                        if (action === "submit") {
+                          send();
+                          return;
+                        }
+                        // Cmd/Ctrl+Enter insert nothing natively, so add the newline at the caret ourselves.
+                        const textarea: HTMLTextAreaElement = event.currentTarget;
+                        textarea.setRangeText("\n", textarea.selectionStart, textarea.selectionEnd, "end");
+                        picker.edit(textarea);
+                      }}
+                    />
+                  </div>
+                  <div className="composer-actions">
+                    <button
+                      className="btn primary magenta"
+                      onClick={send}
+                      disabled={!!reviewer || !draft.trim()}
+                    >
+                      Send
+                    </button>
+                    {paused ? (
+                      <button className="btn" onClick={() => void window.reviewBuddy.resumeTurns(pr.key)}>
+                        Resume
+                      </button>
                     ) : (
-                      <MessageView
-                        message={message}
-                        issue={issues.find(({ id }) => id === message.issueId)}
-                        agentName={reviewer || agentName}
-                        select={select}
-                        onOpenIssue={(id) => {
-                          select("issues");
-                          setTargetIssue(id);
+                      <button
+                        className="btn"
+                        disabled={stoppableTurn === undefined}
+                        onClick={() => {
+                          if (stoppableTurn !== undefined)
+                            void window.reviewBuddy.stopTurn(pr.key, reviewerId, stoppableTurn);
                         }}
-                        fileIndex={fileIndex}
-                        queued={activity?.queuedMessageIds.includes(message.id) ?? false}
-                        beforeReset={message.id < resetId}
-                        onPostQuestions={attached ? onPostComment : undefined}
-                        skills={skills}
-                        reducedMotion={reducedMotion}
-                        followDetails={followDetails}
-                        entering={entering}
-                      />
+                      >
+                        Stop
+                      </button>
                     )}
                   </div>
                 </div>
-              );
-            })}
-            {running && (
-              <div className="status">
-                <div className="msg-clip">
-                  <StatusText key={reviewerId} text={workingText} animate={!reducedMotion} working>
-                    {workingText}
-                  </StatusText>
-                </div>
               </div>
-            )}
-          </div>
-          <div>
-            {!reviewer && !!allMessages?.length && (
-              <TipCard
-                conversation={pr.key}
-                follow={followDetails}
-                lastReply={allMessages.findLast((m) => m.role === "agent")?.id}
-              />
-            )}
-            {chatPermissions.length > 0 && (
-              <div className="chat-permissions" aria-label="Pending agent approvals">
-                {chatPermissions.map((request) => (
-                  <PermissionCard
-                    key={request.id}
-                    request={request}
-                    ref={request.id === approvalChat?.id ? approvalRef : undefined}
-                  />
-                ))}
-              </div>
-            )}
-            {attachment && !reviewer && (
-              <div className="issue-attachment">
-                <span>
-                  Discuss · {attachment.code || "#" + attachment.id} · {attachment.body}
-                </span>
-                <button className="btn icon" aria-label="Remove attachment" onClick={() => attach()}>
-                  ×
-                </button>
-              </div>
-            )}
-            <div className="composer">
-              <div className="composer-input">
-                {picker.menu}
-                <textarea
-                  ref={composerRef}
-                  disabled={!!reviewer}
-                  value={reviewer ? "" : draft}
-                  placeholder={
-                    reviewer
-                      ? "Read-only conversation"
-                      : attachment
-                        ? `Discuss this issue… (${NEWLINE_HINT} to send)`
-                        : !attached
-                          ? "Message ReviewBuddy…"
-                          : `Ask ${agentName} about this PR… (↵ to send, ${NEWLINE_HINT} for a new line)`
-                  }
-                  aria-label="Message the agent"
-                  aria-autocomplete="list"
-                  aria-controls={picker.listId}
-                  aria-activedescendant={picker.activeId}
-                  onBlur={picker.close}
-                  onSelect={(event) => picker.select(event.currentTarget)}
-                  onChange={(event) => picker.edit(event.currentTarget)}
-                  onKeyDown={(event) => {
-                    if (picker.handleKey(event)) return;
-                    const action: ComposerKeyAction = composerKeyAction({
-                      key: event.key,
-                      isComposing: event.nativeEvent.isComposing,
-                      keyCode: event.keyCode,
-                      metaKey: event.metaKey,
-                      ctrlKey: event.ctrlKey,
-                      shiftKey: event.shiftKey,
-                    });
-                    if (action === "none") return;
-                    event.preventDefault();
-                    if (action === "submit") {
-                      send();
-                      return;
-                    }
-                    // Cmd/Ctrl+Enter insert nothing natively, so add the newline at the caret ourselves.
-                    const textarea: HTMLTextAreaElement = event.currentTarget;
-                    textarea.setRangeText("\n", textarea.selectionStart, textarea.selectionEnd, "end");
-                    picker.edit(textarea);
-                  }}
-                />
-              </div>
-              <div className="composer-actions">
-                <button className="btn primary magenta" onClick={send} disabled={!!reviewer || !draft.trim()}>
-                  Send
-                </button>
-                {paused ? (
-                  <button className="btn" onClick={() => void window.reviewBuddy.resumeTurns(pr.key)}>
-                    Resume
-                  </button>
-                ) : (
-                  <button
-                    className="btn"
-                    disabled={stoppableTurn === undefined}
-                    onClick={() => {
-                      if (stoppableTurn !== undefined)
-                        void window.reviewBuddy.stopTurn(pr.key, reviewerId, stoppableTurn);
-                    }}
-                  >
-                    Stop
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        </>
-      )}
-    </section>
+            </>
+          )}
+        </div>
+      </section>
+    </ViewerContext>
   );
 }

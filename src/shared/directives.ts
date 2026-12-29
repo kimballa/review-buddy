@@ -4,6 +4,8 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { isPollInterval } from "./settings";
 import { toSectionId } from "./sections";
 import { RECOMMENDATIONS, RECOMMENDATION_TITLES, SECTION_TITLES } from "./types";
+import { parseLocation } from "./viewers";
+import type { CodeLocation } from "./viewers";
 import type { IssueResolution, ProposableConfigKey, Recommendation, SectionId } from "./types";
 
 /** Fence language for a classification directive. */
@@ -19,6 +21,15 @@ export const ADDITIONAL_REVIEWERS_LANG: string = "reviewbuddy-additional-reviewe
 
 /** Fence language for the verdict on an issue the coding agent responded to. */
 export const ISSUE_DECISION_LANG: string = "reviewbuddy-issue-decision";
+
+/** Fence language for the list of changes that deserve the user's attention. */
+export const ATTENTION_LANG: string = "reviewbuddy-attention";
+
+/** Fence language for a card that shows a few lines of a diff. */
+export const DIFF_LANG: string = "reviewbuddy-diff";
+
+/** Fence language for a card that invites the user to view a file. */
+export const FILE_LANG: string = "reviewbuddy-file";
 
 /** Verdict on a disputed issue, optionally correcting an issue that stays open. */
 export interface IssueDecision {
@@ -187,6 +198,21 @@ export function parseQuestions(body: string): QuestionsDirective | undefined {
   return questions.length ? { questions } : undefined;
 }
 
+/** Validates an attention block body, `{"locations": [...]}`, dropping invalid locations. */
+export function parseAttention(body: string): CodeLocation[] | undefined {
+  const data: unknown = safeJson(body);
+  if (typeof data !== "object" || data === null) return undefined;
+  const { locations } = data as Record<string, unknown>;
+  if (!Array.isArray(locations)) return undefined;
+  const valid = locations.flatMap((item: unknown) => parseLocation(item) ?? []);
+  return valid.length ? valid : undefined;
+}
+
+/** Validates the body of a diff or file card. */
+export function parseLocationCard(body: string): CodeLocation | undefined {
+  return parseLocation(safeJson(body));
+}
+
 /** Validates an additional-reviewers block containing a nonempty list of exact names. */
 export function parseAdditionalReviewers(body: string): string[] | undefined {
   const data: unknown = safeJson(body);
@@ -264,6 +290,10 @@ export function parseDirectives(markdown: string): ParsedDirectives {
       const decision = parseIssueDecision(body);
       if (decision) result.issueDecision = decision;
       else result.rejected += 1;
+    } else if (lang === ATTENTION_LANG) {
+      if (!parseAttention(body)) result.rejected += 1;
+    } else if (lang === DIFF_LANG || lang === FILE_LANG) {
+      if (!parseLocationCard(body)) result.rejected += 1;
     } else if (lang === PROPOSAL_LANG) {
       const proposal: ProposalDirective | undefined = parseProposal(body);
       if (proposal) result.proposals.push(proposal);

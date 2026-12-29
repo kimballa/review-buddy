@@ -34,6 +34,8 @@ import { Tooltip } from "./components/Tooltip";
 import { SettingsIcon } from "./components/icons/SettingsIcon";
 import { useAppliedTheme } from "./useAppliedTheme";
 import { useReducedMotion } from "./useReducedMotion";
+import { NO_VIEWERS, hideViewer, openViewer } from "../../shared/viewers";
+import type { ViewerTabs } from "../../shared/viewers";
 
 type StateFilter = "all" | PrState;
 
@@ -121,6 +123,11 @@ export function App(): ReactElement {
   const [mine, setMine] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [attachments, setAttachments] = useState<Record<string, Issue | undefined>>({});
+  // Diff and file tabs by PR, kept here so they stay open while another PR is selected.
+  const [viewers, setViewers] = useState<Record<string, ViewerTabs>>({});
+  const updateViewers = useCallback((key: string, update: (tabs: ViewerTabs) => ViewerTabs): void => {
+    setViewers((current) => ({ ...current, [key]: update(current[key] ?? NO_VIEWERS) }));
+  }, []);
   const sendingKeys = useRef(new Set<string>());
   const [commentEditors, setCommentEditors] = useState<
     Map<string, { body: string; location?: CommentLocation; prUrl: string }>
@@ -254,6 +261,14 @@ export function App(): ReactElement {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  useEffect(
+    () =>
+      window.reviewBuddy.onOpenViewer(({ prKey, kind, path, range }) =>
+        updateViewers(prKey, (tabs) => openViewer(tabs, { kind, path, range })),
+      ),
+    [updateViewers],
+  );
+
   useEffect(() => {
     const onResize = (): void => setWindowWidth(window.innerWidth);
     window.addEventListener("resize", onResize);
@@ -323,6 +338,8 @@ export function App(): ReactElement {
         ? visible.find((pr) => pr.key === key)?.reviewUpdateMessageId
         : undefined;
     setReviewUpdate(messageId === undefined ? undefined : { key, messageId });
+    // These are shown in the conversation.
+    if (request || timeout || messageId !== undefined) updateViewers(key, hideViewer);
     setSelectedKey(key);
   }
 
@@ -476,7 +493,7 @@ export function App(): ReactElement {
             </>
           )}
           <Tooltip content="Auto-approve routine issue changes and reviewer launches up to the soft limit. Additional file reads, specialist writes, and edits to user findings beyond status require approval.">
-            <label className="auto-mode">
+            <label className="switch">
               <input
                 type="checkbox"
                 role="switch"
@@ -594,6 +611,8 @@ export function App(): ReactElement {
               attach={(issue) => setAttachments((current) => ({ ...current, [selected.key]: issue }))}
               onClose={() => selectPr("")}
               onSetChatDone={(done) => setChatDone(selected.key, done)}
+              viewers={viewers[selected.key] ?? NO_VIEWERS}
+              updateViewers={updateViewers}
               approvalChat={approvalChat}
               revealedApprovalRef={revealedApprovalRef}
               reviewUpdate={reviewUpdate?.key === selected.key ? reviewUpdate : undefined}
