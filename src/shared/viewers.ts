@@ -214,12 +214,13 @@ export function viewerTitle({ kind, path }: ViewerTarget): string {
 export function comparePaths(a: string, b: string): number {
   const left = a.split("/");
   const right = b.split("/");
-  const level = left.findIndex((name, index) => name !== right[index]);
-  if (level < 0) return left.length - right.length;
-  const leftIsFile = level === left.length - 1;
-  const rightIsFile = level >= right.length - 1;
-  if (leftIsFile !== rightIsFile) return leftIsFile ? 1 : -1;
-  return left[level] < right[level] ? -1 : 1;
+  for (let level = 0; ; level++) {
+    const leftIsFile = level === left.length - 1;
+    const rightIsFile = level === right.length - 1;
+    if (leftIsFile !== rightIsFile) return leftIsFile ? 1 : -1;
+    if (left[level] !== right[level]) return left[level] < right[level] ? -1 : 1;
+    if (leftIsFile) return 0;
+  }
 }
 
 export function isMarkdownPath(path: string): boolean {

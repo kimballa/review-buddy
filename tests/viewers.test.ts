@@ -59,12 +59,15 @@ it("orders paths with directories before files at each level", () => {
     "docs/zanzibar/meep",
     "docs/bar",
     "docs/foo",
+    // A PR can replace a file with a directory of the same name.
+    "pkg/index.ts",
     "src/a/z.ts",
     "src/b/a.ts",
     "src/B.ts",
     "src/a.ts",
     "APPLE.md",
     "banana.md",
+    "pkg",
   ];
   expect(ordered.toReversed().sort(comparePaths)).toEqual(ordered);
 });
