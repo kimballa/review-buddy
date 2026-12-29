@@ -78,6 +78,8 @@ export interface ViewerTarget {
   path: string;
   /** Lines to scroll to and highlight. */
   range?: DiffRange;
+  /** Section of a Markdown file to show in its preview, as a link names it. */
+  section?: string;
   /** Comparison that the range's line numbers refer to, when an agent gave them. */
   reviewed?: ReviewedDiff;
 }
@@ -161,13 +163,14 @@ export const NO_VIEWERS: ViewerTabs = { tabs: [], nextId: 1 };
 /** Shows a target in the tab it already has, or else in the preview tab, or a permanent one if `preview` is false. */
 export function openViewer(state: ViewerTabs, target: ViewerTarget, preview = true): ViewerTabs {
   const { tabs, nextId } = state;
-  const { kind, path, range, reviewed } = target;
+  const { kind, path, range, section, reviewed } = target;
   const open = tabs.find((tab) => tab.kind === kind && tab.path === path);
   const tab: ViewerTab = {
     id: open?.id ?? nextId,
     kind,
     path,
     range,
+    section,
     reviewed,
     preview: preview && (open?.preview ?? true),
     request: nextId,

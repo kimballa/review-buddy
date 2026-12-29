@@ -97,9 +97,8 @@ interface RepositoryDocument {
   url: string;
 }
 
-/** Scrolls to a heading or footnote that a link in the same document names. */
-function showSection(link: Element, section: string): void {
-  const body = link.closest(".md");
+/** Scrolls to the heading or footnote of a rendered document that a link names. */
+export function showSection(body: Element | null, section: string): void {
   const headings = [...(body?.querySelectorAll("h1, h2, h3, h4, h5, h6") ?? [])];
   const target =
     body?.querySelector("#" + CSS.escape(section)) ??
@@ -302,11 +301,11 @@ const MarkdownLink: NonNullable<Components["a"]> = ({
           event.preventDefault();
           if (file) open({ ...file, reviewed });
           else if (linked?.section && linked.path === document?.path)
-            showSection(event.currentTarget, linked.section);
+            showSection(event.currentTarget.closest(".md"), linked.section);
           // Only GitHub can show a folder.
           else if (linked && /(^|\/)$/.test(linked.path))
             void window.reviewBuddy.openExternal(new URL(href!, document!.url).href);
-          else if (linked) open({ kind: "file", path: linked.path, range: linked.range });
+          else if (linked) open({ kind: "file", ...linked });
           // The main process accepts only https://github.com URLs, for the default browser.
           else if (href) void window.reviewBuddy.openExternal(href);
         }}

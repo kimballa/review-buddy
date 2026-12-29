@@ -8,7 +8,7 @@ import type { ViewerTab } from "../../../shared/viewers";
 import { useFileContent, ViewerContext } from "../viewerContext";
 import { ExternalLinkIcon } from "./icons/ExternalLinkIcon";
 import { GitHubIcon } from "./icons/GitHubIcon";
-import { Markdown } from "./Markdown";
+import { Markdown, showSection } from "./Markdown";
 import { ViewerActions } from "./ViewerActions";
 
 /** Numbered plain text, with `line` highlighted. Each number links to its line. */
@@ -67,7 +67,7 @@ function lineUrl(url: string, line?: number): string {
 }
 
 export function FileViewer({ tab }: { tab: ViewerTab }): ReactElement {
-  const { path, request } = tab;
+  const { path, request, section } = tab;
   // Line the user clicked. A later request for the file replaces it.
   const [selected, setSelected] = useState<{ request: number; line: number }>();
   const viewer = useContext(ViewerContext);
@@ -76,9 +76,10 @@ export function FileViewer({ tab }: { tab: ViewerTab }): ReactElement {
   const range = moved ? undefined : tab.range;
   const line = selected?.request === request ? selected.line : range?.start;
   const file = useFileContent(prKey, path, headSha);
-  // Request during which the user turned the preview on. A later request for a line needs the source.
-  const [previewedAt, setPreviewedAt] = useState<number>();
-  const previewing = previewedAt !== undefined && (previewedAt === request || !range);
+  // The user's last choice. A later request for a line needs the source, and one for a section the preview.
+  const [preview, setPreview] = useState({ request: 0, on: false });
+  const previewing =
+    isMarkdownPath(path) && (preview.request === request ? preview.on : !!section || (preview.on && !range));
   const [opened, setOpened] = useState<OpenInEditorResult>();
   const openInEditor = async (): Promise<void> => {
     setOpened(await window.reviewBuddy.openInEditor(prKey, path, line));
@@ -86,7 +87,8 @@ export function FileViewer({ tab }: { tab: ViewerTab }): ReactElement {
   const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     body.current?.querySelector("[data-focus]")?.scrollIntoView({ block: "center" });
-  }, [request, file]);
+    if (section) showSection(body.current?.querySelector(".md") ?? null, section);
+  }, [request, file, section]);
 
   return (
     <>
@@ -103,7 +105,7 @@ export function FileViewer({ tab }: { tab: ViewerTab }): ReactElement {
               type="checkbox"
               role="switch"
               checked={previewing}
-              onChange={(event) => setPreviewedAt(event.target.checked ? request : undefined)}
+              onChange={(event) => setPreview({ request, on: event.target.checked })}
             />
             Preview
           </label>

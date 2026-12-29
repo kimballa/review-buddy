@@ -85,6 +85,17 @@ An order moves through these states:
 ## Errors
 
 Each transition checks the order's state in [the service](../src/orders/service.py#L35).
+Callers should [handle them](errors.md#retry-or-give-up).
+`;
+
+const ERRORS_DOC = `# Errors
+
+\`InvalidTransition\` means that the order cannot move to the requested state. The message names the state
+that the order is in.
+
+## Retry or give up
+
+Reload the order first. Retry only if its state has changed.
 `;
 
 const MIGRATION = `-- Adds a status to every order.
@@ -108,6 +119,7 @@ const FILES: Record<string, { before?: string; after?: string }> = {
   "src/orders/service.py": { before: SERVICE_BEFORE, after: SERVICE_AFTER },
   "db/migrations/0412_order_status.sql": { after: MIGRATION },
   "docs/orders.md": { before: DOCS_BEFORE, after: DOCS_AFTER },
+  "docs/errors.md": { before: ERRORS_DOC, after: ERRORS_DOC },
   "scripts/approve_all.py": { before: 'print("Use OrderService.approve_order instead.")\n' },
   "src/orders/errors.py": {
     before: 'class InvalidTransition(Exception):\n    """The order cannot move to that state."""\n',
