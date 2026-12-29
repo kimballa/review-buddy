@@ -2,9 +2,9 @@
 
 import { COULD_NOT_RUN, NOT_SENT, RECOVERY_FAILED } from "./readPrs";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, sep } from "node:path";
 import { nextLastCiResult } from "../shared/ciStatus";
 import { encodePath, findFile, hunkRanges, locateFile, repositoryPath } from "../shared/codeRefs";
 import { classifyGhError } from "../shared/ghAuth";
@@ -60,6 +60,7 @@ import type {
   PostCommentResult,
   PrRef,
   Recommendation,
+  ReviewedDiff,
   Reviewer,
   ReviewerModel,
   SaveResult,
@@ -271,7 +272,7 @@ export class ReviewService {
   /** Head SHA for which a catch-up turn was already requested in this process, keyed by PR. */
   private readonly catchUpRequested: Map<string, string> = new Map();
   /** Changed-file lists per PR key, refetched when the stored head moves. */
-  private readonly changedFiles: Map<string, { headSha: string; changes: Promise<PrChanges> }> = new Map();
+  private readonly changedFiles: Map<string, { revision: string; changes: Promise<PrChanges> }> = new Map();
   /** Last observed `gh` auth state, shown as a banner while there is a problem. */
   private ghAuth: GhAuthView = { problem: "none", detail: "", episode: 0 };
   /** In-flight `gh auth status` check, shared by concurrent failures. */
@@ -1142,7 +1143,7 @@ export class ReviewService {
   }
 
   /**
-   * Returns a PR's changed files for linking code references, cached per head commit.
+   * Returns a PR's changed files for linking code references, cached per head and base commit.
    *
    * @param key PR key.
    * @returns The file index, or null when the PR is unknown, has no head yet, or GitHub fails.
@@ -1155,8 +1156,10 @@ export class ReviewService {
     const pr: TrackedPr | undefined = this.deps.store.getPr(key);
     if (!pr || !pr.headSha) return null;
     let cached = this.changedFiles.get(key);
-    if (!cached || cached.headSha !== pr.headSha) {
-      cached = { headSha: pr.headSha, changes: this.loadChanges(pr) };
+    // Retargeting a PR changes its diff but not its head.
+    const revision = `${pr.baseSha}...${pr.headSha}`;
+    if (cached?.revision !== revision) {
+      cached = { revision, changes: this.loadChanges(pr) };
       this.changedFiles.set(key, cached);
     }
     try {
@@ -1268,8 +1271,11 @@ export class ReviewService {
     const checkout = this.config.repositories[repo]?.workingDirectory;
     if (checkout) {
       try {
-        const file = join(await resolveCheckout(checkout, process.cwd()), content.path);
-        if ((await readFile(file, "utf8")) === content.text) return { ok: true, file, copy: false };
+        const root = await resolveCheckout(checkout, process.cwd());
+        const file = await realpath(join(root, content.path));
+        // A symlink can lead out of the checkout, where the user did not ask to edit.
+        const inside = file.startsWith(root + sep) && (await stat(file)).isFile();
+        if (inside && (await readFile(file, "utf8")) === content.text) return { ok: true, file, copy: false };
       } catch {
         // The checkout is unavailable or lacks the file.
       }
@@ -1711,7 +1717,13 @@ export class ReviewService {
    * Saves the reply and applies the verdict, unless the reviewer owns the issue or changed it
    * during the turn.
    */
-  private answerIssueResponse(key: string, response: IssueResponse, disputed: Issue, text: string): void {
+  private answerIssueResponse(
+    key: string,
+    response: IssueResponse,
+    disputed: Issue,
+    text: string,
+    reviewed: ReviewedDiff | undefined,
+  ): void {
     const { store } = this.deps;
     const reply = withoutDirectives(text);
     if (!reply) throw new Error("ReviewBuddy did not reply.");
@@ -1719,7 +1731,10 @@ export class ReviewService {
     const verdict = directives.issueDecision;
     const issue = this.issues(key).find(({ id }) => id === response.issueId);
     store.transaction(() => {
-      store.addMessage(key, "agent", withoutDirectives(text, ISSUE_DECISION_LANG));
+      store.addMessage(key, "agent", withoutDirectives(text, ISSUE_DECISION_LANG), {
+        reviewHead: reviewed?.head,
+        reviewBase: reviewed?.base,
+      });
       const editable =
         issue?.status === "open" &&
         issue.source !== "User" &&
@@ -2274,6 +2289,7 @@ export class ReviewService {
       author: snap.author,
       state: snap.state,
       headSha: snap.headSha,
+      baseSha: snap.baseSha,
       headAuthor: snap.headAuthor,
       ciStatus: snap.ci.status,
       ciDetail: snap.ci.detail,
@@ -2565,6 +2581,13 @@ export class ReviewService {
       let reviewedSha: string | undefined;
       let reviewIncomplete: boolean | undefined;
       let chatHeadSha: string | undefined;
+      const readWholePr = ({ headSha, baseSha }: ReviewRevision): void => {
+        wave.reviewed = { head: headSha, base: baseSha };
+      };
+      // Until this turn sends a patch, the agent's line numbers refer to the last one it read.
+      wave.reviewed = this.messages(key).findLast(
+        ({ role, reviewer, reviewed }) => role === "agent" && !reviewer && reviewed,
+      )?.reviewed;
       if (job.kind === "firstLook") {
         const details = await this.prDetails(pr);
         const { patch, incomplete } = await this.wholePrDiff(pr, details);
@@ -2573,6 +2596,7 @@ export class ReviewService {
           incomplete ||
           (previewContext.toolsDisabled === true && previewContext.patchPreview?.text !== patch);
         wave.head = details.headSha;
+        readWholePr(details);
         firstLook = { details, patch };
         prompt = firstLookPrompt(previewContext, patch, details, loaded.text);
         reviewedSha = details.headSha;
@@ -2597,16 +2621,19 @@ export class ReviewService {
               : "";
           patchNote = priorPatchNote + "This patch covers the whole PR.";
           ({ patch, incomplete: reviewIncomplete } = await this.wholePrDiff(pr, details));
+          readWholePr(details);
           handOffText = "follow-up covering the whole PR";
         } else if (from !== to) {
           const check: IncrementCheck = await this.deps.github.checkIncrement(refOf(pr), from, to);
           if (check.linear) {
             try {
               patch = await this.deps.github.fetchCompareDiff(refOf(pr), from, to);
+              wave.reviewed = { head: to, base: from };
               handOffText = `follow-up for ${short(from)}..${short(to)}`;
             } catch (error) {
               if (!isDiffTooLarge(error)) throw error;
               ({ patch, incomplete: reviewIncomplete } = await this.wholePrDiff(pr, details));
+              readWholePr(details);
               patchNote =
                 "GitHub's incremental diff exceeded its size limit. This patch covers the whole PR. Verify prior findings against the current source before resolving them.";
               handOffText = "follow-up covering the whole PR";
@@ -2614,6 +2641,7 @@ export class ReviewService {
           } else {
             // A compare patch across a merge or rebase would show base-branch changes as PR changes.
             ({ patch, incomplete: reviewIncomplete } = await this.wholePrDiff(pr, details));
+            readWholePr(details);
             patchNote = `Base branch moved or history changed since the last review (${check.reason}); the patch shown is the whole PR, not an increment.`;
             handOffText = `follow-up with the whole PR (${check.reason})`;
           }
@@ -2654,6 +2682,7 @@ export class ReviewService {
           wave.snapshot = Promise.resolve({ details, patch });
           wave.head = details.headSha;
           chatHeadSha = details.headSha;
+          readWholePr(details);
           prompt += "\n\n" + wholePrContext(this.withPatchPreview(context, patch), details, patch);
         }
         if (job.kind === "chat") this.handOff(key, "your message", template);
@@ -2702,7 +2731,7 @@ export class ReviewService {
       );
       if (response) {
         if (reply.threadId && reply.threadId !== threadId) this.saveThread(key, reply.threadId);
-        this.answerIssueResponse(key, response, disputed!, reply.text);
+        this.answerIssueResponse(key, response, disputed!, reply.text, wave.reviewed);
         if (lostPatch) this.patchFiles.forgetMissing(key);
         this.deps.onChange(key);
         return;
@@ -2714,7 +2743,11 @@ export class ReviewService {
         if (reply.threadId && reply.threadId !== threadId) this.saveThread(key, reply.threadId);
         const message =
           reply.text.trim() || job.kind !== "chat"
-            ? store.addMessage(key, "agent", reply.text, { reviewerRequestId: wave.requestId })
+            ? store.addMessage(key, "agent", reply.text, {
+                reviewerRequestId: wave.requestId,
+                reviewHead: wave.reviewed?.head,
+                reviewBase: wave.reviewed?.base,
+              })
             : undefined;
         if (reviewedSha) store.updatePr(key, { lastReviewedSha: reviewedSha });
         if (reviewIncomplete !== undefined) store.setLastPatchIncomplete(key, reviewIncomplete);
@@ -2956,7 +2989,11 @@ export class ReviewService {
         );
       if (reply) {
         if (reply.threadId) this.saveThread(key, reply.threadId);
-        store.addMessage(key, "agent", reply.text, { reviewerRequestId: pending.id });
+        store.addMessage(key, "agent", reply.text, {
+          reviewerRequestId: pending.id,
+          reviewHead: pending.head,
+          reviewBase: plan?.snapshot.details.baseSha,
+        });
         this.applyDirectives(key, parseDirectives(reply.text));
       }
       store.finishChatReview(key, pending.id);
@@ -3156,7 +3193,7 @@ export class ReviewService {
         if (!reviewer && (tool === "OpenDiff" || tool === "PreviewFile")) {
           // Tabs that open while nobody asked would interrupt what the user is reading.
           if (!chat) throw new Error("Only available when answering the user. Use a card in your reply.");
-          return this.showViewer(key, tool, args);
+          return this.showViewer(key, tool, args, wave.reviewed);
         }
         if (tool === "StartReviewer" && chat) {
           const { selected, detail } = requestedReviewer(args, available, pr.repo);
@@ -3227,7 +3264,12 @@ export class ReviewService {
   }
 
   /** Opens a tab at the agent's request. */
-  private async showViewer(key: string, tool: "OpenDiff" | "PreviewFile", args: unknown): Promise<object> {
+  private async showViewer(
+    key: string,
+    tool: "OpenDiff" | "PreviewFile",
+    args: unknown,
+    reviewed: ReviewedDiff | undefined,
+  ): Promise<object> {
     const { file, range } = viewerLocation(args);
     const index = await this.prFiles(key);
     if (!index) throw new Error("Could not load this PR's files.");
@@ -3235,7 +3277,7 @@ export class ReviewService {
     const path = diff ? findFile(repositoryPath(file, index), index.files)?.path : locateFile(file, index);
     if (!path)
       throw new Error(diff ? `This PR does not change ${file}.` : `${file} does not exist in this PR.`);
-    if (!this.deps.onOpenViewer?.({ prKey: key, kind: diff ? "diff" : "file", path, range }))
+    if (!this.deps.onOpenViewer?.({ prKey: key, kind: diff ? "diff" : "file", path, range, reviewed }))
       throw new Error("No ReviewBuddy window is open. Use a card in your reply.");
     return { opened: path };
   }
@@ -3653,6 +3695,7 @@ export class ReviewService {
       reviewerRequestId: request?.id,
       reviewerDiff: request?.diff,
       reviewHead: details.headSha,
+      reviewBase: details.baseSha,
     };
     const outcomes = new Map(request?.outcomes.map((message) => [message.reviewer, message]));
     const previewContext = this.withPatchPreview(context, patch);

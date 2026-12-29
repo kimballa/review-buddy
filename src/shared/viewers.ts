@@ -1,8 +1,9 @@
 // Diff and file tabs that a PR's main content area can show beside its conversations.
 
-import { locateFile } from "./codeRefs";
+import { encodePath, locateFile } from "./codeRefs";
 import type { CodeRef, CodeRefLink, PrFileIndex } from "./codeRefs";
 import type { DiffRange } from "./diffRows";
+import type { ReviewedDiff } from "./types";
 
 /** A file of the PR, and optionally the lines to focus on, as an agent names it. */
 export interface CodeLocation {
@@ -77,6 +78,61 @@ export interface ViewerTarget {
   path: string;
   /** Lines to scroll to and highlight. */
   range?: DiffRange;
+  /** Comparison that the range's line numbers refer to, when an agent gave them. */
+  reviewed?: ReviewedDiff;
+}
+
+/** Whether a target's lines may have moved since the agent read them. */
+export function linesMoved(
+  { kind, range, reviewed }: ViewerTarget,
+  current: { headSha: string; baseSha: string },
+): boolean {
+  if (!range) return false;
+  if (!reviewed) return kind === "diff";
+  if (reviewed.head !== current.headSha) return true;
+  return range.side === "old" && (!reviewed.base || reviewed.base !== current.baseSha);
+}
+
+/**
+ * Resolves a link in a repository document.
+ *
+ * @param href Link target as written.
+ * @param path Repository-relative path of the document.
+ * @returns The path it names, with any lines or section; undefined for links out of the repository.
+ */
+export function resolveDocumentLink(
+  href: string,
+  path: string,
+): { path: string; range?: DiffRange; section?: string } | undefined {
+  if (/^([a-z][a-z\d+.-]*:|\/\/)/i.test(href)) return undefined;
+  try {
+    const { pathname, hash } = new URL(href, "https://repository/" + encodePath(path));
+    const fragment = decodeURIComponent(hash.slice(1));
+    const lines = /^L(\d+)(?:-L?(\d+))?$/.exec(fragment);
+    const start = Number(lines?.[1]);
+    return {
+      path: decodeURIComponent(pathname.slice(1)),
+      ...(lines && { range: { start, end: Number(lines[2] ?? start), side: "new" } }),
+      ...(fragment && !lines && { section: fragment }),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Finds which heading a section link names, given the headings' text, as GitHub names sections. */
+export function findSection(section: string, headings: string[]): number {
+  const seen = new Map<string, number>();
+  return headings.findIndex((heading) => {
+    const slug = heading
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, "")
+      .replaceAll(" ", "-");
+    const count = seen.get(slug) ?? 0;
+    seen.set(slug, count + 1);
+    return section.toLowerCase() === (count ? `${slug}-${count}` : slug);
+  });
 }
 
 /** A request from the agent to show something in a PR's preview tab. */
@@ -105,13 +161,14 @@ export const NO_VIEWERS: ViewerTabs = { tabs: [], nextId: 1 };
 /** Shows a target in the tab it already has, or else in the preview tab, or a permanent one if `preview` is false. */
 export function openViewer(state: ViewerTabs, target: ViewerTarget, preview = true): ViewerTabs {
   const { tabs, nextId } = state;
-  const { kind, path, range } = target;
+  const { kind, path, range, reviewed } = target;
   const open = tabs.find((tab) => tab.kind === kind && tab.path === path);
   const tab: ViewerTab = {
     id: open?.id ?? nextId,
     kind,
     path,
     range,
+    reviewed,
     preview: preview && (open?.preview ?? true),
     request: nextId,
   };

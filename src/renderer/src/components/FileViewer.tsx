@@ -2,7 +2,7 @@
 
 import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
-import { isMarkdownPath } from "../../../shared/viewers";
+import { isMarkdownPath, linesMoved, locationText } from "../../../shared/viewers";
 import type { OpenInEditorResult } from "../../../shared/types";
 import type { ViewerTab } from "../../../shared/viewers";
 import { useFileContent, ViewerContext } from "../viewerContext";
@@ -70,12 +70,15 @@ export function FileViewer({ tab }: { tab: ViewerTab }): ReactElement {
   const { path, request } = tab;
   // Line the user clicked. A later request for the file replaces it.
   const [selected, setSelected] = useState<{ request: number; line: number }>();
-  const line = selected?.request === request ? selected.line : tab.range?.start;
-  const { prKey, headSha } = useContext(ViewerContext);
+  const viewer = useContext(ViewerContext);
+  const { prKey, headSha } = viewer;
+  const moved = linesMoved(tab, viewer);
+  const range = moved ? undefined : tab.range;
+  const line = selected?.request === request ? selected.line : range?.start;
   const file = useFileContent(prKey, path, headSha);
   // Request during which the user turned the preview on. A later request for a line needs the source.
   const [previewedAt, setPreviewedAt] = useState<number>();
-  const previewing = previewedAt !== undefined && (previewedAt === request || !tab.range);
+  const previewing = previewedAt !== undefined && (previewedAt === request || !range);
   const [opened, setOpened] = useState<OpenInEditorResult>();
   const openInEditor = async (): Promise<void> => {
     setOpened(await window.reviewBuddy.openInEditor(prKey, path, line));
@@ -130,10 +133,16 @@ export function FileViewer({ tab }: { tab: ViewerTab }): ReactElement {
       <div className="viewer-body" ref={body} tabIndex={0}>
         {!file && <p className="viewer-note">Loading…</p>}
         {file && !file.ok && <p className="viewer-note">{file.error}</p>}
+        {file?.ok && moved && !previewing && (
+          <p className="viewer-note">
+            The PR has changed since the agent read {locationText(path, tab.range)}, so the lines may have
+            moved.
+          </p>
+        )}
         {file?.ok &&
           (previewing ? (
             <div className="file-preview">
-              <Markdown source={file.text} renderDirectives={false} />
+              <Markdown source={file.text} renderDirectives={false} document={file} />
             </div>
           ) : (
             <PlainText

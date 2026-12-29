@@ -31,7 +31,7 @@ import { findFile, locateFile, repositoryPath, resolveCodeRef } from "../../../s
 import type { PrFileIndex } from "../../../shared/codeRefs";
 import { closeViewer, hideViewer, keepViewer, openViewer, viewerTitle } from "../../../shared/viewers";
 import type { ViewerTabs, ViewerTarget } from "../../../shared/viewers";
-import { ViewerContext } from "../viewerContext";
+import { ReviewedContext, ViewerContext } from "../viewerContext";
 import { DiffViewer } from "./DiffViewer";
 import { FileViewer } from "./FileViewer";
 import { parseIssueDiscussion, type DiscussedIssue } from "../../../shared/issueDiscussion";
@@ -342,20 +342,22 @@ function MessageView({
           </Tooltip>
         </div>
       </div>
-      <Markdown
-        source={discussion?.feedback ?? message.body}
-        renderDirectives={message.role !== "implementer"}
-        fileIndex={fileIndex}
-        onPostQuestions={message.role === "agent" ? onPostQuestions : undefined}
-        reviewerRequest={
-          message.reviewerRequest && {
-            status: message.reviewerRequest,
-            closed: beforeReset,
-            onStart: () => window.reviewBuddy.startReviewers(message.prKey, message.id),
+      <ReviewedContext value={message.reviewed}>
+        <Markdown
+          source={discussion?.feedback ?? message.body}
+          renderDirectives={message.role !== "implementer"}
+          fileIndex={fileIndex}
+          onPostQuestions={message.role === "agent" ? onPostQuestions : undefined}
+          reviewerRequest={
+            message.reviewerRequest && {
+              status: message.reviewerRequest,
+              closed: beforeReset,
+              onStart: () => window.reviewBuddy.startReviewers(message.prKey, message.id),
+            }
           }
-        }
-        skills={message.role === "user" ? skills : undefined}
-      />
+          skills={message.role === "user" ? skills : undefined}
+        />
+      </ReviewedContext>
       {discussion && <DiscussedIssueCard issue={discussion.issue} fileIndex={fileIndex} />}
     </div>
   );
@@ -631,26 +633,33 @@ export function ConversationPane({
   }, []);
 
   const headSha = attached ? pr.headSha : "";
+  const baseSha = attached ? pr.baseSha : "";
   const viewerActions = useMemo(
     () => ({
       prKey: pr.key,
       headSha,
-      open: ({ kind, path, range }: ViewerTarget, preview?: boolean): void => {
+      baseSha,
+      open: (target: ViewerTarget, preview?: boolean): void => {
+        const { kind, path } = target;
         // An agent can write one path in several ways. They share a tab.
         const found =
           fileIndex &&
           (kind === "diff"
             ? findFile(repositoryPath(path, fileIndex), fileIndex.files)?.path
             : locateFile(path, fileIndex));
-        updateViewers(pr.key, (tabs) => openViewer(tabs, { kind, path: found || path, range }, preview));
+        updateViewers(pr.key, (tabs) => openViewer(tabs, { ...target, path: found || path }, preview));
       },
       onGrow: followDetails,
     }),
-    [pr.key, headSha, fileIndex, updateViewers, followDetails],
+    [pr.key, headSha, baseSha, fileIndex, updateViewers, followDetails],
   );
   const viewerTabRef = useRef<HTMLButtonElement>(null);
+  const viewerRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     viewerTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    // The link that opened this tab may now be hidden, which would drop keyboard focus.
+    if (document.activeElement?.checkVisibility() === false)
+      viewerRef.current?.querySelector<HTMLElement>(".viewer-body")?.focus({ preventScroll: true });
   }, [viewers.active]);
 
   // Newest message already present when this PR's conversation loaded; only later ones animate in,
@@ -869,7 +878,7 @@ export function ConversationPane({
     return () => {
       live = false;
     };
-  }, [attached, pr.key, filesKey]);
+  }, [attached, pr.key, baseSha, filesKey]);
 
   // PRs with a Sync in flight; the IPC call resolves when the (possibly shared) poll settles.
   const [syncingKeys, setSyncingKeys] = useState<ReadonlySet<string>>(new Set());
@@ -1117,6 +1126,18 @@ export function ConversationPane({
                     {title}
                   </button>
                 </Tooltip>
+                {preview && (
+                  <button
+                    className="keep-tab"
+                    aria-label={"Keep " + title + " open"}
+                    onClick={(event) => {
+                      event.currentTarget.parentElement?.querySelector("button")?.focus();
+                      updateViewers(pr.key, (tabs) => keepViewer(tabs, id));
+                    }}
+                  >
+                    Keep
+                  </button>
+                )}
                 <button
                   aria-label={"Close " + title}
                   onClick={() => updateViewers(pr.key, (tabs) => closeViewer(tabs, id))}
@@ -1130,6 +1151,7 @@ export function ConversationPane({
         {viewers.tabs.map((tab) => (
           <section
             key={tab.id}
+            ref={tab.id === viewers.active ? viewerRef : undefined}
             className="viewer"
             aria-label={viewerTitle(tab)}
             hidden={tab.id !== viewers.active}

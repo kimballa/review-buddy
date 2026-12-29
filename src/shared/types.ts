@@ -94,6 +94,8 @@ export interface TrackedPr {
   position: number;
   /** Head commit SHA last observed by the poller, or empty before the first fetch. */
   headSha: string;
+  /** Tip of the base branch last observed by the poller, or empty before the first fetch. */
+  baseSha: string;
   /** Head commit SHA the agent last reviewed; empty until the first look completes. */
   lastReviewedSha: string;
   /** Login of whoever authored the latest head commit, used in reclassification notes. */
@@ -142,7 +144,15 @@ export interface MessageDetails {
 export type IssueEvent = "created" | "resolved" | IssueResolution;
 
 /** One entry in a PR's conversation thread or activity feed. */
+/** The comparison an agent read, which its line numbers refer to. */
+export interface ReviewedDiff {
+  head: string;
+  /** Base branch commit for a whole-PR diff, or the older commit of an increment. Empty when unknown. */
+  base: string;
+}
+
 export interface ConversationMessage {
+  reviewed?: ReviewedDiff;
   reviewer?: string;
   hasPrompt?: boolean;
   toolCall?: "pending" | "complete" | "unavailable";

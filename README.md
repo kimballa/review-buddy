@@ -64,8 +64,6 @@ Dock. The app does not include an agent CLI; install one separately (see below).
   sections. Closed and merged PRs move to Done automatically and stop being polled.
 - The right pane is a conversation with the agent: first look, follow-ups, your questions, and an
   activity feed. The agent revisits its recommendation when new commits arrive.
-- Open diffs and files in tabs beside the conversation, from the agent's links and cards. Each one replaces
-  the last (its title is italic) until you double-click its tab to keep it.
 - Type `/` in the composer to search skills.
 - Ask ReviewBuddy in chat to launch a specialist reviewer for a focused review.
 - Agents tag PRs and give you a short read on what changed and where to look.

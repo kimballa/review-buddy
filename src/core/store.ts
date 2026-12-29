@@ -67,6 +67,7 @@ const COLUMN_FOR_FIELD: Readonly<Record<keyof PrUpdate, string>> = {
   author: "author",
   state: "state",
   headSha: "head_sha",
+  baseSha: "base_sha",
   lastReviewedSha: "last_reviewed_sha",
   headAuthor: "head_author",
   ciStatus: "ci_status",
@@ -140,7 +141,8 @@ function sameIssue(before: Issue | null | undefined, after: Issue): boolean {
 const MESSAGE_COLUMNS = `
   id, role, body, created_at, reviewer, launch, reviewer_request, reviewer_request_message_id,
   reviewer_diff, native_thread_id, octet_length(template) > 0 AS has_prompt, tool_call_id,
-  octet_length(tool_output) IS NOT NULL AS has_output, issue_id, issue_event
+  octet_length(tool_output) IS NOT NULL AS has_output, issue_id, issue_event,
+  review_head, review_base
 `;
 
 function rowToMessage(row: Row, prKey: string, pendingToolCalls?: ReadonlySet<string>): ConversationMessage {
@@ -156,6 +158,9 @@ function rowToMessage(row: Row, prKey: string, pendingToolCalls?: ReadonlySet<st
     ...(row.issue_id && {
       issueId: Number(row.issue_id),
       issueEvent: row.issue_event as IssueEvent,
+    }),
+    ...(row.review_head && {
+      reviewed: { head: String(row.review_head), base: String(row.review_base ?? "") },
     }),
     ...(row.reviewer_diff && { reviewerDiff: String(row.reviewer_diff) }),
     ...(row.native_thread_id && { nativeThreadId: String(row.native_thread_id) }),
@@ -1059,6 +1064,7 @@ export class Store {
       reviewerRequestId,
       reviewerDiff,
       reviewHead,
+      reviewBase,
       reviewStatus,
       nativeThreadId,
       issueId,
@@ -1077,6 +1083,8 @@ export class Store {
     > & {
       template?: string;
       reviewHead?: string;
+      /** Base of the comparison the author read; see `ReviewedDiff`. */
+      reviewBase?: string;
       unseenPermissionTimeout?: boolean;
       reviewStatus?: "running" | "completed" | "failed" | "interrupted" | "stopped" | "idle" | "connected";
     } = {},
@@ -1088,8 +1096,8 @@ export class Store {
         .prepare(
           `INSERT INTO messages (conversation_id, role, body, created_at, reviewer_id, launched_reviewer_id,
              template, reviewer_request, reviewer_request_message_id, reviewer_diff, review_head,
-             review_status, unseen_permission_timeout, issue_id, issue_event)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             review_base, review_status, unseen_permission_timeout, issue_id, issue_event)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           conversationId,
@@ -1104,6 +1112,7 @@ export class Store {
           reviewerRequestId ?? null,
           reviewerDiff ?? null,
           reviewHead || null,
+          reviewBase || null,
           reviewStatus ?? null,
           Number(unseenPermissionTimeout),
           issueId ?? null,

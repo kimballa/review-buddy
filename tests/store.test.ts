@@ -299,6 +299,10 @@ describe("SQLite migrations", () => {
     const store = await Store.open(file);
     expect(store.getAgentThread("o/r#1")).toBeUndefined();
     expect(store.getAgentThread("chat:a")?.id).toBe("chat-thread");
+    expect(store.threadArchivesToReconcile()).toEqual(["o/r#1"]);
+    expect(store.threadsNeedingArchiveChange("o/r#1", false)).toEqual([
+      expect.objectContaining({ id: "pr-thread", archived: true }),
+    ]);
     store.close();
   });
 

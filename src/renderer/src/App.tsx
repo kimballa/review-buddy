@@ -263,8 +263,8 @@ export function App(): ReactElement {
 
   useEffect(
     () =>
-      window.reviewBuddy.onOpenViewer(({ prKey, kind, path, range }) =>
-        updateViewers(prKey, (tabs) => openViewer(tabs, { kind, path, range })),
+      window.reviewBuddy.onOpenViewer(({ prKey, ...target }) =>
+        updateViewers(prKey, (tabs) => openViewer(tabs, target)),
       ),
     [updateViewers],
   );

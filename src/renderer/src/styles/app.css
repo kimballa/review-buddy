@@ -2862,6 +2862,11 @@ dialog.dialog::backdrop {
 .review-tabs [data-preview] button:first-child {
   font-style: italic;
 }
+/* Keyboard counterpart of double-clicking the tab. */
+.keep-tab:not(:focus-visible) {
+  position: absolute;
+  clip-path: inset(50%);
+}
 .conversation-view {
   display: contents;
 }
@@ -2997,6 +3002,12 @@ dialog.dialog::backdrop {
 }
 .diff-cell[data-kind="removed"] mark {
   background: var(--diff-removed-space);
+}
+[data-side="old"] .diff-cell:last-child,
+[data-side="new"] .diff-cell:first-child,
+.diff-hunk,
+.diff-no-newline {
+  user-select: none;
 }
 .diff-no-newline {
   color: var(--text-dim);

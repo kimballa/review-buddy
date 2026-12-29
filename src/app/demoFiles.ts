@@ -80,7 +80,11 @@ An order moves through these states:
 - [x] Backfill existing orders
 - [ ] Add a \`refunded\` state
 
-> Charging an order that is not approved raises \`InvalidTransition\`.
+> Charging an order that is not approved raises \`InvalidTransition\`. See [errors](#errors).
+
+## Errors
+
+Each transition checks the order's state in [the service](../src/orders/service.py#L35).
 `;
 
 const MIGRATION = `-- Adds a status to every order.

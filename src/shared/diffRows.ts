@@ -39,8 +39,8 @@ export interface DiffHunk {
   rows: DiffRow[];
 }
 
-/** Longer lines are not compared character by character. */
-const MAX_COMPARED_LINE = 2000;
+/** Most token pairs that one view compares to find changed whitespace; later lines are left unmarked. */
+const MAX_COMPARISONS = 2_000_000;
 
 function plain(text: string): DiffSegment[] {
   return [{ text, mark: false }];
@@ -68,13 +68,25 @@ function append(segments: DiffSegment[], text: string, mark: boolean): void {
   else segments.push({ text, mark });
 }
 
-/** Marks the whitespace that differs between a removed line and the line that replaced it. */
-function compareLines(before: string, after: string): { old: DiffSegment[]; new: DiffSegment[] } {
+/**
+ * Marks the whitespace that differs between a removed line and the line that replaced it.
+ *
+ * @param budget Token pairs that may still be compared; reduced by this comparison.
+ */
+function compareLines(
+  before: string,
+  after: string,
+  budget: { left: number },
+): { old: DiffSegment[]; new: DiffSegment[] } {
   const unrelated = { old: markTrailing(before), new: markTrailing(after) };
-  if (before.length > MAX_COMPARED_LINE || after.length > MAX_COMPARED_LINE) return unrelated;
+  if (budget.left <= 0) return unrelated;
+  const [oldTokens, newTokens] = [tokens(before), tokens(after)];
+  const cost = oldTokens.length * newTokens.length;
+  if (cost > budget.left) return unrelated;
+  budget.left -= cost;
   const result: { old: DiffSegment[]; new: DiffSegment[] } = { old: [], new: [] };
   let shared = 0;
-  for (const { value, added, removed } of diffArrays(tokens(before), tokens(after))) {
+  for (const { value, added, removed } of diffArrays(oldTokens, newTokens)) {
     for (const token of value) {
       const space = /^\s/.test(token);
       if (!added && !removed && !space) shared += token.length;
@@ -89,6 +101,7 @@ function compareLines(before: string, after: string): { old: DiffSegment[]; new:
 
 /**
  * Parses the hunks of one file's patch. Removed lines sit beside the added lines that follow them.
+ * No whitespace is marked; see {@link markWhitespace}.
  *
  * @param patch Unified-diff text; anything before the first `@@` line is ignored.
  */
@@ -99,20 +112,11 @@ export function parseHunks(patch: string): DiffHunk[] {
   let removed: DiffCell[] = [];
   let added: DiffCell[] = [];
   let last: DiffCell[] = [];
-  const text = (cell: DiffCell): string => cell.segments[0]?.text ?? "";
   const flush = (): void => {
     const rows = hunks.at(-1)?.rows;
     for (let index = 0; index < Math.max(removed.length, added.length); index++) {
       const before = removed[index];
       const after = added[index];
-      if (before && after) {
-        const compared = compareLines(text(before), text(after));
-        before.segments = compared.old;
-        after.segments = compared.new;
-      } else {
-        const only = before ?? after;
-        only.segments = markTrailing(text(only));
-      }
       rows?.push({ ...(before && { old: before }), ...(after && { new: after }) });
     }
     removed = [];
@@ -149,6 +153,23 @@ export function parseHunks(patch: string): DiffHunk[] {
   }
   flush();
   return hunks;
+}
+
+/** Marks the whitespace that the change added or removed in each hunk, up to a limit on the work. */
+export function markWhitespace(hunks: DiffHunk[]): DiffHunk[] {
+  const budget = { left: MAX_COMPARISONS };
+  const text = (cell: DiffCell): string => cell.segments[0]?.text ?? "";
+  const mark = (row: DiffRow): DiffRow => {
+    const { old: before, new: after } = row;
+    if (before && after) {
+      if (!before.changed) return row;
+      const compared = compareLines(text(before), text(after), budget);
+      return { old: { ...before, segments: compared.old }, new: { ...after, segments: compared.new } };
+    }
+    if (before) return { old: { ...before, segments: markTrailing(text(before)) } };
+    return after ? { new: { ...after, segments: markTrailing(text(after)) } } : row;
+  };
+  return hunks.map(({ header, rows }) => ({ header, rows: rows.map(mark) }));
 }
 
 /** Whether a row shows a line of the range. */

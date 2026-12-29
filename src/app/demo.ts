@@ -239,6 +239,8 @@ const DEMO_DIFF: string = `diff --git a/src/orders/service.py b/src/orders/servi
 +            raise InvalidTransition(order.status)
 `;
 
+const DEMO_BASE_SHA = "ba5e".repeat(10);
+
 const DEMO_LATENCY_MS: number = 1500;
 
 /** What the demo's fake `gh` reports for each simulated auth problem. */
@@ -291,7 +293,7 @@ export class DemoGitHub implements GitHubAdapter {
       author: demo?.author ?? "octocat",
       state: demo?.state ?? "open",
       headSha: `demo${ref.number}0000000000000000000000000000000000`.slice(0, 40),
-      baseSha: "",
+      baseSha: DEMO_BASE_SHA,
       headAuthor: demo?.author ?? "octocat",
       ci: rollUpCi(checks),
       previousHeadCi: null,
@@ -383,6 +385,7 @@ export async function seedDemo(store: Store): Promise<void> {
     store.updatePr(pr.key, {
       headSha: snap.headSha,
       lastReviewedSha: demo.section === "untriaged" ? "" : snap.headSha,
+      baseSha: snap.baseSha,
       headAuthor: demo.author,
       ciStatus: snap.ci.status,
       ciDetail: snap.ci.detail,
@@ -399,6 +402,7 @@ export async function seedDemo(store: Store): Promise<void> {
       } else {
         store.addMessage(pr.key, message.role, message.body, {
           template: message.body.startsWith("Handed to") ? templateFor("on-first-look") : "",
+          ...(message.role === "agent" && { reviewHead: snap.headSha, reviewBase: snap.baseSha }),
         });
       }
     }

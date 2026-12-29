@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { focusRows, parseHunks } from "../src/shared/diffRows";
+import { focusRows, markWhitespace, parseHunks } from "../src/shared/diffRows";
 import type { DiffCell } from "../src/shared/diffRows";
 
 const text = (cell?: DiffCell): string | undefined => cell?.segments.map((part) => part.text).join("");
@@ -25,7 +25,9 @@ describe("parseHunks", () => {
   });
 
   it("marks only the whitespace that changed within a line", () => {
-    const [{ rows }] = parseHunks("@@ -1,2 +1,2 @@\n-  f(a,b)\n-x = 1  \n+    f(a, b)\n+x = 1");
+    const [{ rows }] = markWhitespace(
+      parseHunks("@@ -1,2 +1,2 @@\n-  f(a,b)\n-x = 1  \n+    f(a, b)\n+x = 1"),
+    );
     expect(rows.map((row) => [marked(row.old), marked(row.new)])).toEqual([
       [[], ["  ", " "]],
       [["  "], []],
@@ -33,10 +35,23 @@ describe("parseHunks", () => {
   });
 
   it("does not compare unrelated lines, but marks trailing whitespace on them", () => {
-    const [{ rows }] = parseHunks("@@ -1 +1,2 @@\n-import os from path\n+def g(x, y): \n+done\r");
+    const [{ rows }] = markWhitespace(
+      parseHunks("@@ -1 +1,2 @@\n-import os from path\n+def g(x, y): \n+done\r"),
+    );
     expect(marked(rows[0].old)).toEqual([]);
     expect(marked(rows[0].new)).toEqual([" "]);
     expect(marked(rows[1].new)).toEqual([]);
+  });
+
+  it("stops comparing lines once a large rewrite has used up the work limit", () => {
+    const line = "a b ".repeat(200);
+    const side = (sign: string, text: string): string => (sign + text + "\n").repeat(100);
+    const [{ rows }] = markWhitespace(
+      parseHunks("@@ -1,100 +1,100 @@\n" + side("-", line + "c") + side("+", line + " c")),
+    );
+    expect(marked(rows[0].new)).toEqual([" "]);
+    expect(marked(rows.at(-1)!.new)).toEqual([]);
+    expect(text(rows.at(-1)!.new)).toBe(line + " c");
   });
 
   it("reads lines that look like file headers, and the missing-newline note", () => {

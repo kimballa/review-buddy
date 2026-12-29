@@ -1,12 +1,13 @@
 // Lets links and cards anywhere in a PR's content open its diffs and files in tabs.
 
-import { createContext, useEffect, useState } from "react";
-import type { FileContentResult, FileDiffResult } from "../../shared/types";
+import { createContext, useContext, useEffect, useState } from "react";
+import type { FileContentResult, FileDiffResult, ReviewedDiff } from "../../shared/types";
 import type { ViewerTarget } from "../../shared/viewers";
 
 export interface ViewerActions {
   prKey: string;
   headSha: string;
+  baseSha: string;
   /** Shows a target in the tab it already has, or else in the preview tab, or a permanent one if `preview` is false. */
   open: (target: ViewerTarget, preview?: boolean) => void;
   /** Called after a card loads content that makes the conversation longer. */
@@ -16,9 +17,13 @@ export interface ViewerActions {
 export const ViewerContext = createContext<ViewerActions>({
   prKey: "",
   headSha: "",
+  baseSha: "",
   open: () => undefined,
   onGrow: () => undefined,
 });
+
+/** Comparison that line numbers in the surrounding message refer to. */
+export const ReviewedContext = createContext<ReviewedDiff | undefined>(undefined);
 
 type Failure = { ok: false; error: string };
 
@@ -27,6 +32,7 @@ function useFileResult<Result extends object>(
   prKey: string,
   path: string,
   headSha: string,
+  baseSha = "",
 ): Result | Failure | undefined {
   const request = JSON.stringify([prKey, path, headSha]);
   const [loaded, setLoaded] = useState<{ request: string; result: Result | Failure }>();
@@ -40,7 +46,7 @@ function useFileResult<Result extends object>(
     return () => {
       live = false;
     };
-  }, [load, prKey, path, request]);
+  }, [load, prKey, path, request, baseSha]);
   return loaded?.request === request ? loaded.result : undefined;
 }
 
@@ -49,9 +55,13 @@ const loadDiff = (key: string, path: string): Promise<FileDiffResult> =>
 const loadContent = (key: string, path: string): Promise<FileContentResult> =>
   window.reviewBuddy.getFileContent(key, path);
 
-/** Loads a changed file's diff, again whenever the PR's head moves; undefined while it loads. */
-export function useFileDiff(prKey: string, path: string, headSha: string): FileDiffResult | undefined {
-  return useFileResult(loadDiff, prKey, path, headSha);
+/**
+ * Loads a changed file's diff, again whenever the PR's head or base moves; undefined while it loads. The
+ * base often moves without changing the diff, so the old diff stays up meanwhile.
+ */
+export function useFileDiff(path: string): FileDiffResult | undefined {
+  const { prKey, headSha, baseSha } = useContext(ViewerContext);
+  return useFileResult(loadDiff, prKey, path, headSha, baseSha);
 }
 
 /** Loads a file's text at the PR's head, again whenever that moves; undefined while it loads. */

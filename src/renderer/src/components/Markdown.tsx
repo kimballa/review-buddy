@@ -28,8 +28,14 @@ import type { ReviewerRequestStatus, SaveResult } from "../../../shared/types";
 import { highlight } from "../highlighter";
 import { remarkCodeRefs } from "../../../shared/remarkCodeRefs";
 import { SKILL_URL_SCHEME, remarkSkillRefs } from "../../../shared/remarkSkillRefs";
-import { FILE_URL_SCHEME, parseFileUrl, resolveFileRef } from "../../../shared/viewers";
-import { ViewerContext } from "../viewerContext";
+import {
+  FILE_URL_SCHEME,
+  findSection,
+  parseFileUrl,
+  resolveDocumentLink,
+  resolveFileRef,
+} from "../../../shared/viewers";
+import { ReviewedContext, ViewerContext } from "../viewerContext";
 import { AttentionCard, DiffCard, FileCard } from "./ViewerCards";
 import { CopyButton } from "./CopyButton";
 import { SkillLink } from "./SkillLink";
@@ -80,7 +86,31 @@ const DirectiveActionsContext = createContext<{
   postQuestions?: (markdown: string) => void;
   reviewerRequest?: ReviewerRequestAction;
   directiveOffsets?: ReadonlySet<number>;
+  document?: RepositoryDocument;
 }>({});
+
+/** A Markdown file of the PR, against which its links resolve. */
+interface RepositoryDocument {
+  /** Repository-relative path. */
+  path: string;
+  /** GitHub URL of the file at the revision shown. */
+  url: string;
+}
+
+/** Scrolls to a heading or footnote that a link in the same document names. */
+function showSection(link: Element, section: string): void {
+  const body = link.closest(".md");
+  const headings = [...(body?.querySelectorAll("h1, h2, h3, h4, h5, h6") ?? [])];
+  const target =
+    body?.querySelector("#" + CSS.escape(section)) ??
+    headings[
+      findSection(
+        section,
+        headings.map((heading) => heading.textContent),
+      )
+    ];
+  target?.scrollIntoView({ block: "start" });
+}
 
 /** Renders the questions as a numbered Markdown list for copying and posting. */
 export function questionsMarkdown(questions: readonly string[]): string {
@@ -252,6 +282,8 @@ const MarkdownLink: NonNullable<Components["a"]> = ({
   "aria-label": label,
 }) => {
   const { open } = useContext(ViewerContext);
+  const reviewed = useContext(ReviewedContext);
+  const { document } = useContext(DirectiveActionsContext);
   if (href?.startsWith(SKILL_URL_SCHEME))
     return (
       <SkillLink skill={href.slice(SKILL_URL_SCHEME.length)} className={className}>
@@ -259,6 +291,7 @@ const MarkdownLink: NonNullable<Components["a"]> = ({
       </SkillLink>
     );
   const file = href && parseFileUrl(href);
+  const linked = document && href ? resolveDocumentLink(href, document.path) : undefined;
   return (
     <Tooltip content={title ?? ""}>
       <a
@@ -267,7 +300,13 @@ const MarkdownLink: NonNullable<Components["a"]> = ({
         aria-label={label}
         onClick={(event) => {
           event.preventDefault();
-          if (file) open(file);
+          if (file) open({ ...file, reviewed });
+          else if (linked?.section && linked.path === document?.path)
+            showSection(event.currentTarget, linked.section);
+          // Only GitHub can show a folder.
+          else if (linked && /(^|\/)$/.test(linked.path))
+            void window.reviewBuddy.openExternal(new URL(href!, document!.url).href);
+          else if (linked) open({ kind: "file", path: linked.path, range: linked.range });
           // The main process accepts only https://github.com URLs, for the default browser.
           else if (href) void window.reviewBuddy.openExternal(href);
         }}
@@ -292,6 +331,8 @@ export interface MarkdownProps {
   source: string;
   /** Whether ReviewBuddy directive fences can render as cards. */
   renderDirectives?: boolean;
+  /** Set when the source is a file of the PR, so that its links open other files and its own sections. */
+  document?: RepositoryDocument;
   /** The PR's changed files; when given, code references such as `service.py:38` open the file. */
   fileIndex?: PrFileIndex | null;
   /** When given, a questions card offers a button that calls this with the questions as markdown. */
@@ -317,6 +358,7 @@ function urlTransform(url: string): string {
 export function Markdown({
   source,
   renderDirectives = true,
+  document,
   fileIndex,
   onPostQuestions,
   reviewerRequest,
@@ -334,7 +376,7 @@ export function Markdown({
   );
   return (
     <DirectiveActionsContext.Provider
-      value={{ postQuestions: onPostQuestions, reviewerRequest, directiveOffsets }}
+      value={{ postQuestions: onPostQuestions, reviewerRequest, directiveOffsets, document }}
     >
       <div className="md">
         <ReactMarkdown remarkPlugins={plugins} components={components} urlTransform={urlTransform}>
