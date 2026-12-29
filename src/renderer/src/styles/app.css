@@ -3061,10 +3061,26 @@ dialog.dialog::backdrop {
   color: var(--accent);
   text-decoration: underline;
 }
+.file-text .shiki {
+  position: relative;
+  isolation: isolate;
+}
+/* Sits behind the text, placed by the padding and line height of .file-text pre. */
 .file-text mark {
-  display: block;
-  color: inherit;
+  position: absolute;
+  z-index: -1;
+  top: calc(8px + 20px * var(--line));
+  right: 12px;
+  left: 12px;
+  height: 20px;
   background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+/* Blends keep every token at a contrast of 4.5:1 or more, even on the marked line. */
+:root[data-theme="dark"] .file-text .shiki span {
+  color: color-mix(in srgb, var(--shiki-dark, var(--text)) 70%, var(--text)) !important;
+}
+:root[data-theme="light"] .file-text .shiki span {
+  color: color-mix(in srgb, var(--shiki-light, var(--text)) 55%, var(--text)) !important;
 }
 .file-preview {
   max-width: 920px;

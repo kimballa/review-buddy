@@ -1,46 +1,64 @@
 // Tab that shows a whole file as it is with the PR applied.
 
-import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactElement } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, ReactElement } from "react";
+import { languageForPath } from "../../../shared/languages";
 import { isMarkdownPath, linesMoved, locationText } from "../../../shared/viewers";
 import type { OpenInEditorResult } from "../../../shared/types";
 import type { ViewerTab } from "../../../shared/viewers";
+import { highlightFile } from "../highlighter";
 import { useFileContent, ViewerContext } from "../viewerContext";
 import { ExternalLinkIcon } from "./icons/ExternalLinkIcon";
 import { GitHubIcon } from "./icons/GitHubIcon";
 import { Markdown, showSection } from "./Markdown";
 import { ViewerActions } from "./ViewerActions";
 
-/** Numbered plain text, with `line` highlighted. Each number links to its line. */
-function PlainText({
-  text,
+/** Highlights a file's syntax to HTML; undefined until that is ready, or if the file stays plain. */
+function useHighlightedFile(text: string, path: string): string | undefined {
+  const [highlighted, setHighlighted] = useState<{ text: string; path: string; html?: string }>();
+  useEffect(() => {
+    const lang = languageForPath(path);
+    if (!lang) return;
+    let live = true;
+    void highlightFile(text, lang).then((html) => {
+      if (live) setHighlighted({ text, path, html });
+    });
+    return () => {
+      live = false;
+    };
+  }, [text, path]);
+  return highlighted?.text === text && highlighted.path === path ? highlighted.html : undefined;
+}
+
+/** Numbered source text, with `line` marked. Each number links to its line. */
+function SourceText({
+  text: fileText,
+  path,
   line,
   selectLine,
 }: {
   text: string;
+  path: string;
   line?: number;
   selectLine: (line: number) => void;
 }): ReactElement {
-  const { numbers, before, focus, after } = useMemo(() => {
-    const lines = text.replace(/\n$/, "").split("\n");
-    // Every part ends in a newline, so a blank line at the edge of a part keeps its height.
-    const part = (start: number, end?: number): string =>
-      lines
-        .slice(start, end)
-        .map((content) => content + "\n")
-        .join("");
-    const start = line ? line - 1 : lines.length;
-    return {
-      numbers: lines.map((_, index) => (
+  const text = fileText.replace(/\n$/, "");
+  const html = useHighlightedFile(text, path);
+  const numbers = useMemo(
+    () =>
+      text.split("\n").map((_, index) => (
         <a key={index} href={`#L${index + 1}`} tabIndex={-1}>
           {index + 1}
         </a>
       )),
-      before: part(0, start),
-      focus: part(start, start + 1),
-      after: part(start + 1),
-    };
-  }, [text, line]);
+    [text],
+  );
+  // Reusing the element keeps React from parsing the HTML again when only the marked line changes.
+  const source = useMemo(
+    // Shiki escapes the source text, so its HTML is safe to inject.
+    () => (html === undefined ? text : <span dangerouslySetInnerHTML={{ __html: html }} />),
+    [text, html],
+  );
   return (
     <div className="file-text">
       <pre
@@ -52,10 +70,11 @@ function PlainText({
       >
         {numbers}
       </pre>
-      <pre>
-        {before}
-        {focus && <mark data-focus>{focus}</mark>}
-        {after}
+      <pre className="shiki">
+        {line && line <= numbers.length && (
+          <mark data-focus style={{ "--line": line - 1 } as CSSProperties} />
+        )}
+        {source}
       </pre>
     </div>
   );
@@ -147,8 +166,9 @@ export function FileViewer({ tab }: { tab: ViewerTab }): ReactElement {
               <Markdown source={file.text} renderDirectives={false} document={file} />
             </div>
           ) : (
-            <PlainText
+            <SourceText
               text={file.text}
+              path={path}
               line={line}
               selectLine={(clicked) => setSelected({ request, line: clicked })}
             />
