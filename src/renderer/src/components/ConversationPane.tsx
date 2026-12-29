@@ -34,6 +34,7 @@ import type { PrFileIndex } from "../../../shared/codeRefs";
 import { closeViewer, hideViewer, keepViewer, openViewer, viewerTitle } from "../../../shared/viewers";
 import type { ViewerTabs, ViewerTarget } from "../../../shared/viewers";
 import { ReviewedContext, ViewerContext } from "../viewerContext";
+import { DiffFilesViewer } from "./DiffFilesViewer";
 import { DiffViewer } from "./DiffViewer";
 import { FileViewer } from "./FileViewer";
 import { parseIssueDiscussion, type DiscussedIssue } from "../../../shared/issueDiscussion";
@@ -54,6 +55,7 @@ import { TagChips } from "./TagChips";
 import { Tooltip } from "./Tooltip";
 import { ArchiveIcon } from "./icons/ArchiveIcon";
 import { ConversationsIcon } from "./icons/ConversationsIcon";
+import { DiffIcon } from "./icons/DiffIcon";
 import { GitHubIcon } from "./icons/GitHubIcon";
 import { ResetIcon } from "./icons/ResetIcon";
 import { SyncIcon } from "./icons/SyncIcon";
@@ -648,6 +650,7 @@ export function ConversationPane({
         const { kind, path } = target;
         // An agent can write one path in several ways. They share a tab.
         const found =
+          path &&
           fileIndex &&
           (kind === "diff"
             ? findFile(repositoryPath(path, fileIndex), fileIndex.files)?.path
@@ -1033,6 +1036,17 @@ export function ConversationPane({
                   {hiddenConversationCount}
                 </span>
               )}
+              {attached && (
+                <Tooltip content="Diff">
+                  <button
+                    className="btn icon"
+                    aria-label="Diff"
+                    onClick={() => viewerActions.open({ kind: "files", path: "" }, false)}
+                  >
+                    <DiffIcon />
+                  </button>
+                </Tooltip>
+              )}
               <Tooltip content={attached ? "Close review" : "Close conversation"}>
                 <button
                   className="btn icon"
@@ -1121,7 +1135,9 @@ export function ConversationPane({
             const title = viewerTitle(tab);
             return (
               <span key={id} data-preview={preview || undefined}>
-                <Tooltip content={preview ? `${path} · Double-click to keep this tab` : path}>
+                <Tooltip
+                  content={preview ? `${path} · Double-click to keep this tab` : path || "Files changed"}
+                >
                   <button
                     ref={active ? viewerTabRef : undefined}
                     aria-pressed={active}
@@ -1161,7 +1177,9 @@ export function ConversationPane({
             aria-label={viewerTitle(tab)}
             hidden={tab.id !== viewers.active}
           >
-            {tab.kind === "diff" ? <DiffViewer tab={tab} /> : <FileViewer tab={tab} />}
+            {tab.kind === "files" && <DiffFilesViewer />}
+            {tab.kind === "diff" && <DiffViewer tab={tab} />}
+            {tab.kind === "file" && <FileViewer tab={tab} />}
           </section>
         ))}
         {/* Stays mounted behind a diff or file, so that it keeps its scroll position. */}
