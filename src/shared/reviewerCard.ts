@@ -3,7 +3,10 @@
 import { parseDirectives } from "./directives";
 import { reviewerConversationId, type ConversationMessage, type ReviewerRequestStatus } from "./types";
 
-/** Whether a reviewer is running now, or has replied since the card was posted. */
+/**
+ * Whether a reviewer is running now, or has replied since the card was posted. The card's own replies
+ * do not count: they still need combining, which a retry does.
+ */
 export function reviewerState(
   name: string,
   messages: readonly ConversationMessage[],
@@ -11,7 +14,9 @@ export function reviewerState(
   running: readonly string[],
 ): "running" | "completed" | undefined {
   if (running.includes(reviewerConversationId(name))) return "running";
-  const replied = messages.some((m) => m.id > cardId && m.role === "agent" && m.reviewer === name);
+  const replied = messages.some(
+    (m) => m.id > cardId && m.reviewerRequestId !== cardId && m.role === "agent" && m.reviewer === name,
+  );
   return replied ? "completed" : undefined;
 }
 

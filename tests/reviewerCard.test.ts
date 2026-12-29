@@ -25,4 +25,10 @@ describe("reviewerCardStatus", () => {
     expect(reviewerCardStatus(card, [reply(3, "Docs")], ["reviewer:API"])).toBe("running");
     expect(reviewerCardStatus(card, [reply(3, "Docs"), reply(4, "API")], [])).toBe("completed");
   });
+
+  it("keeps a retry available while the card's own replies still need combining", () => {
+    const retry: ConversationMessage = { ...card, reviewerRequest: "retry" };
+    const own = [reply(3, "Docs"), reply(4, "API")].map((m) => ({ ...m, reviewerRequestId: card.id }));
+    expect(reviewerCardStatus(retry, own, [])).toBe("retry");
+  });
 });

@@ -1831,11 +1831,11 @@ export class ReviewService {
     return { ok: true };
   }
 
-  /** A card's reviewers still to launch. Its own replies are left for a retry to reuse or redo. */
+  /** A card's reviewers still to launch. */
   private unlaunchedReviewers(key: string, requestId: number, reviewers: Reviewer[]): Reviewer[] {
-    const others = this.messages(key).filter(({ reviewerRequestId }) => reviewerRequestId !== requestId);
+    const messages = this.messages(key);
     const running = [...(this.waves.get(key)?.reviewers.keys() ?? [])];
-    return reviewers.filter(({ name }) => !reviewerState(name, others, requestId, running));
+    return reviewers.filter(({ name }) => !reviewerState(name, messages, requestId, running));
   }
 
   private reviewersForRequest(pr: TrackedPr, request: ConversationMessage): Reviewer[] | undefined {
@@ -2523,14 +2523,14 @@ export class ReviewService {
         const request = messages.find(({ id }) => id === job.requestId);
         if (request?.reviewerRequest !== "queued" && request?.reviewerRequest !== "running") return;
         const reviewers = this.reviewersForRequest(pr, request);
-        if (reviewers && reviewers.length > this.config.reviewerHardLimit)
-          throw new Error("Reviewer hard limit exceeded.");
         if (!reviewers) throw new Error("The reviewers on this card are no longer configured for this PR.");
         const remaining = this.unlaunchedReviewers(key, request.id, reviewers);
         if (!remaining.length) {
           store.changeReviewerRequest(key, request.id, request.reviewerRequest, "completed");
           return;
         }
+        if (remaining.length > this.config.reviewerHardLimit)
+          throw new Error("Reviewer hard limit exceeded.");
         const details = await this.prDetails(pr);
         wave.parent.signal.throwIfAborted();
         wave.head = details.headSha;
