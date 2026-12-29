@@ -1424,6 +1424,36 @@ describe("ReviewService", () => {
     store.close();
   });
 
+  it.each([
+    { launched: ["Docs"], then: ["API"] },
+    { launched: ["Docs", "API"], then: [] },
+  ])("only launches what a card is missing after $launched replied", async ({ launched, then }) => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    service.saveReviewers(
+      ["Docs", "API"].map((name) => ({ repo: "", name, trigger: "as needed", instruction: name })),
+    );
+    const request = store.addMessage(
+      key,
+      "agent",
+      "```reviewbuddy-additional-reviewers\n" + '{"reviewers":["Docs","API"]}' + "\n```",
+      { reviewerRequest: "pending" },
+    );
+    for (const reviewer of launched) store.addMessage(key, "agent", "Report", { reviewer });
+
+    expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
+    await service.turns.whenIdle(key);
+
+    expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(then);
+    expect(service.messages(key).find(({ id }) => id === request.id)?.reviewerRequest).toBe(
+      then.length ? "completed" : "pending",
+    );
+    store.close();
+  });
+
   it.each(["unchanged", "pushed", "failed follow-up"])(
     "retries specialists against a %s PR",
     async (state) => {
