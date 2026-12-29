@@ -69,12 +69,13 @@ export function parseFileUrl(url: string): ViewerTarget | undefined {
   }
 }
 
-export type ViewerKind = "diff" | "file";
+/** `files` lists the files the PR changes. */
+export type ViewerKind = "diff" | "file" | "files";
 
 /** What a tab shows. */
 export interface ViewerTarget {
   kind: ViewerKind;
-  /** Repository-relative path. */
+  /** Repository-relative path; empty for `files`. */
   path: string;
   /** Lines to scroll to and highlight. */
   range?: DiffRange;
@@ -204,8 +205,21 @@ export function closeViewer(state: ViewerTabs, id: number): ViewerTabs {
 
 /** Tab title. */
 export function viewerTitle({ kind, path }: ViewerTarget): string {
+  if (kind === "files") return "Diff";
   const name = path.slice(path.lastIndexOf("/") + 1);
   return kind === "diff" ? `Diff: ${name}` : name;
+}
+
+/** Orders paths as a file browser does: at each level, directories before files, each by name (case-sensitive). */
+export function comparePaths(a: string, b: string): number {
+  const left = a.split("/");
+  const right = b.split("/");
+  const level = left.findIndex((name, index) => name !== right[index]);
+  if (level < 0) return left.length - right.length;
+  const leftIsFile = level === left.length - 1;
+  const rightIsFile = level >= right.length - 1;
+  if (leftIsFile !== rightIsFile) return leftIsFile ? 1 : -1;
+  return left[level] < right[level] ? -1 : 1;
 }
 
 export function isMarkdownPath(path: string): boolean {

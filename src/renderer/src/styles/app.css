@@ -2950,6 +2950,17 @@ dialog.dialog::backdrop {
   padding: 10px 12px;
   color: var(--text-dim);
 }
+.diff-files {
+  margin: 0;
+  padding: 10px 12px;
+  list-style: none;
+  font: 13px / 24px var(--font-mono);
+}
+.diff-files .link-button {
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
 .diff {
   font: 13px / 20px var(--font-mono);
 }

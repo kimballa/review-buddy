@@ -1,7 +1,9 @@
 // Lets links and cards anywhere in a PR's content open its diffs and files in tabs.
 
 import { createContext, useContext, useEffect, useState } from "react";
+import type { PrFile } from "../../shared/codeRefs";
 import type { FileContentResult, FileDiffResult, ReviewedDiff } from "../../shared/types";
+import { comparePaths } from "../../shared/viewers";
 import type { ViewerTarget } from "../../shared/viewers";
 
 export interface ViewerActions {
@@ -39,7 +41,7 @@ function useFileResult<Result extends object>(
   useEffect(() => {
     let live = true;
     void load(prKey, path)
-      .catch((): Failure => ({ ok: false, error: `Could not load ${path}.` }))
+      .catch((): Failure => ({ ok: false, error: `Could not load ${path || "this PR's files"}.` }))
       .then((result) => {
         if (live) setLoaded({ request, result });
       });
@@ -54,6 +56,18 @@ const loadDiff = (key: string, path: string): Promise<FileDiffResult> =>
   window.reviewBuddy.getFileDiff(key, path);
 const loadContent = (key: string, path: string): Promise<FileContentResult> =>
   window.reviewBuddy.getFileContent(key, path);
+const loadFiles = async (key: string): Promise<{ ok: true; files: PrFile[] } | Failure> => {
+  const index = await window.reviewBuddy.getPrFiles(key);
+  return index
+    ? { ok: true, files: index.files.toSorted((a, b) => comparePaths(a.path, b.path)) }
+    : { ok: false, error: "Could not load this PR's files. Reopen this tab to try again." };
+};
+
+/** Lists the PR's changed files, again whenever its head or base moves; undefined while they load. */
+export function usePrFiles(): { ok: true; files: PrFile[] } | Failure | undefined {
+  const { prKey, headSha, baseSha } = useContext(ViewerContext);
+  return useFileResult(loadFiles, prKey, "", headSha, baseSha);
+}
 
 /**
  * Loads a changed file's diff, again whenever the PR's head or base moves; undefined while it loads. The

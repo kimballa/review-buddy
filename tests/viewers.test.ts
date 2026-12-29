@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   NO_VIEWERS,
   closeViewer,
+  comparePaths,
   findSection,
   keepViewer,
   linesMoved,
@@ -40,6 +41,32 @@ it("opens a permanent tab beside the preview, or makes the target's preview perm
   expect(shown(state)).toEqual(["diff a.py (preview)", "file a.py"]);
   state = openViewer(state, { kind: "diff", path: "a.py" }, false);
   expect(shown(state)).toEqual(["diff a.py", "file a.py"]);
+});
+
+it("reuses one preview tab for the diffs opened from the list of changed files", () => {
+  const files = { kind: "files", path: "" } as const;
+  let state = openViewer(NO_VIEWERS, files, false);
+  const list = state.active;
+  state = openViewer(state, { kind: "diff", path: "a.py" });
+  state = openViewer(state, files, false);
+  expect(state.active).toBe(list);
+  state = openViewer(state, { kind: "diff", path: "b.py" });
+  expect(shown(state)).toEqual(["files ", "diff b.py (preview)"]);
+});
+
+it("orders paths with directories before files at each level", () => {
+  const ordered = [
+    "docs/zanzibar/meep",
+    "docs/bar",
+    "docs/foo",
+    "src/a/z.ts",
+    "src/b/a.ts",
+    "src/B.ts",
+    "src/a.ts",
+    "APPLE.md",
+    "banana.md",
+  ];
+  expect(ordered.toReversed().sort(comparePaths)).toEqual(ordered);
 });
 
 it("shows the conversation after the tab on screen closes", () => {
