@@ -6,6 +6,7 @@ import { isMarkdownPath } from "../../../shared/viewers";
 import type { OpenInEditorResult } from "../../../shared/types";
 import type { ViewerTab } from "../../../shared/viewers";
 import { useFileContent, ViewerContext } from "../viewerContext";
+import { ExternalLinkIcon } from "./icons/ExternalLinkIcon";
 import { GitHubIcon } from "./icons/GitHubIcon";
 import { Markdown } from "./Markdown";
 import { ViewerActions } from "./ViewerActions";
@@ -106,7 +107,12 @@ export function FileViewer({ tab }: { tab: ViewerTab }): ReactElement {
         )}
         <ViewerActions
           actions={[
-            { label: "Open in editor", disabled: !file?.ok, run: () => void openInEditor() },
+            {
+              label: "Open in editor",
+              icon: <ExternalLinkIcon />,
+              disabled: !file?.ok,
+              run: () => void openInEditor(),
+            },
             {
               label: "Open in GitHub",
               icon: <GitHubIcon />,
