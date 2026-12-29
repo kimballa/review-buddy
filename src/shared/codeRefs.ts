@@ -1,4 +1,4 @@
-// Finds code references such as `service.py:38` in agent text and resolves them to GitHub URLs.
+// Finds code references such as `service.py:38` in text and resolves them to the PR's files or GitHub URLs.
 
 /** Inclusive range of new-side line numbers. */
 export interface LineRange {
@@ -30,6 +30,10 @@ export interface PrFileIndex {
   headSha: string;
   /** Changed files. */
   files: PrFile[];
+  /** Paths of every file at the head commit; empty when GitHub could not list them. */
+  paths: string[];
+  /** Absolute path of the repository's local checkout, which agents may write before a file's path. */
+  checkout?: string;
 }
 
 /** A code reference found in text. */
@@ -54,10 +58,10 @@ export interface CodeRefLink {
   label: string;
 }
 
-// A path with a letter-led extension, optionally followed by `:N`, `:N-M`, `#LN`, or `#LN-LM`. The
+// A path with a letter-led extension, optionally absolute and optionally followed by `:N`, `:N-M`, `#LN`, or `#LN-LM`. The
 // lookbehind keeps matches from starting inside URLs or longer words.
 const CODE_REF: RegExp =
-  /(?<![\w./-])((?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]*)(?::(\d+)(?:-(\d+))?|#L(\d+)(?:-L(\d+))?)?(?!\w)/g;
+  /(?<![\w./-])(\/?(?:[\w.-]+\/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]*)(?::(\d+)(?:-(\d+))?|#L(\d+)(?:-L(\d+))?)?(?!\w)/g;
 
 /**
  * Finds code references in text.
@@ -108,7 +112,26 @@ export function findFile(path: string, files: PrFile[]): PrFile | undefined {
   return suffixed.length === 1 ? suffixed[0] : undefined;
 }
 
-function encodePath(path: string): string {
+/** Makes a path relative to the repository when it names a file in the local checkout. */
+export function repositoryPath(path: string, { checkout }: PrFileIndex): string {
+  return checkout && path.startsWith(`${checkout}/`) ? path.slice(checkout.length + 1) : path;
+}
+
+/**
+ * Finds the file at the PR's head that a path names.
+ *
+ * @param path Path relative to the repository or inside the local checkout. A changed file can also be
+ *   named by a unique path suffix.
+ * @returns The repository-relative path, or undefined when no single file at the head matches.
+ */
+export function locateFile(path: string, index: PrFileIndex): string | undefined {
+  const wanted = repositoryPath(path, index).replace(/^\.?\//, "");
+  if (index.paths.includes(wanted)) return wanted;
+  const changed = findFile(wanted, index.files);
+  return changed && !changed.removed ? changed.path : undefined;
+}
+
+export function encodePath(path: string): string {
   return path.split("/").map(encodeURIComponent).join("/");
 }
 

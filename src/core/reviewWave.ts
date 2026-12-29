@@ -1,8 +1,9 @@
 import type { PrDetails } from "./skills";
 import type { ChatDelivery } from "./agents/agent";
+import type { ReviewedDiff } from "../shared/types";
 
 export interface ReviewSnapshot {
-  details: PrDetails & { headSha: string };
+  details: PrDetails & { headSha: string; baseSha?: string };
   patch: string;
 }
 
@@ -21,6 +22,8 @@ export class ReviewWave {
   chatDelivery?: ChatDelivery;
   stopTimedOut = false;
   snapshot?: Promise<ReviewSnapshot>;
+  /** Comparison that the main agent's line numbers refer to. */
+  reviewed?: ReviewedDiff;
   requestId?: number;
   stoppedTracking = false;
   private grace?: ReturnType<typeof setTimeout>;

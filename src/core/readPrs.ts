@@ -18,6 +18,7 @@ export function rowToPr(row: Row, userTags: string[]): TrackedPr {
     section: String(row.section) as SectionId,
     position: Number(row.position),
     headSha: String(row.head_sha),
+    baseSha: String(row.base_sha),
     lastReviewedSha: String(row.last_reviewed_sha),
     headAuthor: String(row.head_author),
     ciStatus: String(row.ci_status) as CiStatus,

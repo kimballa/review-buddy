@@ -11,6 +11,9 @@ import type {
   CommentLocation,
   ConversationMessage,
   DeleteOldResult,
+  FileContentResult,
+  OpenInEditorResult,
+  FileDiffResult,
   MemoryScope,
   MessageDetails,
   PostCommentResult,
@@ -21,6 +24,7 @@ import type {
 import type { PrFileIndex } from "./codeRefs";
 import type { SettingsChanges, SettingsResult } from "./settings";
 import type { UserTagCheck } from "./userTags";
+import type { OpenViewerEvent } from "./viewers";
 
 /** IPC channel names; the main process registers one handler per invoke channel. */
 export const IPC = {
@@ -45,6 +49,9 @@ export const IPC = {
   getMessages: "rb:getMessages",
   getMessageDetails: "rb:getMessageDetails",
   getPrFiles: "rb:getPrFiles",
+  getFileDiff: "rb:getFileDiff",
+  getFileContent: "rb:getFileContent",
+  openInEditor: "rb:openInEditor",
   addUserTag: "rb:addUserTag",
   removeUserTag: "rb:removeUserTag",
   sendMessage: "rb:sendMessage",
@@ -67,6 +74,7 @@ export const IPC = {
   refreshPr: "rb:refreshPr",
   recheckGhAuth: "rb:recheckGhAuth",
   changed: "rb:changed",
+  openViewer: "rb:openViewer",
   themeOverride: "rb:themeOverride",
 } as const;
 
@@ -111,6 +119,12 @@ export interface ReviewBuddyApi {
   getMessageDetails(key: string, id: number): Promise<MessageDetails | null>;
   /** Returns the PR's changed files for linking code references, or null when unavailable. */
   getPrFiles(key: string): Promise<PrFileIndex | null>;
+  /** Returns the diff of one changed file. */
+  getFileDiff(key: string, path: string): Promise<FileDiffResult>;
+  /** Returns the text of a file, changed or not, at the PR's head. */
+  getFileContent(key: string, path: string): Promise<FileContentResult>;
+  /** Opens a file, as it is at the PR's head, in the user's editor, at a line if given. */
+  openInEditor(key: string, path: string, line?: number): Promise<OpenInEditorResult>;
   /** Adds a tag to a PR; rejects empty, over-long, and duplicate tags. */
   addUserTag(key: string, tag: string): Promise<UserTagCheck>;
   /** Removes a user tag from a PR. */
@@ -151,6 +165,8 @@ export interface ReviewBuddyApi {
   recheckGhAuth(): Promise<void>;
   /** Subscribes to state changes; returns an unsubscribe function. */
   onChanged(listener: (event: ChangeEvent) => void): () => void;
+  /** Subscribes to the agent's requests to show a diff or file; returns an unsubscribe function. */
+  onOpenViewer(listener: (event: OpenViewerEvent) => void): () => void;
   /** Subscribes to forced theme overrides used by screenshot capture; returns an unsubscribe function. */
   onThemeOverride(listener: (theme: ThemePreference) => void): () => void;
 }

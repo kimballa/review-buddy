@@ -5,6 +5,7 @@ import type { IpcRendererEvent } from "electron";
 import { IPC } from "../shared/api";
 import type { ChangeEvent, ReviewBuddyApi } from "../shared/api";
 import type { ThemePreference } from "../shared/types";
+import type { OpenViewerEvent } from "../shared/viewers";
 
 const api: ReviewBuddyApi = {
   newChat: () => ipcRenderer.invoke(IPC.newChat),
@@ -29,6 +30,9 @@ const api: ReviewBuddyApi = {
   getMessages: (key) => ipcRenderer.invoke(IPC.getMessages, key),
   getMessageDetails: (key, id) => ipcRenderer.invoke(IPC.getMessageDetails, key, id),
   getPrFiles: (key) => ipcRenderer.invoke(IPC.getPrFiles, key),
+  getFileDiff: (key, path) => ipcRenderer.invoke(IPC.getFileDiff, key, path),
+  getFileContent: (key, path) => ipcRenderer.invoke(IPC.getFileContent, key, path),
+  openInEditor: (key, path, line) => ipcRenderer.invoke(IPC.openInEditor, key, path, line),
   addUserTag: (key, tag) => ipcRenderer.invoke(IPC.addUserTag, key, tag),
   removeUserTag: (key, tag) => ipcRenderer.invoke(IPC.removeUserTag, key, tag),
   sendMessage: (key, text) => ipcRenderer.invoke(IPC.sendMessage, key, text),
@@ -54,6 +58,11 @@ const api: ReviewBuddyApi = {
     const handler = (_event: IpcRendererEvent, change: ChangeEvent): void => listener(change);
     ipcRenderer.on(IPC.changed, handler);
     return () => ipcRenderer.removeListener(IPC.changed, handler);
+  },
+  onOpenViewer: (listener) => {
+    const handler = (_event: IpcRendererEvent, target: OpenViewerEvent): void => listener(target);
+    ipcRenderer.on(IPC.openViewer, handler);
+    return () => ipcRenderer.removeListener(IPC.openViewer, handler);
   },
   onThemeOverride: (listener) => {
     const handler = (_event: IpcRendererEvent, theme: ThemePreference): void => listener(theme);

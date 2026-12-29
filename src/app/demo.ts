@@ -8,6 +8,7 @@ import type { CiResult, MessageRole, PrRef, PrState, SectionId, ToolCallDetails 
 import { issueDiscussion } from "../shared/issueDiscussion";
 import type { ChangedFile, GitHubAdapter, IncrementCheck, PrSnapshot, ReviewPatch } from "../core/github";
 import type { Store } from "../core/store";
+import { DEMO_FILES, demoFile, demoFilePaths } from "./demoFiles";
 
 interface DemoPr {
   repo: string;
@@ -80,22 +81,42 @@ const DEMO_PRS: DemoPr[] = [
           "",
           "Adds `orders.status` and `POST /orders/{id}/charge`.",
           "",
-          "**Files worth your direct attention**",
+          "The new state machine lives in `src/orders/service.py`:",
           "",
-          "- `src/orders/service.py` — new state machine; check the `approved → paid` edge",
-          "- `db/migrations/0412_order_status.sql` — backfill runs in one transaction",
+          "```reviewbuddy-diff",
+          JSON.stringify({
+            file: "src/orders/service.py",
+            line: 30,
+            endLine: 37,
+            reason: "Check the approved → paid edge.",
+          }),
+          "```",
           "",
-          "```diff",
-          "@@ -41,6 +41,12 @@ class OrderService:",
-          "+    def charge_order(self, order: Order) -> None:",
-          '+        if order.status != "approved":',
-          "+            raise InvalidTransition(order.status)",
-          "+        self._ledger.debit(order.total)",
-          '+        order.status = "paid"',
+          "```reviewbuddy-file",
+          JSON.stringify({ file: "docs/orders.md", reason: "The states are documented here." }),
           "```",
           "",
           "```reviewbuddy-questions",
           JSON.stringify({ questions: ["Is the backfill safe on the production table size?"] }),
+          "```",
+          "",
+          "```reviewbuddy-attention",
+          JSON.stringify({
+            locations: [
+              {
+                file: "db/migrations/0412_order_status.sql",
+                line: 5,
+                endLine: 6,
+                reason: "The backfill runs in one transaction.",
+              },
+              {
+                file: "src/orders/service.py",
+                line: 30,
+                endLine: 37,
+                reason: "New state machine.",
+              },
+            ],
+          }),
           "```",
           "",
           "```reviewbuddy-classification",
@@ -119,7 +140,7 @@ const DEMO_PRS: DemoPr[] = [
       },
       {
         role: "agent",
-        body: "Yes — `charge_order` runs inside `unit_of_work()` (see `service.py:38`), so a failed debit rolls back the status change.",
+        body: "Yes — `charge_order` runs inside `unit_of_work()` (see `service.py:34`), so a failed debit rolls back the status change.",
       },
     ],
   },
@@ -218,20 +239,7 @@ const DEMO_DIFF: string = `diff --git a/src/orders/service.py b/src/orders/servi
 +            raise InvalidTransition(order.status)
 `;
 
-// Every demo PR reports the same files; the service.py hunk covers the `service.py:38` reference in
-// the seeded conversation.
-const DEMO_FILES: ChangedFile[] = [
-  {
-    path: "src/orders/service.py",
-    status: "modified",
-    patch: "@@ -30,8 +30,24 @@ class OrderService:\n+    def charge_order(self, order: Order) -> None:",
-  },
-  {
-    path: "db/migrations/0412_order_status.sql",
-    status: "added",
-    patch: "@@ -0,0 +1,14 @@\n+ALTER TABLE orders ADD COLUMN status TEXT;",
-  },
-];
+const DEMO_BASE_SHA = "ba5e".repeat(10);
 
 const DEMO_LATENCY_MS: number = 1500;
 
@@ -285,7 +293,7 @@ export class DemoGitHub implements GitHubAdapter {
       author: demo?.author ?? "octocat",
       state: demo?.state ?? "open",
       headSha: `demo${ref.number}0000000000000000000000000000000000`.slice(0, 40),
-      baseSha: "",
+      baseSha: DEMO_BASE_SHA,
       headAuthor: demo?.author ?? "octocat",
       ci: rollUpCi(checks),
       previousHeadCi: null,
@@ -313,6 +321,16 @@ export class DemoGitHub implements GitHubAdapter {
   /** @inheritdoc */
   async fetchChangedFiles(): Promise<ChangedFile[]> {
     return DEMO_FILES;
+  }
+
+  /** @inheritdoc */
+  async fetchFilePaths(): Promise<string[]> {
+    return demoFilePaths();
+  }
+
+  /** @inheritdoc */
+  async fetchFile(_ref: PrRef, _sha: string, path: string): Promise<string> {
+    return demoFile(path);
   }
 
   /** @inheritdoc */
@@ -367,6 +385,7 @@ export async function seedDemo(store: Store): Promise<void> {
     store.updatePr(pr.key, {
       headSha: snap.headSha,
       lastReviewedSha: demo.section === "untriaged" ? "" : snap.headSha,
+      baseSha: snap.baseSha,
       headAuthor: demo.author,
       ciStatus: snap.ci.status,
       ciDetail: snap.ci.detail,
@@ -383,6 +402,7 @@ export async function seedDemo(store: Store): Promise<void> {
       } else {
         store.addMessage(pr.key, message.role, message.body, {
           template: message.body.startsWith("Handed to") ? templateFor("on-first-look") : "",
+          ...(message.role === "agent" && { reviewHead: snap.headSha, reviewBase: snap.baseSha }),
         });
       }
     }

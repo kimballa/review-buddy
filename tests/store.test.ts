@@ -16,6 +16,7 @@ import { messageReview } from "../src/core/migrations/messageReview";
 import { patchFiles } from "../src/core/migrations/patchFiles";
 import { permissionTimeouts } from "../src/core/migrations/permissionTimeouts";
 import { reviewerRequests } from "../src/core/migrations/reviewerRequests";
+import { viewerTools } from "../src/core/migrations/viewerTools";
 import { Store } from "../src/core/store";
 import { MAX_TOOL_PAYLOAD_BYTES } from "../src/core/toolPayload";
 
@@ -141,6 +142,7 @@ describe("SQLite migrations", () => {
       "031-agent-threads",
       "032-superseded-threads",
       "033-platform-tip",
+      "034-viewer-tools",
     ]);
     expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='message_context'").get()).toBeUndefined();
     check.close();
@@ -278,6 +280,30 @@ describe("SQLite migrations", () => {
         .all(),
     ).toEqual([]);
     check.close();
+  });
+
+  it("starts new PR threads so that agents get the viewer tools", async () => {
+    const file = tempDb();
+    const db = new DatabaseSync(file);
+    await applyMigrations(db, migrations.slice(0, migrations.indexOf(viewerTools)));
+    db.exec(`
+      INSERT INTO prs (id, repo, number, title, url, state, section, position, added_at, updated_at)
+        VALUES (1, 'o/r', 1, 'PR 1', '', 'open', 'untriaged', 0, '', '');
+      INSERT INTO chats (id, key) VALUES (1, 'chat:a');
+      INSERT INTO conversations (id, pr_id, chat_id) VALUES (1, 1, NULL), (2, NULL, 1);
+      INSERT INTO agent_threads (id, conversation_id, thread_id, on_platform)
+        VALUES (1, 1, 'pr-thread', 1), (2, 2, 'chat-thread', 1);
+      UPDATE conversations SET agent_thread_id = id;
+    `);
+    db.close();
+    const store = await Store.open(file);
+    expect(store.getAgentThread("o/r#1")).toBeUndefined();
+    expect(store.getAgentThread("chat:a")?.id).toBe("chat-thread");
+    expect(store.threadArchivesToReconcile()).toEqual(["o/r#1"]);
+    expect(store.threadsNeedingArchiveChange("o/r#1", false)).toEqual([
+      expect.objectContaining({ id: "pr-thread", archived: true }),
+    ]);
+    store.close();
   });
 
   it("makes older started requests retryable without auto-queuing them", async () => {

@@ -7,10 +7,11 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import { describe, expect, it } from "vitest";
-import { findCodeRefs, hunkRanges, resolveCodeRef } from "../src/shared/codeRefs";
+import { findCodeRefs, hunkRanges, locateFile, resolveCodeRef } from "../src/shared/codeRefs";
 import type { CodeRef, PrFileIndex } from "../src/shared/codeRefs";
 import { diffAnchor } from "../src/core/github";
 import { remarkCodeRefs } from "../src/shared/remarkCodeRefs";
+import { parseFileUrl, resolveFileRef } from "../src/shared/viewers";
 
 const ANCHOR: string = "diff-552a6400d70e70b3add52c1eae6e2cde3db3b4156f57acf8e23ec469e921fb50";
 
@@ -18,6 +19,8 @@ const index: PrFileIndex = {
   repo: "o/r",
   number: 7,
   headSha: "abc123",
+  paths: ["src/service.py", "a/util.ts", "b/util.ts", "docs/guide.md", "util.ts"],
+  checkout: "/home/me/r",
   files: [
     { path: "src/service.py", anchor: ANCHOR, removed: false, hunks: [{ start: 30, end: 53 }] },
     { path: "a/util.ts", anchor: "diff-a", removed: false, hunks: [] },
@@ -96,6 +99,40 @@ describe("resolveCodeRef", () => {
     expect(resolveCodeRef(ref("util.ts:3"), index)).toBeUndefined();
     expect(resolveCodeRef(ref("other.py:3"), index)).toBeUndefined();
     expect(resolveCodeRef(ref("old.py:3"), index)).toBeUndefined();
+  });
+});
+
+describe("locateFile", () => {
+  it.each([
+    ["service.py", "src/service.py"],
+    ["docs/guide.md", "docs/guide.md"],
+    ["/home/me/r/docs/guide.md", "docs/guide.md"],
+    ["util.ts", "util.ts"],
+    ["guide.md", undefined],
+    ["old.py", undefined],
+    ["/etc/guide.md", undefined],
+  ])("resolves %s to %s", (path, expected) => {
+    expect(locateFile(path, index)).toBe(expected);
+  });
+});
+
+describe("file links", () => {
+  it("opens the file at the referenced lines from prose, code and link targets", () => {
+    const plugin = remarkCodeRefs((found) => resolveFileRef(found, index));
+    const html = renderToStaticMarkup(
+      createElement(
+        ReactMarkdown,
+        { remarkPlugins: [plugin as never], urlTransform: (url: string) => url },
+        "See /home/me/r/src/service.py:38-40, `docs/guide.md` and [this](src/service.py:5), not [that](https://x.co/service.py).",
+      ),
+    );
+    const urls = [...html.matchAll(/href="([^"]+)"/g)].map((match) => match[1]);
+    expect(urls.map((url) => parseFileUrl(url) ?? url)).toEqual([
+      { kind: "file", path: "src/service.py", range: { start: 38, end: 40, side: "new" } },
+      { kind: "file", path: "docs/guide.md" },
+      { kind: "file", path: "src/service.py", range: { start: 5, end: 5, side: "new" } },
+      "https://x.co/service.py",
+    ]);
   });
 });
 

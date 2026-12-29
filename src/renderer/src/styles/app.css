@@ -48,6 +48,10 @@
   --ci-red: #ff2e63;
   --ci-none: #4b4673;
   --danger: #ff2e63;
+  --diff-added: #39ff881f;
+  --diff-added-space: #39ff8880;
+  --diff-removed: #ff2e6329;
+  --diff-removed-space: #ff2e639c;
 }
 
 :root[data-theme="light"] {
@@ -87,6 +91,10 @@
   --ci-red: #e3164f;
   --ci-none: #c4bfd8;
   --danger: #d0103f;
+  --diff-added: #00b8602b;
+  --diff-added-space: #00a05494;
+  --diff-removed: #e3164f24;
+  --diff-removed-space: #e3164f80;
 }
 
 * {
@@ -1406,28 +1414,22 @@ body.resizing {
   font-size: 14px;
 }
 
-/* Code references linked to GitHub: the reference keeps its look; a neon icon follows it. */
+/* Code references that open in a tab keep the look of the text around them. */
 .md a.code-ref {
   color: inherit;
-  text-decoration: none;
+  text-decoration: underline dotted var(--accent);
+  text-underline-offset: 3px;
   border-radius: 2px;
+}
+
+.md a.code-ref:hover,
+.md a.code-ref:focus-visible {
+  text-decoration-style: solid;
 }
 
 .md a.code-ref:hover > code,
 .md a.code-ref:focus-visible > code {
   border-color: var(--accent);
-}
-
-.md a.code-ref .ext-icon {
-  margin-left: 3px;
-  vertical-align: -1px;
-  color: var(--accent);
-  transition: filter 0.12s;
-}
-
-.md a.code-ref:hover .ext-icon,
-.md a.code-ref:focus-visible .ext-icon {
-  filter: drop-shadow(0 0 4px var(--accent));
 }
 
 .md pre,
@@ -2507,7 +2509,7 @@ body.resizing {
   margin-inline-end: auto;
 }
 
-.auto-mode,
+.switch,
 .issue-actions,
 .issue-meta,
 .review-tabs,
@@ -2517,7 +2519,7 @@ body.resizing {
   align-items: center;
   gap: 10px;
 }
-.auto-mode,
+.switch,
 .review-tabs,
 .issue-meta,
 .issue-attachment,
@@ -2525,11 +2527,11 @@ body.resizing {
   font: 13px var(--font-mono);
   color: var(--text-dim);
 }
-.auto-mode {
+.switch {
   cursor: pointer;
   gap: 6px;
 }
-.auto-mode input {
+.switch input {
   appearance: none;
   display: grid;
   align-items: center;
@@ -2541,17 +2543,17 @@ body.resizing {
   border-radius: 12px;
   cursor: pointer;
 }
-.auto-mode input::before {
+.switch input::before {
   content: "";
   width: 11px;
   height: 11px;
   border-radius: 50%;
   background: var(--text-dim);
 }
-.auto-mode input:checked {
+.switch input:checked {
   border-color: var(--accent);
 }
-.auto-mode input:checked::before {
+.switch input:checked::before {
   background: var(--accent);
   justify-self: end;
 }
@@ -2853,4 +2855,218 @@ dialog.dialog::backdrop {
 .motd strong {
   color: var(--accent);
   margin-right: 4px;
+}
+
+/* ---------- Diff and file tabs ---------- */
+
+.review-tabs [data-preview] button:first-child {
+  font-style: italic;
+}
+/* Keyboard counterpart of double-clicking the tab. */
+.keep-tab:not(:focus-visible) {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.conversation-view {
+  display: contents;
+}
+.conversation-view[hidden],
+.viewer[hidden] {
+  display: none;
+}
+.viewer {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  grid-row: 3 / span 2;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px 18px 14px;
+}
+.viewer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.viewer-actions {
+  display: flex;
+  gap: 10px;
+}
+.viewer-menu {
+  display: none;
+}
+.viewer-menu .btn {
+  anchor-name: --viewer-menu-button;
+}
+.viewer-menu .popup {
+  position-anchor: --viewer-menu-button;
+}
+.viewer-menu .popup button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+@container (max-width: 760px) {
+  .viewer-actions {
+    display: none;
+  }
+  .viewer-menu {
+    display: block;
+  }
+}
+.viewer-heading {
+  display: flex;
+  flex: 1 1 240px;
+  gap: 0.3em;
+  min-width: 0;
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+/* Right-to-left, so that a long path loses its start and keeps the file name. */
+.viewer-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+}
+.viewer-path {
+  font: 13px var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.viewer-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+}
+.viewer-note {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--text-dim);
+}
+.diff {
+  font: 13px / 20px var(--font-mono);
+}
+.diff-hunk {
+  padding: 4px 12px;
+  color: var(--text-dim);
+  background: var(--panel-strong);
+  overflow-wrap: anywhere;
+}
+.diff-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.diff-cell {
+  display: grid;
+  grid-template-columns: 6ch 2ch minmax(0, 1fr);
+}
+.diff-cell + .diff-cell {
+  border-left: 1px solid var(--border);
+}
+.diff-cell[data-kind="added"] {
+  background: var(--diff-added);
+}
+.diff-cell[data-kind="removed"] {
+  background: var(--diff-removed);
+}
+.diff-cell[data-kind="empty"] {
+  background: var(--panel);
+}
+.diff-line,
+.diff-sign {
+  color: var(--text-dim);
+  user-select: none;
+}
+.diff-line {
+  padding-right: 1ch;
+  text-align: right;
+}
+.diff-row[data-focus] .diff-line {
+  color: var(--text);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.diff-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.diff-text mark {
+  color: inherit;
+  background: var(--diff-added-space);
+}
+.diff-cell[data-kind="removed"] mark {
+  background: var(--diff-removed-space);
+}
+[data-side="old"] .diff-cell:last-child,
+[data-side="new"] .diff-cell:first-child,
+.diff-hunk,
+.diff-no-newline {
+  user-select: none;
+}
+.diff-no-newline {
+  color: var(--text-dim);
+  font-style: italic;
+}
+.diff-excerpt {
+  max-height: calc(15 * 20px + 2px);
+  margin: 8px 0;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+}
+.file-text {
+  display: flex;
+  min-width: max-content;
+}
+.file-text pre {
+  flex: 1;
+  margin: 0;
+  padding: 8px 12px;
+  font: 13px / 20px var(--font-mono);
+}
+.file-text .file-lines {
+  position: sticky;
+  left: 0;
+  flex: none;
+  text-align: right;
+  color: var(--text-dim);
+  background: var(--bg);
+  border-right: 1px solid var(--border);
+  user-select: none;
+}
+.file-lines a {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+.file-lines a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.file-text mark {
+  display: block;
+  color: inherit;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.file-preview {
+  max-width: 920px;
+  padding: 14px 18px;
+}
+.attention-list {
+  margin: 4px 0 0;
+  padding-left: 1.4em;
+}
+.attention-list li + li {
+  margin-top: 6px;
+}
+.attention-list button {
+  overflow-wrap: anywhere;
+  text-align: start;
 }
