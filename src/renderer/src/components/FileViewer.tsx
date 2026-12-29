@@ -1,34 +1,60 @@
 // Tab that shows a whole file as it is with the PR applied.
 
-import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactElement } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ReactElement, ReactNode } from "react";
+import { languageForPath } from "../../../shared/languages";
 import { isMarkdownPath, linesMoved, locationText } from "../../../shared/viewers";
 import type { OpenInEditorResult } from "../../../shared/types";
 import type { ViewerTab } from "../../../shared/viewers";
+import { highlightLines } from "../highlighter";
 import { useFileContent, ViewerContext } from "../viewerContext";
 import { ExternalLinkIcon } from "./icons/ExternalLinkIcon";
 import { GitHubIcon } from "./icons/GitHubIcon";
 import { Markdown, showSection } from "./Markdown";
 import { ViewerActions } from "./ViewerActions";
 
-/** Numbered plain text, with `line` highlighted. Each number links to its line. */
-function PlainText({
-  text,
+/** Highlights a file's syntax; undefined until that is ready, or if the file stays plain. */
+function useHighlightedLines(text: string, path: string): string[] | undefined {
+  const [highlighted, setHighlighted] = useState<{ text: string; path: string; lines?: string[] }>();
+  useEffect(() => {
+    const lang = languageForPath(path);
+    if (!lang) return;
+    let live = true;
+    void highlightLines(text, lang).then((lines) => {
+      if (live) setHighlighted({ text, path, lines });
+    });
+    return () => {
+      live = false;
+    };
+  }, [text, path]);
+  return highlighted?.text === text && highlighted.path === path ? highlighted.lines : undefined;
+}
+
+/** Numbered source text, with `line` marked. Each number links to its line. */
+function SourceText({
+  text: fileText,
+  path,
   line,
   selectLine,
 }: {
   text: string;
+  path: string;
   line?: number;
   selectLine: (line: number) => void;
 }): ReactElement {
+  const text = fileText.replace(/\n$/, "");
+  const highlighted = useHighlightedLines(text, path);
   const { numbers, before, focus, after } = useMemo(() => {
-    const lines = text.replace(/\n$/, "").split("\n");
+    const lines = text.split("\n");
     // Every part ends in a newline, so a blank line at the edge of a part keeps its height.
-    const part = (start: number, end?: number): string =>
-      lines
+    const part = (start: number, end?: number): ReactNode => {
+      const content = (highlighted ?? lines)
         .slice(start, end)
-        .map((content) => content + "\n")
+        .map((line) => line + "\n")
         .join("");
+      // Shiki escapes the source text, so its HTML is safe to inject.
+      return highlighted ? <span dangerouslySetInnerHTML={{ __html: content }} /> : content;
+    };
     const start = line ? line - 1 : lines.length;
     return {
       numbers: lines.map((_, index) => (
@@ -37,10 +63,10 @@ function PlainText({
         </a>
       )),
       before: part(0, start),
-      focus: part(start, start + 1),
+      focus: start < lines.length && part(start, start + 1),
       after: part(start + 1),
     };
-  }, [text, line]);
+  }, [text, highlighted, line]);
   return (
     <div className="file-text">
       <pre
@@ -52,7 +78,7 @@ function PlainText({
       >
         {numbers}
       </pre>
-      <pre>
+      <pre className="shiki">
         {before}
         {focus && <mark data-focus>{focus}</mark>}
         {after}
@@ -147,8 +173,9 @@ export function FileViewer({ tab }: { tab: ViewerTab }): ReactElement {
               <Markdown source={file.text} renderDirectives={false} document={file} />
             </div>
           ) : (
-            <PlainText
+            <SourceText
               text={file.text}
+              path={path}
               line={line}
               selectLine={(clicked) => setSelected({ request, line: clicked })}
             />

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TipCard } from "./TipCard";
 import { WarningIcon } from "./icons/WarningIcon";
-import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject } from "react";
+import type { CSSProperties, KeyboardEvent, MouseEvent, ReactElement, ReactNode, RefObject } from "react";
 import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
@@ -122,6 +122,13 @@ function PermissionTimeoutMessage({ message }: { message: ConversationMessage })
       <span ref={text}>⚠ {message.body}</span>
     </div>
   );
+}
+
+/** Handles `onAuxClick`, which other buttons trigger too. */
+function onMiddleClick(run: () => void): (event: MouseEvent) => void {
+  return (event) => {
+    if (event.button === 1) run();
+  };
 }
 
 function timeOf(iso: string): string {
@@ -1106,35 +1113,37 @@ export function ConversationPane({
               Issues{open > 0 && " · " + open}
             </button>
           )}
-          {visibleTabs.map((id) => (
-            <span key={id}>
-              <button aria-pressed={reviewerId === id && !viewing} onClick={() => select(id)}>
-                {reviewers.get(id)}
-                {needsApproval.has(id) ? (
-                  <ApprovalDot />
-                ) : (
-                  timedOutChats.has(id) && <ApprovalDot label="Permission escalation timed out" />
-                )}
-              </button>
-              {tabs.includes(id) && !needsApproval.has(id) && !timedOutChats.has(id) && (
-                <button
-                  aria-label={"Close " + reviewers.get(id)}
-                  onClick={() => {
-                    setTabs(tabs.filter((t) => t !== id));
-                    if (reviewerId === id) select("");
-                  }}
-                >
-                  ×
+          {visibleTabs.map((id) => {
+            const closable = tabs.includes(id) && !needsApproval.has(id) && !timedOutChats.has(id);
+            const close = (): void => {
+              setTabs(tabs.filter((t) => t !== id));
+              if (reviewerId === id) select("");
+            };
+            return (
+              <span key={id} onAuxClick={closable ? onMiddleClick(close) : undefined}>
+                <button aria-pressed={reviewerId === id && !viewing} onClick={() => select(id)}>
+                  {reviewers.get(id)}
+                  {needsApproval.has(id) ? (
+                    <ApprovalDot />
+                  ) : (
+                    timedOutChats.has(id) && <ApprovalDot label="Permission escalation timed out" />
+                  )}
                 </button>
-              )}
-            </span>
-          ))}
+                {closable && (
+                  <button aria-label={"Close " + reviewers.get(id)} onClick={close}>
+                    ×
+                  </button>
+                )}
+              </span>
+            );
+          })}
           {viewers.tabs.map((tab) => {
             const { id, path, preview } = tab;
             const active = id === viewers.active;
             const title = viewerTitle(tab);
+            const close = (): void => updateViewers(pr.key, (tabs) => closeViewer(tabs, id));
             return (
-              <span key={id} data-preview={preview || undefined}>
+              <span key={id} data-preview={preview || undefined} onAuxClick={onMiddleClick(close)}>
                 <Tooltip
                   content={preview ? `${path} · Double-click to keep this tab` : path || "Files changed"}
                 >
@@ -1159,10 +1168,7 @@ export function ConversationPane({
                     Keep
                   </button>
                 )}
-                <button
-                  aria-label={"Close " + title}
-                  onClick={() => updateViewers(pr.key, (tabs) => closeViewer(tabs, id))}
-                >
+                <button aria-label={"Close " + title} onClick={close}>
                   ×
                 </button>
               </span>
