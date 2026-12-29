@@ -1429,6 +1429,38 @@ describe("ReviewService", () => {
     store.close();
   });
 
+  it.each([
+    { launched: ["Docs"], then: ["API"] },
+    { launched: ["Docs", "API"], then: [] },
+  ])("only launches what a card is missing after $launched replied", async ({ launched, then }) => {
+    const store = await Store.open(":memory:");
+    const service = makeService(store);
+    const key = "o/r#7";
+    await service.addPr(key);
+    await service.turns.whenIdle(key);
+    service.saveReviewers(
+      ["Docs", "API"].map((name) => ({ repo: "", name, trigger: "as needed", instruction: name })),
+    );
+    const request = store.addMessage(
+      key,
+      "agent",
+      "```reviewbuddy-additional-reviewers\n" + '{"reviewers":["Docs","API"]}' + "\n```",
+      { reviewerRequest: "pending" },
+    );
+    for (const reviewer of launched) store.addMessage(key, "agent", "Report", { reviewer });
+    service.currentConfig.reviewerSoftLimit = 1;
+    service.currentConfig.reviewerHardLimit = 1;
+
+    expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
+    await service.turns.whenIdle(key);
+
+    expect(service.messages(key).flatMap(({ launch }) => launch ?? [])).toEqual(then);
+    expect(service.messages(key).find(({ id }) => id === request.id)?.reviewerRequest).toBe(
+      then.length ? "completed" : "pending",
+    );
+    store.close();
+  });
+
   it.each(["unchanged", "pushed", "failed follow-up"])(
     "retries specialists against a %s PR",
     async (state) => {
@@ -1630,7 +1662,7 @@ describe("ReviewService", () => {
     expect(recovered.messages(key).find(({ id }) => id === request.id)?.reviewerRequest).toBe("retry");
 
     recovered.saveReviewers(reviewers);
-    recovered.startReviewers(key, request.id);
+    recovered.sendMessage(key, "Retry reviewers");
     await recovered.turns.whenIdle(key);
     expect(reopened.getPr(key)).toMatchObject({ section: "quickGlance", summary: "Revised summary" });
     expect(transitions()).toHaveLength(1);
@@ -3041,6 +3073,45 @@ describe("chat review controls", () => {
     store.close();
   });
 
+  it("approves a card while one of its reviewers is still running from chat", async () => {
+    const { store, service } = await setup();
+    service.saveReviewers(
+      ["Docs", "API"].map((name) => ({
+        repo: "",
+        name,
+        trigger: "as needed",
+        instruction: name + " instructions",
+      })),
+    );
+    const request = store.addMessage(
+      key,
+      "agent",
+      '```reviewbuddy-additional-reviewers\n{"reviewers":["Docs","API"]}\n```',
+      { reviewerRequest: "pending" },
+    );
+    const run = agent.runTurn.bind(agent);
+    let finishDocs!: () => void;
+    const docs = new Promise<void>((resolve) => {
+      finishDocs = resolve;
+    });
+    agent.runTurn = async (c, p) => {
+      if (p.startsWith("[skill:chat]")) await c.tools!.call("StartReviewer", { name: "Docs" });
+      if (p.includes("Docs instructions")) await docs;
+      return run(c, p);
+    };
+    service.sendMessage(key, "More review");
+    await vi.waitFor(() =>
+      expect(service.snapshot().activity[key]?.runningReviewers).toContain("reviewer:Docs"),
+    );
+
+    expect(service.startReviewers(key, request.id)).toEqual({ ok: true });
+    finishDocs();
+    await service.turns.whenIdle(key);
+
+    expect(service.messages(key).flatMap((m) => m.launch ?? [])).toEqual(["Docs", "API"]);
+    expect(service.messages(key).find(({ id }) => id === request.id)?.reviewerRequest).toBe("completed");
+    store.close();
+  });
   it("excludes an approved card reviewer even while the chat turn owns the queue", async () => {
     const { store, service } = await setup();
     service.saveReviewers([{ repo: "", name: "API", trigger: "APIs", instruction: "Check endpoints." }]);

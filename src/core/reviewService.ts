@@ -25,6 +25,7 @@ import {
 } from "../shared/directives";
 import type { ParsedDirectives } from "../shared/directives";
 import { parsePrInput, prKey } from "../shared/prInput";
+import { reviewerCardStatus, reviewerState } from "../shared/reviewerCard";
 import type { PrInputResult } from "../shared/prInput";
 import { isPolledSection, sectionForState } from "../shared/sections";
 import {
@@ -1603,9 +1604,12 @@ export class ReviewService {
       }
     }
     if (/^(start|retry) reviewers$/i.test(body)) {
-      const pending = this.messages(key).filter(
-        ({ reviewerRequest }) => reviewerRequest === "pending" || reviewerRequest === "retry",
-      );
+      const messages = this.messages(key);
+      const running = [...(this.waves.get(key)?.reviewers.keys() ?? [])];
+      const pending = messages.filter((message) => {
+        const status = reviewerCardStatus(message, messages, running);
+        return status === "pending" || status === "retry";
+      });
       const result: SaveResult =
         pending.length === 1
           ? this.startReviewers(key, pending[0].id)
@@ -1809,9 +1813,11 @@ export class ReviewService {
     if (!pr || !request?.reviewerRequest) return { ok: false, error: "Reviewer request not found." };
     const status = request.reviewerRequest;
     if (status !== "pending" && status !== "retry") return { ok: true };
-    const reviewers = this.reviewersForRequest(pr, request);
-    if (!reviewers)
+    const configured = this.reviewersForRequest(pr, request);
+    if (!configured)
       return { ok: false, error: "The reviewers on this card are no longer configured for this PR." };
+    const reviewers = this.unlaunchedReviewers(key, requestId, configured);
+    if (!reviewers.length) return { ok: true };
     if (reviewers.length > this.config.reviewerHardLimit)
       return { ok: false, error: "Reviewer hard limit exceeded." };
     if (reviewers.some((r) => this.reviewerBusy(key, r.name)))
@@ -1823,6 +1829,13 @@ export class ReviewService {
       this.queue.requestReviewers(key, requestId);
     }
     return { ok: true };
+  }
+
+  /** A card's reviewers still to launch. */
+  private unlaunchedReviewers(key: string, requestId: number, reviewers: Reviewer[]): Reviewer[] {
+    const messages = this.messages(key);
+    const running = [...(this.waves.get(key)?.reviewers.keys() ?? [])];
+    return reviewers.filter(({ name }) => !reviewerState(name, messages, requestId, running));
   }
 
   private reviewersForRequest(pr: TrackedPr, request: ConversationMessage): Reviewer[] | undefined {
@@ -2510,9 +2523,14 @@ export class ReviewService {
         const request = messages.find(({ id }) => id === job.requestId);
         if (request?.reviewerRequest !== "queued" && request?.reviewerRequest !== "running") return;
         const reviewers = this.reviewersForRequest(pr, request);
-        if (reviewers && reviewers.length > this.config.reviewerHardLimit)
-          throw new Error("Reviewer hard limit exceeded.");
         if (!reviewers) throw new Error("The reviewers on this card are no longer configured for this PR.");
+        const remaining = this.unlaunchedReviewers(key, request.id, reviewers);
+        if (!remaining.length) {
+          store.changeReviewerRequest(key, request.id, request.reviewerRequest, "completed");
+          return;
+        }
+        if (remaining.length > this.config.reviewerHardLimit)
+          throw new Error("Reviewer hard limit exceeded.");
         const details = await this.prDetails(pr);
         wave.parent.signal.throwIfAborted();
         wave.head = details.headSha;
@@ -2548,7 +2566,7 @@ export class ReviewService {
           context,
           details,
           patch,
-          reviewers,
+          remaining,
           { id: request.id, diff, outcomes, mode: "approval" },
           specialist,
         );

@@ -7,6 +7,7 @@ import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode, RefObject }
 import ReactMarkdown from "react-markdown";
 import { displayReclassification } from "../../../shared/directives";
 import { isPolledSection } from "../../../shared/sections";
+import { reviewerCardStatus } from "../../../shared/reviewerCard";
 import {
   CONVERSATION_RESET,
   CHECKOUT_NOT_USED,
@@ -23,6 +24,7 @@ import type {
   MessageDetails,
   ToolPermission,
   PermissionTimeoutNotice,
+  ReviewerRequestStatus,
   Chat,
   TrackedPr,
 } from "../../../shared/types";
@@ -173,6 +175,7 @@ function MessageView({
   fileIndex,
   queued,
   beforeReset,
+  reviewerStatus,
   select,
   onOpenIssue,
   onPostQuestions,
@@ -189,6 +192,8 @@ function MessageView({
   queued: boolean;
   /** Whether the conversation has been reset since this message. */
   beforeReset: boolean;
+  /** Status to show on this message's reviewer card. */
+  reviewerStatus?: ReviewerRequestStatus;
   select: (id: string) => void;
   onOpenIssue: (id: number) => void;
   onPostQuestions?: (markdown: string) => void;
@@ -349,8 +354,8 @@ function MessageView({
           fileIndex={fileIndex}
           onPostQuestions={message.role === "agent" ? onPostQuestions : undefined}
           reviewerRequest={
-            message.reviewerRequest && {
-              status: message.reviewerRequest,
+            reviewerStatus && {
+              status: reviewerStatus,
               closed: beforeReset,
               onStart: () => window.reviewBuddy.startReviewers(message.prKey, message.id),
             }
@@ -1257,6 +1262,11 @@ export function ConversationPane({
                             fileIndex={fileIndex}
                             queued={activity?.queuedMessageIds.includes(message.id) ?? false}
                             beforeReset={message.id < resetId}
+                            reviewerStatus={reviewerCardStatus(
+                              message,
+                              allMessages ?? [],
+                              activity?.runningReviewers ?? [],
+                            )}
                             onPostQuestions={attached ? onPostComment : undefined}
                             skills={skills}
                             reducedMotion={reducedMotion}
